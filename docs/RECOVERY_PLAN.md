@@ -225,6 +225,11 @@ highlighting is gated with the annotation workflow in Phase 5.
 
 **Do**
 
+- Carry forward Phase 2's outstanding live standalone Find check: discover and
+  open **Find in HTML view**, search the current snapshot, move to next and
+  previous matches, and close Find in both the main window and a pop-out.
+  Correct only demonstrated failures, with focused regression coverage; keep
+  search literal and in-document. This check is part of Phase 4's exit gate.
 - Use verified fixtures to implement/reconcile highlights, notes, edits, and
   deletions in the SingleFile-compatible representation.
 - Establish the annotation model and stable selectors. Reconcile HTML marks
@@ -238,7 +243,8 @@ highlighting is gated with the annotation workflow in Phase 5.
   condition passes. Do not enable a whole-document serializer or weaken the
   gate to get a green test.
 
-**Exit:** no-op writes are byte-identical across the supported fixtures;
+**Exit:** the carried-forward standalone Find workflow passes in real Obsidian
+in the main window and a pop-out; no-op writes are byte-identical across the supported fixtures;
 HTML++ edits survive a stock SingleFile open/edit/save round trip; stock
 SingleFile edits survive reopening in HTML++; Zotero opens the modified linked
 file. If a format cannot meet the gate, document it as read-only and keep

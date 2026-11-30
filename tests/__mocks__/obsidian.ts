@@ -10,6 +10,7 @@ export class Plugin extends MockPlugin {
 	registeredViews: string[] = [];
 	registeredExtensions: Array<{ extensions: string[]; viewType: string }> = [];
 	hoverSources: string[] = [];
+	protocolHandlers: string[] = [];
 
 	registerView(type: string): void {
 		this.registeredViews.push(type);
@@ -21,6 +22,10 @@ export class Plugin extends MockPlugin {
 
 	registerHoverLinkSource(id: string): void {
 		this.hoverSources.push(id);
+	}
+
+	registerObsidianProtocolHandler(action: string): void {
+		this.protocolHandlers.push(action);
 	}
 }
 
@@ -71,6 +76,8 @@ export class FileView {
 
 	registerEvent(_event: { unload: () => void }): void {}
 }
+
+export class MarkdownView {}
 
 export function parseLinktext(linktext: string): { path: string; subpath: string } {
 	const index = linktext.indexOf('#');

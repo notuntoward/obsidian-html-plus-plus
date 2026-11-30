@@ -3,7 +3,9 @@ import {
 	Notice,
 	TFile,
 	parseLinktext,
+	type HoverParent,
 	type IconName,
+	type LinkCache,
 	type ViewStateResult,
 	type WorkspaceLeaf,
 } from "obsidian";
@@ -26,12 +28,14 @@ import {
 } from "./annotation-patches";
 import { writeAnnotationPatch } from "./annotation-write";
 import { createDocumentTextIndex, type DocumentTextIndex } from "./document-text";
+import { externalAnnotationUrl } from "./external-link";
+import { addPreviewHeader, markMarkdownReference, openMarkdownReference } from "./hover-preview";
 import {
 	createNativeFindBar,
 	findTextInDocument,
 	type NativeFindBar,
 } from "./native-find";
-import { resolveSubpathRange } from "./navigation";
+import { resolveSubpathRange, setDocumentHighlight, targetHighlightColor } from "./navigation";
 import { createSandboxedDocumentHtml } from "./sandbox";
 
 const VIEW_TYPE = "html-plus-plus";
@@ -54,11 +58,10 @@ interface HoverHighlight {
 	range: Range;
 	color: HighlightColorName;
 	subpath: string;
-}
-
-interface MutableHighlightRegistry {
-	set(name: string, highlight: Highlight): unknown;
-	delete(name: string): unknown;
+	sourcePath: string;
+	reference: LinkCache;
+	occurrence: number;
+	matchCount: number;
 }
 
 interface HtmlParserWindow extends Window {
@@ -93,6 +96,7 @@ export class HtmlPlusPlusView extends FileView {
 	private frameCleanups: Array<() => void> = [];
 	private cancelSelectionTimer: (() => void) | null = null;
 	private cancelFlashTimer: (() => void) | null = null;
+	private flashAnimation: Animation | null = null;
 	private selectedRange: Range | null = null;
 	private selectedQuote: ReturnType<typeof createTextQuoteSelector> | null = null;
 	private hoverHighlights: HoverHighlight[] = [];
@@ -669,21 +673,28 @@ export class HtmlPlusPlusView extends FileView {
 		if (!style) return;
 		const isDark = this.containerEl.ownerDocument.body.classList.contains("theme-dark");
 		const theme = isDark ? "dark" : "light";
+		const accent = targetHighlightColor(this.containerEl);
 		style.textContent = [
+			"@property --hpp-navigation-flash-opacity { syntax: '<number>'; inherits: true; initial-value: 0.55; }",
 			...HIGHLIGHT_PALETTE.flatMap((color) => [
 				`::highlight(hpp-selection-${color.name}) { background-color: ${getHighlightColor(color.name, theme)}; color: ${getHighlightTextColor(color.name, theme)}; }`,
 				`::highlight(hpp-backlink-${color.name}) { background-color: ${getHighlightColor(color.name, theme)}; color: ${getHighlightTextColor(color.name, theme)}; }`,
 			]),
 			...HIGHLIGHT_PALETTE.map((color) =>
-				`::highlight(hpp-flash-${color.name}) { background-color: ${getHighlightColor(color.name, theme)}; color: ${getHighlightTextColor(color.name, theme)}; }`,
+				`::highlight(hpp-flash-${color.name}) { background-color: color-mix(in srgb, ${accent} calc(var(--hpp-navigation-flash-opacity, 0.55) * 100%), transparent); }`,
 			),
 		].join("\n");
 	}
 
 	private bindFrameEvents(doc: Document, win: Window): void {
+		const timerWindow = ownerWindow(this.contentEl);
+		if (!timerWindow) {
+			new Notice("HTML++ could not access the snapshot's containing window.");
+			return;
+		}
 		const updateSelection = (): void => {
 			this.cancelSelectionTimer?.();
-			this.cancelSelectionTimer = setTimeoutIn(win, () => {
+			this.cancelSelectionTimer = setTimeoutIn(timerWindow, () => {
 				this.cancelSelectionTimer = null;
 				this.updateSelectionToolbar(doc, win);
 			}, 0);
@@ -743,12 +754,17 @@ export class HtmlPlusPlusView extends FileView {
 		const range = this.selectedRange;
 		const quote = this.selectedQuote;
 		const file = this.file;
-		const win = this.frame?.contentDocument?.defaultView;
-		if (!range || !quote || !file || !win) return;
+		const win = ownerWindow(this.contentEl);
+		if (!range || !quote || !file) return;
+		if (!win) {
+			new Notice("HTML++ could not access the snapshot's containing window.");
+			return;
+		}
 		const subpath = buildAnnotationSubpath({ type: "quote", quote, color });
-		const link = `[[${file.path}${subpath}]]`;
+		const externalUrl = externalAnnotationUrl(this.app, file, subpath);
+		const link = externalUrl ? `[${escapeWikiText(file.basename)}](${externalUrl})` : `[[${file.path}${subpath}]]`;
 		const text = quote.exact;
-		const linkWithDisplay = `[[${file.path}${subpath}|${escapeWikiText(text)}]]`;
+		const linkWithDisplay = externalUrl ? `[${escapeWikiText(text)}](${externalUrl})` : `[[${file.path}${subpath}|${escapeWikiText(text)}]]`;
 		const title = this.frame?.contentDocument?.title || file.basename;
 		const values = {
 			link,
@@ -770,7 +786,6 @@ export class HtmlPlusPlusView extends FileView {
 			return;
 		}
 		const highlighted = this.setHighlight(`hpp-selection-${color}`, [range]);
-		if (highlighted) this.hoverHighlights.push({ range: range.cloneRange(), color, subpath });
 		let copied: boolean;
 		try {
 			copied = await writeClipboardIn(win, rendered);
@@ -790,33 +805,41 @@ export class HtmlPlusPlusView extends FileView {
 	}
 
 	private setHighlight(name: string, ranges: Range[]): boolean {
-		const win = this.frame?.contentDocument?.defaultView;
-		if (!win || !win.CSS?.highlights || !win.Highlight) return false;
-		const registry = win.CSS.highlights as HighlightRegistry & MutableHighlightRegistry;
-		if (typeof registry.set !== "function" || typeof registry.delete !== "function") return false;
-		if (ranges.length === 0) {
-			registry.delete(name);
-			return true;
-		}
-		registry.set(name, new win.Highlight(...ranges));
-		return true;
+		return setDocumentHighlight(this.frame?.contentDocument, name, ranges);
 	}
 
 	private navigateToPendingSubpath(): void {
 		if (!this.frameReady || !this.pendingSubpath || !this.textIndex) return;
 		const annotation = parseAnnotationSubpath(this.pendingSubpath);
 		if (!annotation) return;
-		const target = resolveSubpathRange(this.textIndex, this.pendingSubpath);
+		const target = resolveSubpathRange(
+			this.textIndex,
+			this.pendingSubpath,
+			this.frame?.contentDocument?.body,
+		);
 		if (!target) {
-			new Notice("HTML++ could not find the linked quote in this snapshot.");
+			new Notice(`HTML++ could not find the linked ${annotation.type} in this snapshot.`);
 			return;
 		}
 		this.scrollAndFlash(target.range, isColorName(target.color) ? target.color : DEFAULT_COLOR);
 	}
 
 	private scrollAndFlash(range: Range, color: HighlightColorName): void {
-		const target = range.startContainer.parentElement;
+		const start = range.startContainer;
+		const node = start.nodeType === Node.ELEMENT_NODE ? start.childNodes[range.startOffset] ?? start : start;
+		const target = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
 		target?.scrollIntoView({ block: "center", behavior: "smooth" });
+		const timerWindow = ownerWindow(this.contentEl);
+		if (!timerWindow) {
+			new Notice("HTML++ could not access the snapshot's containing window.");
+			return;
+		}
+		this.cancelFlashTimer?.();
+		this.cancelFlashTimer = null;
+		this.flashAnimation?.cancel();
+		this.flashAnimation = null;
+		const doc = this.frame?.contentDocument;
+		if (doc) this.installFrameStyles(doc);
 		const highlightName = `hpp-flash-${color}`;
 		for (const entry of HIGHLIGHT_PALETTE) {
 			this.setHighlight(`hpp-flash-${entry.name}`, []);
@@ -825,12 +848,18 @@ export class HtmlPlusPlusView extends FileView {
 			new Notice("This window does not support text highlights; the linked quote was found but cannot be flashed.");
 			return;
 		}
-		this.cancelFlashTimer?.();
-		const win = this.frame?.contentDocument?.defaultView;
-		if (!win) return;
-		this.cancelFlashTimer = setTimeoutIn(win, () => {
+		const root = doc?.documentElement;
+		if (root && typeof root.animate === "function" && !timerWindow.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+			this.flashAnimation = root.animate(
+				[{ "--hpp-navigation-flash-opacity": "0.55" }, { "--hpp-navigation-flash-opacity": "0" }],
+				{ duration: FLASH_DURATION, easing: "ease-out", fill: "forwards" },
+			);
+		}
+		this.cancelFlashTimer = setTimeoutIn(timerWindow, () => {
 			this.cancelFlashTimer = null;
 			this.setHighlight(highlightName, []);
+			this.flashAnimation?.cancel();
+			this.flashAnimation = null;
 		}, FLASH_DURATION);
 	}
 
@@ -844,22 +873,32 @@ export class HtmlPlusPlusView extends FileView {
 		for (const sourcePath of Object.keys(resolvedLinks)) {
 			if (!resolvedLinks[sourcePath]?.[file.path]) continue;
 			const source = this.app.vault.getAbstractFileByPath(sourcePath);
-			if (!(source instanceof TFile)) continue;
+			if (!(source instanceof TFile) || source.extension !== "md") continue;
 			const cache = this.app.metadataCache.getFileCache(source);
-			for (const link of [...(cache?.links ?? []), ...(cache?.embeds ?? [])]) {
+			const links = [...(cache?.links ?? []), ...(cache?.embeds ?? [])]
+				.sort((a, b) => a.position.start.offset - b.position.start.offset);
+			for (const [linkIndex, link] of links.entries()) {
 				const parsedLink = parseLinktext(link.link);
 				const destination = this.app.metadataCache.getFirstLinkpathDest(parsedLink.path, sourcePath);
 				if (destination?.path !== file.path) continue;
 				const subpath = parseAnnotationSubpath(parsedLink.subpath);
-				if (!subpath || subpath.type !== "quote") continue;
-				const target = resolveSubpathRange(index, parsedLink.subpath);
+				if (!subpath) continue;
+				const target = resolveSubpathRange(
+					index,
+					parsedLink.subpath,
+					this.frame?.contentDocument?.body,
+				);
 				if (!target?.range) continue;
 				const color = isColorName(target.color) ? target.color : DEFAULT_COLOR;
-				grouped.get(color)?.push({ range: target.range, color, subpath: parsedLink.subpath });
+				const occurrence = links.slice(0, linkIndex).filter((other) =>
+					other.link === link.link && other.displayText === link.displayText).length;
+				const matchCount = links.filter((other) =>
+					other.link === link.link && other.displayText === link.displayText).length;
+				grouped.get(color)?.push({ range: target.range, color, subpath: parsedLink.subpath, sourcePath, reference: link, occurrence, matchCount });
 			}
 		}
 
-		this.hoverHighlights = this.hoverHighlights.filter((highlight) => highlight.subpath === this.pendingSubpath);
+		this.hoverHighlights = [];
 		for (const [color, highlights] of grouped) {
 			this.setHighlight(
 				`hpp-backlink-${color}`,
@@ -873,6 +912,9 @@ export class HtmlPlusPlusView extends FileView {
 		const file = this.file;
 		const target = event.target as Node | null;
 		if (!file || !target || target.nodeType !== 1) return;
+		const targetDoc = target.ownerDocument;
+		const targetWindow = targetDoc?.defaultView;
+		if (!targetDoc || !targetWindow) return;
 		for (const highlight of this.hoverHighlights) {
 			for (const rect of Array.from(highlight.range.getClientRects())) {
 				if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) {
@@ -880,14 +922,39 @@ export class HtmlPlusPlusView extends FileView {
 				}
 				if (this.lastHoveredSubpath === highlight.subpath) return;
 				this.lastHoveredSubpath = highlight.subpath;
+				if (!event.doc) Object.defineProperty(event, "doc", { value: targetDoc });
+				if (!target.doc) Object.defineProperty(target, "doc", { value: targetDoc });
+				if (!target.win) Object.defineProperty(target, "win", { value: targetWindow });
+				const leaf = this.leaf;
+				const sourcePath = highlight.sourcePath;
+				const sourceFile = this.app.vault.getAbstractFileByPath(sourcePath);
+				if (!(sourceFile instanceof TFile)) {
+					new Notice("HTML++ could not find the backlink's source note.");
+					return;
+				}
+				const app = this.app;
+				const hoverParent: HoverParent = {
+					get hoverPopover() { return leaf.hoverPopover; },
+					set hoverPopover(popover) {
+						leaf.hoverPopover = popover;
+						if (!popover) return;
+						const content = popover.hoverEl.querySelector<HTMLElement>(":scope > div");
+						if (!content) {
+							new Notice("HTML++ could not label the backlink preview.");
+							return;
+						}
+						content.addClass("hpp-backlink-preview");
+						addPreviewHeader(content, sourcePath, () => openMarkdownReference(app, sourceFile, highlight.reference, highlight.occurrence, highlight.matchCount, content.ownerDocument.defaultView), highlight.reference);
+						markMarkdownReference(content, highlight.reference, highlight.occurrence, highlight.matchCount, false);
+					},
+				};
 				this.app.workspace.trigger("hover-link", {
 					event,
 					source: PAGE_PREVIEW_SOURCE,
-					hoverParent: this.leaf,
+					hoverParent,
 					targetEl: target as HTMLElement,
-					linktext: file.path + highlight.subpath,
+					linktext: highlight.sourcePath,
 					sourcePath: file.path,
-					state: { subpath: highlight.subpath },
 				});
 				return;
 			}
@@ -898,6 +965,10 @@ export class HtmlPlusPlusView extends FileView {
 	private clearFrameListeners(): void {
 		this.cancelSelectionTimer?.();
 		this.cancelSelectionTimer = null;
+		this.cancelFlashTimer?.();
+		this.cancelFlashTimer = null;
+		this.flashAnimation?.cancel();
+		this.flashAnimation = null;
 		for (const cleanup of this.frameCleanups.splice(0)) cleanup();
 	}
 

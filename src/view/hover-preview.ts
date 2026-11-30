@@ -1,0 +1,239 @@
+import { MarkdownView, Notice, TFile, parseLinktext, setIcon, type App, type Events, type HoverParent, type HoverPopover, type LinkCache, type Plugin } from "obsidian";
+import { EditorView } from "@codemirror/view";
+import { flashEditorLine, LINE_FLASH_DEFAULT_PROFILE } from "commons/flash";
+import { parseAnnotationSubpath } from "commons/links";
+import { requestFrameIn, setTimeoutIn } from "commons/windows";
+import { openFileInLeaf } from "commons/workspace";
+import { createDocumentTextIndex } from "./document-text";
+import { resolveSubpathRange, setDocumentHighlight, targetHighlightColor } from "./navigation";
+import { createSandboxedDocumentHtml } from "./sandbox";
+
+interface HoverLinkEvent {
+	linktext: string;
+	sourcePath: string;
+	targetEl: HTMLElement;
+	hoverParent: HoverParent;
+}
+
+interface PreviewWindow extends Window {
+	DOMParser: typeof DOMParser;
+	MutationObserver: typeof MutationObserver;
+}
+
+export async function openPreviewTarget(app: App, file: TFile, subpath: string, preferredWindow: Window | null): Promise<void> {
+	await openFileInLeaf(app, file, {
+		preferredWindow,
+		...(subpath ? { eState: { subpath } } : {}),
+	});
+}
+
+export function addPreviewHeader(content: HTMLElement, path: string, open: () => Promise<void>, reference?: LinkCache): void {
+	const title = content.createDiv({ cls: "hpp-preview-title", prepend: true });
+	const label = title.createSpan({ text: path });
+	if (reference) {
+		label.createSpan({
+			cls: "hpp-preview-reference",
+			text: `Link: ${reference.displayText || reference.original} (line ${reference.position.start.line + 1})`,
+		});
+	}
+	const button = title.createEl("button", {
+		cls: "clickable-icon hpp-preview-open",
+		attr: { "aria-label": "Open link", title: "Open link" },
+	});
+	setIcon(button, "maximize-2");
+	button.addEventListener("click", (event) => {
+		event.stopPropagation();
+		void open().catch((error: unknown) => {
+			new Notice("HTML++ could not open the preview target: " + String(error));
+		});
+	});
+}
+
+export function markMarkdownReference(content: HTMLElement, reference: LinkCache, occurrence: number, matchCount: number, flash: boolean): void {
+	const win = content.ownerDocument.defaultView as PreviewWindow | null;
+	if (!win?.MutationObserver) {
+		if (flash) new Notice("HTML++ could not locate the Markdown reference.");
+		return;
+	}
+	let cancelTimer: () => void = () => {};
+	const find = (): boolean => {
+		const matches = Array.from(content.querySelectorAll<HTMLElement>("a[data-href]")).filter((anchor) =>
+			anchor.getAttribute("data-href") === reference.link &&
+			(reference.displayText === undefined || anchor.textContent === reference.displayText));
+		const target = matches.length === matchCount ? matches[occurrence] : undefined;
+		if (!target) return false;
+		target.classList.add(flash ? "hpp-reference-flash" : "hpp-reference-marker");
+		target.scrollIntoView({ block: "center" });
+		if (flash) setTimeoutIn(win, () => target.classList.remove("hpp-reference-flash"), 1200);
+		return true;
+	};
+	if (find()) return;
+	const observer = new win.MutationObserver(() => {
+		if (!find()) return;
+		observer.disconnect();
+		cancelTimer();
+	});
+	observer.observe(content, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["data-href"] });
+	cancelTimer = setTimeoutIn(win, () => {
+		observer.disconnect();
+		if (flash && content.isConnected) new Notice("HTML++ could not locate the Markdown reference.");
+	}, 2500);
+}
+
+export async function openMarkdownReference(app: App, file: TFile, reference: LinkCache, occurrence: number, matchCount: number, preferredWindow: Window | null): Promise<void> {
+	await openFileInLeaf(app, file, {
+		preferredWindow,
+		onReady: (leaf, editor) => {
+			if (!(leaf.view instanceof MarkdownView)) {
+				new Notice("HTML++ could not locate the Markdown reference.");
+				return;
+			}
+			if (leaf.view.getMode() === "preview") {
+				const source = leaf.view.previewMode.get();
+				if (source.slice(reference.position.start.offset, reference.position.end.offset) !== reference.original) {
+					new Notice("HTML++ could not locate the Markdown reference because the note changed.");
+					return;
+				}
+				markMarkdownReference(leaf.view.previewMode.containerEl, reference, occurrence, matchCount, true);
+				return;
+			}
+			if (!editor) {
+				new Notice("HTML++ could not access the Markdown editor.");
+				return;
+			}
+			const from = { line: reference.position.start.line, ch: reference.position.start.col };
+			const to = { line: reference.position.end.line, ch: reference.position.end.col };
+			if (editor.getRange(from, to) !== reference.original) {
+				new Notice("HTML++ could not locate the Markdown reference because the note changed.");
+				return;
+			}
+			editor.setSelection(from, to);
+			editor.scrollIntoView({ from, to }, true);
+			const content = leaf.view.contentEl;
+			const win = content.ownerDocument.defaultView;
+			const editorContent = content.querySelector<HTMLElement>(".cm-content");
+			const cm = editorContent ? EditorView.findFromDOM(editorContent) : null;
+			if (!win || !cm) {
+				new Notice("HTML++ selected the Markdown reference but could not flash it.");
+				return;
+			}
+			requestFrameIn(win, () => {
+				cm.requestMeasure({
+					read: (view) => view.coordsAtPos(editor.posToOffset(from)),
+					write: (coords) => {
+						const flash = coords && flashEditorLine(cm, coords, {
+							...LINE_FLASH_DEFAULT_PROFILE,
+							color: "var(--interactive-accent)",
+						});
+						if (!flash) {
+							new Notice("HTML++ selected the Markdown reference but could not flash it.");
+						} else {
+							flash.classList.add("hpp-markdown-flash");
+						}
+					},
+				});
+			});
+		},
+	});
+}
+
+export async function renderHtmlHoverPreview(
+	app: App,
+	parent: HoverParent,
+	popover: HoverPopover,
+	file: TFile,
+	subpath: string,
+): Promise<void> {
+	let source: string;
+	try {
+		source = await app.vault.cachedRead(file);
+	} catch (error) {
+		new Notice("HTML++ could not read the snapshot preview: " + String(error));
+		return;
+	}
+	if (parent.hoverPopover !== popover || !popover.hoverEl.isConnected) return;
+	const content = popover.hoverEl.querySelector<HTMLElement>(":scope > .file-embed.mod-generic");
+	const win = popover.hoverEl.ownerDocument.defaultView as PreviewWindow | null;
+	if (!content || !win?.DOMParser) {
+		new Notice("HTML++ could not prepare the snapshot preview.");
+		return;
+	}
+	const html = createSandboxedDocumentHtml(source, file.path, win.DOMParser, (path) => {
+		const resource = app.vault.getAbstractFileByPath(path);
+		return resource instanceof TFile ? app.vault.getResourcePath(resource) : null;
+	});
+	if (html === null) {
+		new Notice("HTML++ cannot preview self-extracting SingleFile archives.");
+		return;
+	}
+
+	content.empty();
+	content.removeClass("mod-generic");
+	content.addClass("hpp-html-preview");
+	addPreviewHeader(content, file.path, () => openPreviewTarget(app, file, subpath, win));
+	const frame = content.createEl("iframe", {
+		cls: "hpp-html-preview-frame",
+		attr: { title: `Snapshot preview: ${file.basename}`, sandbox: "allow-same-origin" },
+	});
+	frame.addEventListener("load", () => {
+		const doc = frame.contentDocument;
+		const frameWin = doc?.defaultView;
+		if (!doc?.body || !frameWin || doc.URL !== "about:srcdoc") return;
+		const target = resolveSubpathRange(createDocumentTextIndex(doc.body), subpath, doc.body);
+		if (!target) {
+			new Notice("HTML++ could not find the linked target in the snapshot preview.");
+			return;
+		}
+		const start = target.range.startContainer;
+		const node = start.nodeType === Node.ELEMENT_NODE ? start.childNodes[target.range.startOffset] ?? start : start;
+		const element = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
+		element?.scrollIntoView({ block: "center" });
+		if (setDocumentHighlight(doc, "hpp-hover-target", [target.range])) {
+			const style = doc.createElement("style");
+			style.textContent = `::highlight(hpp-hover-target) { background-color: color-mix(in srgb, ${targetHighlightColor(popover.hoverEl)} 45%, transparent); }`;
+			doc.head.append(style);
+		}
+	});
+	frame.srcdoc = html;
+}
+
+export function registerHtmlHoverPreviews(plugin: Plugin): void {
+	const pending = new Map<HTMLElement, () => void>();
+	plugin.register(() => {
+		for (const cancel of pending.values()) cancel();
+	});
+	const events: Events = plugin.app.workspace;
+	plugin.registerEvent(events.on("hover-link", (data: unknown) => {
+		if (!data || typeof data !== "object") return;
+		const event = data as Partial<HoverLinkEvent>;
+		if (typeof event.linktext !== "string" || typeof event.sourcePath !== "string" ||
+			!event.targetEl?.ownerDocument || !event.hoverParent) return;
+		const parsed = parseLinktext(event.linktext);
+		if (!parseAnnotationSubpath(parsed.subpath)) return;
+		const file = plugin.app.metadataCache.getFirstLinkpathDest(parsed.path, event.sourcePath);
+		if (!(file instanceof TFile) || !["html", "htm"].includes(file.extension)) return;
+		const target = event.targetEl;
+		const parent = event.hoverParent;
+		const win = target.ownerDocument.defaultView as PreviewWindow | null;
+		if (!win?.MutationObserver) return;
+		pending.get(target)?.();
+		const previous = parent.hoverPopover;
+		let cancelTimer: () => void = () => {};
+		const cancel = (): void => {
+			observer.disconnect();
+			cancelTimer();
+			target.removeEventListener("mouseleave", cancel);
+			pending.delete(target);
+		};
+		const observer = new win.MutationObserver(() => {
+			const popover = parent.hoverPopover;
+			if (!popover || popover === previous || !popover.hoverEl.isConnected) return;
+			cancel();
+			void renderHtmlHoverPreview(plugin.app, parent, popover, file, parsed.subpath);
+		});
+		pending.set(target, cancel);
+		target.addEventListener("mouseleave", cancel, { once: true });
+		observer.observe(target.ownerDocument.body, { childList: true, subtree: true });
+		cancelTimer = setTimeoutIn(win, cancel, 2500);
+	}));
+}

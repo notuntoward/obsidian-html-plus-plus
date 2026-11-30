@@ -20,6 +20,8 @@ import {
 	runCapture,
 } from "./capture";
 import { HtmlPlusPlusView } from "./view/html-view";
+import { openExternalAnnotation } from "./view/external-link";
+import { registerHtmlHoverPreviews } from "./view/hover-preview";
 
 const VIEW_TYPE = "html-plus-plus";
 const DEFAULT_LINK_TEMPLATE = '> "{{text}}"\n> {{link}}';
@@ -96,6 +98,8 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			},
 		});
 		this.registerHoverLinkSource("html-plus-plus", { display: "HTML++", defaultMod: true });
+		this.registerObsidianProtocolHandler("html-plus-plus", (params) => openExternalAnnotation(this.app, params));
+		registerHtmlHoverPreviews(this);
 		this.registerHtmlExtensions();
 		this.addSettingTab(new HtmlPlusPlusSettingTab(this.app, this));
 	}

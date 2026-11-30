@@ -7,12 +7,53 @@ export interface NavigableRange {
 	color?: string;
 }
 
+export function targetHighlightColor(host: HTMLElement): string {
+	const win = host.ownerDocument.defaultView;
+	const accent = win?.getComputedStyle(host).getPropertyValue("--interactive-accent").trim();
+	return accent && win?.CSS?.supports("color", accent) ? accent : "#8b5cf6";
+}
+
+export function setDocumentHighlight(doc: Document | null | undefined, name: string, ranges: Range[]): boolean {
+	const win = doc?.defaultView;
+	if (!win || !win.CSS?.highlights || !win.Highlight) return false;
+	const registry = win.CSS.highlights as HighlightRegistry & {
+		set(name: string, highlight: Highlight): unknown;
+		delete(name: string): unknown;
+	};
+	if (typeof registry.set !== "function" || typeof registry.delete !== "function") return false;
+	if (ranges.length === 0) registry.delete(name);
+	else registry.set(name, new win.Highlight(...ranges));
+	return true;
+}
+
 export function resolveSubpathRange(
 	index: DocumentTextIndex,
 	subpath: string,
+	root?: HTMLElement,
 ): NavigableRange | null {
 	const annotation = parseAnnotationSubpath(subpath);
-	if (!annotation || annotation.type !== "quote") return null;
+	if (!annotation) return null;
+
+	if (annotation.type === "highlight") {
+		if (!root) return null;
+		const elements = Array.from(
+			root.querySelectorAll<HTMLElement>("[data-singlefile-highlight-id]"),
+		).filter((element) => element.dataset.singlefileHighlightId === annotation.id);
+		if (elements.length === 0) return null;
+
+		const doc = root.ownerDocument;
+		const range = doc.createRange();
+		range.setStartBefore(elements[0]);
+		range.setEndAfter(elements[elements.length - 1]);
+		const classColor = elements
+			.flatMap((element) => Array.from(element.classList))
+			.find((name) => /^single-file-highlight-(yellow|pink|blue|green)$/.test(name))
+			?.replace("single-file-highlight-", "");
+		return {
+			range,
+			color: annotation.color ?? classColor,
+		};
+	}
 
 	let start: number;
 	let end: number;

@@ -51,12 +51,14 @@ describe("HTML++ plugin", () => {
 			registeredViews: string[];
 			registeredExtensions: Array<{ extensions: string[]; viewType: string }>;
 			hoverSources: string[];
+			protocolHandlers: string[];
 		};
 		expect(registrations.registeredViews).toContain("html-plus-plus");
 		expect(registrations.registeredExtensions).toEqual([
 			{ extensions: ["html", "htm"], viewType: "html-plus-plus" },
 		]);
 		expect(registrations.hoverSources).toContain("html-plus-plus");
+		expect(registrations.protocolHandlers).toContain("html-plus-plus");
 	});
 
 	it.each(["html", "htm"])("does not register a conflicting .%s extension", async (extension) => {

@@ -1,29 +1,208 @@
 # HTML++ handoff
 
-## Next handoff — Phase 2: standalone Find
+## Next session — Phase 4: safe write-back plus outstanding Find verification
 
-Phase 1 is complete for plain UTF-8 snapshots with embedded resources. When
-Phase 2 is authorized, work in the original HTML++ checkout and follow the
-[recovery plan](./RECOVERY_PLAN.md). First verify the existing **Find in HTML
-view** command in Obsidian: discover and open it, search an open snapshot,
-move to next and previous matches, and close it. Check a pop-out as well.
-The existing unit and browser tests do not establish this live workflow.
+The user requested that the next phase include Phase 2's unfinished live Find
+check as well as Phase 4. This is the handoff for a new session, not a request
+to begin implementation in the current session. Follow the
+[recovery plan](./RECOVERY_PLAN.md), especially Phase 4 and its exit gate.
 
-If needed, make the smallest correction for a usable, discoverable literal
-search and add focused regression coverage. The exit gate requires a real
-Obsidian demonstration of finding and moving between matches. Keep this
-in-document only; vault filename discovery is separate from content search,
-and Incremental Search remains an optional later integration. Avoid navigating
-or editing unrelated notes while testing.
+### Checkout and starting state
 
-The user observed that the visible **Edit annotations** and **Add note**
-buttons show an unavailable toast. Annotation writes remain intentionally
-disabled until the Phase 4 safety and compatibility gates pass; the editing
-workflow belongs to Phase 5. The active-looking controls are misleading, but
-do not enable writes or expand Phase 2 into annotation or capture work.
-Sibling-asset folders and self-extracting/other archives remain unsupported.
+- Work directly in `C:\Users\scott\repos\obsidian-html-plus-plus`, currently on
+  `commons-adoption`. Read the applicable `AGENTS.md` and verify checkout
+  identity before working. Preserve the existing uncommitted changes.
+- The linked library is `C:\Users\scott\repos\obsidian-commons`, also currently
+  on `commons-adoption`, with uncommitted changes for numeric SingleFile IDs
+  and preferred-window tab reuse, plus tests and handoff/checklist updates.
+  Do not replace these with local plugin implementations or release the
+  plugin while its commons dependency uses `file:`.
+- Phase 3's link-navigation exit checks passed; detailed live evidence and
+  limitations are recorded below. Annotation writes remain disabled.
+- No commit, push, tag, vault relinking, or settings change was performed as
+  part of this handoff. Do not treat this handoff as publication authorization.
 
-## Current state
+### First: finish the carried-forward standalone Find check
+
+In real Obsidian, discover and open **Find in HTML view**, search text actually
+visible in an open HTML++ snapshot, advance to next and previous matches,
+and close Find. Repeat in a focused pop-out. Existing unit and browser tests
+are not evidence that this live workflow works.
+
+Fix only demonstrated failures, with focused regression coverage. Keep Find
+literal and in the open document: no vault-wide indexing, query language,
+independent rich matcher, or Incremental Search expansion. Record the observed
+results explicitly; this check is now part of Phase 4's exit gate.
+
+### Then: establish safe SingleFile-native write-back
+
+1. Inspect the existing annotation model, source-patching code, write gate,
+   verified fixtures, and unit/browser tests before adding logic. Browser
+   editor tests enable the gate in memory; they do not prove production
+   editing is enabled or safe.
+2. Reconcile highlights, notes, edits, deletions, and stable selectors with
+   SingleFile's representation. Preserve stock SingleFile edits, reconcile
+   on open/external modification, and retain unresolved selectors as orphans.
+3. Verify byte-identical no-op writes, debouncing, stale-file detection with
+   at most one safe retry, backup/undo behavior where applicable, and
+   large-file handling. Unsupported formats remain read-only. Never replace
+   source patching with whole-document serialization to pass a test.
+4. Demonstrate both compatibility directions using disposable copies:
+   HTML++ edits survive a stock SingleFile open/edit/save round trip, and
+   stock SingleFile edits survive reopening in HTML++. Verify that Zotero
+   opens the modified linked file. Identify the actual test target before
+   mutating anything; never use the user's original snapshots as write tests.
+5. Keep the production write gate disabled until every safety and
+   compatibility condition passes. If a necessary fixture or runtime target
+   is unavailable, state the specific missing evidence and leave writes
+   disabled; do not claim a simulated test establishes that gate.
+
+Phase 5 owns the complete annotation UI and PDF++-style backlink workflow.
+Do not expand this phase into capture, multiple-overlapping-backlink selection,
+or other Phase 5 features. Sibling-asset layouts and self-extracting/other
+unverified archives remain unsupported.
+
+### Runtime and validation handoff
+
+- Last successful HTML++ validation: `npm run build` (lint, community review,
+  typecheck, 77 unit tests, production bundle) and `npm run test:browser`
+  (16 tests). Root `main.js` was verified newer than build start, contained
+  the external-link notice fingerprint, and excluded temporary diagnostics.
+  Artifact: `C:\Users\scott\repos\obsidian-html-plus-plus\main.js`.
+- The same runtime source was reloaded and tested live. Diagnostic console
+  capture was detached and the temporary external-protocol test note was
+  moved to trash. No diagnostic capture needs to remain enabled.
+- Prior commons validation passed 583 tests and all 11 consumers in its
+  impact report. Reuse only while the relevant inputs remain unchanged.
+- Checkout `npm ci` failed with Windows `EPERM` on a locked esbuild binary;
+  dependencies were restored with `npm install`. A clean isolated install
+  with the same linked commons checkout passed. Do not claim checkout
+  `npm ci` passed or reinstall dependencies without a concrete reason.
+- Obsidian was running with CLI target `vault=Main`. The installed redirector
+  is `C:\Users\scott\AppData\Local\Programs\Obsidian\Obsidian.com`.
+  Use the official CLI skill and `plugin:reload id=html-plus-plus` after
+  building/verifying changed runtime inputs. Read command output because
+  CLI failures can return exit status zero. Never search for a vault or alter
+  its junction/settings.
+- Use direct Git Bash, never PowerShell or a PowerShell-backed runner.
+  Prefer bounded read-only runtime probes before instrumentation. If user
+  interaction or a screenshot is needed, provide precise instructions and
+  let attachments arrive in the next chat message, not a text-only form.
+- For changed runtime inputs, run the required final checks once, verify the
+  fresh artifact, and distinguish automated results from live checks.
+  Documentation-only handoff changes do not invalidate the recorded bundle.
+
+## Completed Phase 3: link and selection navigation
+
+The Phase 3 selection workflow initially failed in Obsidian because its
+script-disabled iframe blocked the selection timer. After scheduling that timer
+in the containing window, the color chooser appeared. Clipboard writing then
+failed because it used the unfocused iframe; using the containing window
+produced a successful copy and temporary highlight in the live main window.
+The same timer change lets navigation flashes expire. In-vault quote links
+were copied, pasted, and opened successfully. Annotation writes remain disabled.
+
+Phase 3 has implementation and automated coverage for persistent highlight subpaths.
+The HTML++ resolver now supports both quote subpaths (`#q=...`) and SingleFile
+highlight subpaths (`#hl=...`), including multi-fragment highlights. Backlink
+refresh now includes both link types. The in-vault `BlueTestDoc` snapshot has
+numeric highlight ID `1`; its link opened that snapshot in Obsidian. Back and
+Forward returned to the note and snapshot, respectively. A browser regression
+exposed scrolling to a parent instead of the actual persistent highlight and a
+flash indistinguishable from the saved color; both are fixed and tested with a
+scrollable fixture and screenshot comparison. In a separate pop-out, Back
+returned to the link note and Forward reopened the renamed fixture; a screenshot
+captured the linked target flashing on Forward, confirming subpath restoration
+for that persistent-highlight link.
+The opaque black navigation flash and preview marker were replaced with
+translucent theme-accent highlights that leave the underlying text color
+unchanged. Navigation fades unless reduced motion is enabled; previews retain
+their marker while open. Browser tests verify the fade, saved highlight and
+text colors in light and dark themes. The user confirmed in Obsidian that the
+HTML navigation flash was translucent and left the text readable.
+
+In Obsidian, missing quote and highlight links each displayed a not-found
+notice; the highlight notice incorrectly said "quote", now corrected with
+unit coverage. An ordinary heading link opened the snapshot without an
+annotation-not-found notice.
+
+Backlink hover now uses Obsidian's standard Page Preview for the linking
+Markdown note, rather than previewing the current snapshot. In the live main
+window, the user confirmed the preview layout for the blue and yellow
+highlights with the source note path inside the native preview. When several
+notes reference the same range, the first resolved backlink is previewed;
+selection among them remains unresolved.
+A standalone ephemeral selection with no backlink does not preview the current
+document. The iframe document and window context fixes prevent the previously
+observed hover exceptions.
+
+For Markdown-to-HTML annotation links, Obsidian's generic file fallback is
+replaced within its native popover by a labeled, script-disabled snapshot iframe.
+A live test showed the snapshot context; the user confirmed the corrected
+filename placement and layout. Browser tests check target
+centering and layout at narrow and normal widths, including a flex-based native
+embed layout that previously put the title beside the snapshot. Unit tests
+exercise both main and second-document popover creation. This depends on the
+observed generic fallback DOM, not a public custom-embed API.
+
+Both preview directions now have an open button using the commons tab-reuse
+and focus helper. Backlink previews retain the source link and line, label it,
+and mark its rendered link when the matching occurrences are available. Opening
+the note selects and flashes the source link in editing mode, or marks and
+flashes it in reading mode. If the note changed or its rendered link cannot be
+found, HTML++ reports that rather than navigating to a different reference.
+These new interactions have unit and browser coverage. In the main window,
+the user confirmed both buttons reused and focused existing tabs and
+identified their targets.
+The Markdown edit-mode flash initially failed because
+CodeMirror did not render a `.cm-selectionBackground`; it now uses CodeMirror
+position measurements with `commons/flash`. The user confirmed the link flashed
+without an error toast. With the note's tabs closed, the user also confirmed
+that opening the backlink preview created and focused a tab and flashed the
+reference without an error.
+The user also confirmed the note was focused and the reference flashed
+without an error in Markdown Reading view.
+With duplicate tabs in the main window and a pop-out, the user found both
+preview buttons selected the main-window tab. Commons now accepts an explicit
+preferred window, and HTML++ supplies the preview's window. After reload, the
+user confirmed both buttons reused the pop-out tabs and showed their targets.
+
+A separate scratch HTML fixture was renamed through Obsidian; its Markdown link
+was rewritten, and clicking it opened the renamed HTML++ view with `#hl=1`
+and the expected target in the document. A duplicate link note was split right
+and opened in a pop-out; clicking its link opened the fixture in that window,
+and Back/Forward returned to it with a visible flash.
+The scratch fixture, link note, and an accidentally created Markdown fixture
+remain in the vault.
+
+External snapshots now produce an `obsidian://html-plus-plus` link rather than
+a `file:///` link. In Obsidian, a fresh selection from the external green
+snapshot was copied into a scratch Markdown note; clicking it reopened the
+snapshot and flashed the selected text. Obsidian's protocol decoder does not
+decode `+` as a space, so the outer query uses `%20` for spaces and preserves
+literal pluses. Links copied before this correction must be copied again.
+External links use absolute paths, require HTML++ to be enabled, are not
+automatically updated when the file moves, and do not provide normal backlinks
+or backlink previews. The scratch protocol verification note was moved to trash.
+
+A second scratch fixture
+was moved from `Scratch` to the vault root. Obsidian rewrote its path-bearing
+Markdown link, and opening that rewritten link through `openLinkText` opened
+the HTML++ view and flashed the `#hl=1` target. The two test files were then
+moved to trash.
+Use the `HTML++ phase 3 highlight test`
+scratch note for the confirmed numeric link; do not assume the external green
+file is in the vault. Keep annotation writes disabled throughout this phase.
+
+After the external-link fix, `npm run build` passed with 77 unit tests and
+`npm run test:browser` passed 16 tests. The rebuilt root `main.js` was newer
+than the build start and contained the external-link error message; the same
+runtime source was reloaded and confirmed live. `npm ci` failed in the checkout
+because Windows held an esbuild executable open. A clean lockfile
+install using the same linked commons checkout succeeded in a temporary
+directory, with an existing Node engine warning and npm audit warnings.
+
+## Carried-forward Phase 2 state
 
 Standalone Find has an implementation and automated coverage, but its live
 Obsidian workflow is not yet verified. It provides literal, case-insensitive

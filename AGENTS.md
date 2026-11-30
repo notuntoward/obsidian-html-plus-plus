@@ -19,6 +19,7 @@ After editing any source file under `src/`:
 - Type-check: `npm run build` (runs lint, `tsc --noEmit`, and bundle).
 - Unit tests: `npm test` or `npm run test:run` (Vitest). `obsidian` resolves to `tests/__mocks__/obsidian.ts` which re-exports `commons/testing/obsidian-mock`.
 - Browser tests: `npm run test:browser` (Playwright, requires `npx playwright install chromium`).
+- Reload the built plugin with Obsidian's CLI: `Obsidian.com plugin:reload id=html-plus-plus`. On Windows, invoke the installed `Obsidian.com` explicitly; Git Bash may resolve bare `obsidian` to the GUI executable, causing exit 127. The CLI must be enabled in Obsidian's General settings; do not change that setting without user approval.
 
 ## Shared library: commons
 
@@ -30,6 +31,12 @@ Template settings match the commons baseline: `minAppVersion` 1.14.0, `obsidian`
 ## Vault-linked checkout workflow
 
 Always edit, test, and build directly in this vault-linked clone (`C:\Users\scott\repos\<plugin>`). Obsidian loads its bundle directly through the vault's plugin symlink/junction. Never repoint, replace, or delete the vault junction.
+
+## Selection links versus annotation editing
+
+- HTML++ handles HTML snapshots, not PDFs. Before giving or running a manual test, identify the actual HTML++ view and text visible in the chosen snapshot; do not assume a named fixture or quoted phrase is available.
+- The read-only selection workflow does not require **Edit annotations**: select text in the HTML++ view, then choose a color to create a temporary view highlight and copy a quote link. This must not write to the snapshot.
+- **Edit annotations** is a separate persistent-write workflow. Check the current write gate in `src/view/html-view.ts` and the phase gates in `docs/RECOVERY_PLAN.md` before testing it; while writes are disabled, the button reports that editing is unavailable.
 
 ## Windows command-line safety & Git rules
 

@@ -20,10 +20,12 @@ export class Notice {
 
 export class TFile {}
 
+export class MarkdownView {}
+
 export class Scope {}
 
 export function getAllTags(): string[] { return []; }
-export function setIcon(): void {}
+export function setIcon(el: HTMLElement): void { el.textContent = "\u2197"; }
 export function prepareFuzzySearch(): () => null { return () => null; }
 
 export function parseLinktext(value: string): { path: string; subpath: string } {
