@@ -86,9 +86,10 @@ When those prerequisites are met:
 
 ## Validation scope
 
-The current build passed with 56 unit tests, and the browser suite passed five
-tests. The generated root `main.js` was verified after the build. Automated
-tests use authored fixtures and a mock Obsidian view; the editor browser flow
-enables its safety gate only in memory. They do not validate capture, annotation
-editing or pop-outs in Obsidian. Check the current commons and Incremental
-Search handoffs before changing their separate, uncommitted Stage 5 work.
+The current build passed with 56 unit tests, and the browser suite passed six
+tests, including pinned upstream SingleFile note-helper coverage. The generated
+root `main.js` was verified after the build. Automated tests use authored
+fixtures and a mock Obsidian view; the editor browser flow enables its safety
+gate only in memory. They do not validate capture, annotation editing or
+pop-outs in Obsidian. Check the current commons and Incremental Search handoffs
+before changing their separate, uncommitted Stage 5 work.

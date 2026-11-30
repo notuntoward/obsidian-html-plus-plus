@@ -90,6 +90,8 @@ A browser DOM probe showed that templates populated with `appendChild` in script
 
 Another in-memory probe used the pinned note creation, note serialization, and HTML serializer functions for all four colors. After parsing the serialized HTML, all four note IDs, color attributes, root references, cite selectors, and textarea values containing `&` and `<` survived. This exercises those functions together, not the complete stock editor or its restoration script.
 
+The automated browser suite also runs the pinned `single-file-core` note helpers against an HTML++-generated note. It restores the shadow root, attaches stock listeners, removes the note and its reference, and exercises note-text serialization. The core is a test-only dependency; this is not a full stock-extension save/reopen round trip.
+
 The repository also has a [synthetic sibling-asset page](../tests/fixtures/legacy/index.html), a [synthetic shadow-root and ordinary-template page](../tests/fixtures/shadow-template.html), and a [minimal SingleFile-style structure](../tests/fixtures/singlefile-structure.html). Offline headless Chrome loaded the sibling stylesheet and parsed the template forms; jsdom verified the four-color structure and note references. The structure fixture includes root and paragraph anchors, positioned notes, an empty note, and stale metadata on a removed highlight, as observed in the supplied saves; headless Chrome verified the note shadow roots and matching references. These are authored test inputs, not stock SingleFile or historical Zotero snapshots.
 
 ## Stock editor byte comparison

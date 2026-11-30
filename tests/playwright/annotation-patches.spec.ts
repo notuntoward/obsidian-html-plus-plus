@@ -10,12 +10,27 @@ declare global {
 			mount(frame: HTMLIFrameElement): void;
 			events: string[];
 		};
+		stockNotes: {
+			init(doc: Document, options: { editable: boolean }): { attachNoteListeners(host: HTMLElement): void };
+			restoreShadowRoots(doc: Document): void;
+			serializeNotes(doc: Document): void;
+		};
 	}
 }
 
 const bundle = buildSync({
 	stdin: {
 		contents: 'import * as patches from "./src/view/annotation-patches"; globalThis.htmlPatchTest = patches;',
+		resolveDir: process.cwd(),
+	},
+	bundle: true,
+	format: "iife",
+	write: false,
+}).outputFiles[0].text;
+
+const stockNotesBundle = buildSync({
+	stdin: {
+		contents: 'import * as notes from "single-file-core/core/notes.js"; globalThis.stockNotes = notes;',
 		resolveDir: process.cwd(),
 	},
 	bundle: true,
@@ -117,3 +132,43 @@ for (const width of [280, 760]) {
 		]);
 	});
 }
+
+test("upstream SingleFile restores and removes an HTML++ note", async ({ page }) => {
+	await page.setContent('<iframe sandbox="allow-same-origin"></iframe>');
+	await page.addScriptTag({ content: bundle });
+	await page.addScriptTag({ content: stockNotesBundle });
+	const source = '<!-- header --><html><head></head><body><p>Example</p></body></html>';
+	const changed = await page.evaluate((html) => {
+		const withNote = window.htmlPatchTest.patchNewNote(html);
+		return window.htmlPatchTest.patchNoteText(withNote, "1", "HTML++ & note");
+	}, source);
+	await page.locator("iframe").evaluate((frame, html) => {
+		(frame as HTMLIFrameElement).srcdoc = html.replace('shadowrootmode="open"', 'data-test-shadowrootmode="open"');
+	}, changed);
+	const frame = page.frameLocator("iframe");
+	await expect(frame.locator("single-file-note")).toHaveCount(1);
+	await page.locator("iframe").evaluate((frame) => {
+		const doc = (frame as HTMLIFrameElement).contentDocument!;
+		const template = doc.querySelector("single-file-note template")!;
+		template.setAttribute("shadowrootmode", "open");
+		template.removeAttribute("data-test-shadowrootmode");
+		window.stockNotes.restoreShadowRoots(doc);
+		const host = doc.querySelector<HTMLElement>("single-file-note")!;
+		window.stockNotes.init(doc, { editable: true }).attachNoteListeners(host);
+	});
+	await expect(frame.locator("single-file-note textarea")).toHaveValue("HTML++ & note");
+	await frame.locator("single-file-note textarea").fill("Updated by SingleFile");
+	await frame.locator("single-file-note .note-remove").click();
+	await expect(frame.locator("single-file-note")).toHaveCount(0);
+	await expect(frame.locator("html")).not.toHaveAttribute("data-single-file-note-refs", /(?:^|\s)1(?:\s|$)/);
+
+	const serialized = await page.evaluate((html) => {
+		const doc = new DOMParser().parseFromString(html, "text/html");
+		const template = doc.querySelector<HTMLTemplateElement>("single-file-note template")!;
+		template.append(...Array.from(template.content.childNodes));
+		template.querySelector("textarea")!.value = "Updated & saved";
+		window.stockNotes.serializeNotes(doc);
+		return template.querySelector("textarea")!.textContent;
+	}, changed);
+	expect(serialized).toBe("Updated & saved");
+});
