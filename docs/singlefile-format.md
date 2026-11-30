@@ -1,0 +1,137 @@
+# SingleFile annotation format notes
+
+This is a source- and fixture-derived compatibility note for HTML++. SingleFile has no separate formal annotation schema; the current capture and editor conventions are defined by upstream source. This document describes the format without copying upstream implementation code.
+
+## Pinned sources
+
+- SingleFile extension manifest version **1.43.0**, commit [32572ae1a9af7952bcf9694ed84918b396191cba](https://github.com/gildas-lormeau/SingleFile/tree/32572ae1a9af7952bcf9694ed84918b396191cba). Its package metadata says 1.2.4; that is not the extension version. The commit is newer than the v1.43.0 release tag, so the two are not identical. Relevant files: [content-ui-editor-web.js](https://github.com/gildas-lormeau/SingleFile/blob/32572ae1a9af7952bcf9694ed84918b396191cba/src/ui/content/content-ui-editor-web.js), [content.js](https://github.com/gildas-lormeau/SingleFile/blob/32572ae1a9af7952bcf9694ed84918b396191cba/src/core/content/content.js).
+- single-file-core **1.20.0**, commit [89855f1ba8d40ef95e9814b0f14f0166a6e8c97a](https://github.com/gildas-lormeau/single-file-core/tree/89855f1ba8d40ef95e9814b0f14f0166a6e8c97a). Relevant files: [core/index.js](https://github.com/gildas-lormeau/single-file-core/blob/89855f1ba8d40ef95e9814b0f14f0166a6e8c97a/core/index.js), [core/notes.js](https://github.com/gildas-lormeau/single-file-core/blob/89855f1ba8d40ef95e9814b0f14f0166a6e8c97a/core/notes.js), [single-file-notes.js](https://github.com/gildas-lormeau/single-file-core/blob/89855f1ba8d40ef95e9814b0f14f0166a6e8c97a/single-file-notes.js), and [modules/html-serializer.js](https://github.com/gildas-lormeau/single-file-core/blob/89855f1ba8d40ef95e9814b0f14f0166a6e8c97a/modules/html-serializer.js).
+- Both upstream projects are AGPL-3.0-or-later. HTML++ is planned for AGPL-3.0; this is not permission to copy or bundle upstream code. See [PLAN.md](./PLAN.md).
+
+## Capture header and metadata
+
+When `insertSingleFileComment` is enabled, capture prepends a document comment whose text contains `Page saved with SingleFile` (or the legacy `Archive processed by SingleFile`), `url: ...`, an optional `saved date: ...`, and optional `info: ...`. The editor detects these signatures only when the comment is the document element's first child. It reads the URL and date from the comment when reopening an already-saved page for editing. This header is option-dependent; it is not guaranteed in every SingleFile HTML file.
+
+Core capture normalizes the charset metadata to `<meta charset="utf-8">` and the referrer policy to `<meta name="referrer" content="no-referrer">`. Other metadata is option-dependent: a canonical link, Content Security Policy meta element, and `robots=noindex` may be added. A small style rule may be added when empty `data:,` image placeholders remain. Do not treat those optional elements as a fixed annotation schema. The annotation editor's save path clones and serializes the existing page; it does not recreate a universal set of capture metadata.
+
+## Highlights
+
+A highlight has `single-file-highlight`, one color class, and a numeric `data-singlefile-highlight-id`:
+
+| Color | Class | Highlight background |
+| --- | --- | --- |
+| Yellow | `single-file-highlight-yellow` | `#ffff7c` |
+| Pink | `single-file-highlight-pink` | `#ffbbb6` |
+| Blue | `single-file-highlight-blue` | `#95d0ff` |
+| Green | `single-file-highlight-green` | `#93ef8d` |
+
+The class and ID may be placed on an existing element or on a `span` wrapping selected text. One selection can create several fragments sharing an ID. The editor inserts a `<style class="single-file-highlights-stylesheet">` with the color rules; spans get `display: inline !important`. Removing a highlight removes the shared class, color class, and ID from each element with that ID. Do not assume one ID maps to one element or that every highlight is a span.
+
+The pinned removal path does not unwrap the element or remove unknown attributes. A surviving `data-hpp-*` attribute alone therefore cannot prove that a SingleFile highlight still exists. Reconciliation must also check the native highlight markers and handle stale metadata without recreating a deleted highlight. The stock-editor deletion experiment below confirmed this behavior for one blue highlight.
+
+An in-memory probe ran the pinned highlight and reset functions for all four colors, then serialized and parsed each result. In each case the native highlight markers disappeared while an added `data-hpp-probe` and its text remained. This is source-level behavior, not a complete stock-editor save.
+
+## Notes
+
+The host is `<single-file-note data-note-id="...">`. Its editable content is in an open shadow root serialized in a `<template shadowrootmode="open">`. Within the shadow content, the panel is a `div.note` with a color class (`note-yellow`, `note-pink`, `note-blue`, or `note-green`) and matching `data-color`; its textarea is inside a blockquote. The note stylesheet and its UI controls are inside the shadow root.
+
+| Color | Note header background | Note body background |
+| --- | --- | --- |
+| Yellow | #f5f545 | #ffff7c |
+| Pink | #ffa59f | #ffbbb6 |
+| Blue | #84c8ff | #95d0ff |
+| Green | #93ef8d | #9cff95 |
+
+The current textarea `value` is copied into its text content before serialization, so reading only a `value` attribute misses saved note text.
+
+The blockquote's `cite` is a W3C Web Annotation CSS-selector URL targeting the note-ref attribute, for example:
+
+`https://www.w3.org/TR/annotation-model/#selector(type=CssSelector,value=[data-single-file-note-refs~="1"])`
+
+The referenced element carries `data-single-file-note-refs`, with space-separated IDs. The editor also normalizes commas to spaces when loading. A note may have `data-note-offset-x` and `data-note-offset-y` when positioned relative to a specific anchor; a document-root anchor may have no offsets.
+
+On save, the editor serializes the shadow root and appends a `<script data-template-shadow-root>` containing SingleFile's note-restoration helper. When that helper runs it removes itself, restores note shadow roots, attaches note listeners, reflows notes, and repairs nesting. Do not copy or bundle that script; it is upstream code. Both supplied annotated saves contain this script, but its serialized content differs between them.
+
+## Removed content
+
+During editing, inner/outer cut operations mark affected elements with `single-file-removed`; the accompanying stylesheet hides them. On save, the editor removes marked elements from the saved clone. Removal is therefore persisted as absence, not as a durable deletion annotation another editor can later reconcile. Treat it as destructive and do not infer a recoverable record from the marker. In the stock-editor experiment below, the selected paragraph was absent from the saved page and no `single-file-removed` marker remained.
+
+## Self-extracting archives
+
+The pinned core's [archive builder](https://github.com/gildas-lormeau/single-file-core/blob/89855f1ba8d40ef95e9814b0f14f0166a6e8c97a/processors/compression/compression.js) constructs a self-extracting wrapper with `data-sfz` on the `html` element and appends ZIP data. It can use different wrappers for the binary data and may embed an image or PDF; the wrapper charset can also vary. A leading ZIP signature or a single assumed wrapper tag is therefore not a sufficient detector. The `data-sfz` marker is source evidence, not yet a tested, comprehensive recognition rule.
+
+A synthetic Example Domain capture made with the separately run SingleFile CLI 2.30.0 is a 79,180-byte self-extracting archive (SHA-256 `cb6684eefebbd564053c75528432bd1ccd9713c61b4ad8059626b6145fed4d65`). Its `html[data-sfz]` wrapper precedes the first ZIP local header at byte 76,905; the ZIP has `index.html` and `manifest.json` entries and passed an integrity check. Offline headless Chrome displayed the captured page with JavaScript enabled, but not with JavaScript disabled.
+
+This archive is not valid UTF-8: decoding and re-encoding it as UTF-8 changed its bytes. Byte-preserving no-op handling and archive detection must therefore happen before treating it as text. This is one CLI-generated variant, not proof that all archive variants are detected or that HTML++ renders them.
+
+## Loading and attribute preservation
+
+The editor recognizes the first-child SingleFile header, restores shadow roots from declarative templates, normalizes note-ref separators, attaches note behavior, and inserts the highlight stylesheet. Its save clone removes transient masks and marked-removed elements, clears the highlight-hidden state, serializes notes, and then serializes the document.
+
+The pinned HTML serializer walks each element's attributes rather than filtering to a known `data-*` allowlist, so unknown inert attributes on surviving elements are expected to be emitted. Attribute escaping/quoting and other serialization details can change, and deleted elements or transient UI are excluded. This source-path observation does not prove that every `data-hpp-*` attribute survives a real stock-editor round trip; the probe below tests only specific cases.
+
+An in-memory probe added an inert `data-hpp-probe` containing Unicode, quotes, and an ampersand, plus a nested `data-hpp-extra` element, to the supplied highlighted page. The pinned serializer preserved their parsed values in both compressed and uncompressed modes. The stock editor's complete edit-and-save path was not exercised.
+
+A session-only copy of the supplied synthetic blue-highlight save contained an inert `data-hpp-probe="htmlpp-roundtrip"` attribute and a nested `span data-hpp-probe-element="retained"` on that highlight. Its SHA-256 is `1bf2f5588ce5b1d5e2feb55fc60858127610288dfa51c2ccb0dd5e09b2968e26`. The user opened it in the stock editor, added a pink highlight, and saved it. The resulting 32,197-byte file (SHA-256 `746152f9585bab6dbe8b2b772f47ba25a6cad603e431ccdfcc3d62cba3935130`) retains the original blue highlight, both probe values and the nested element, and has the new pink highlight. Offline Chrome with JavaScript disabled displayed both colors and the probe structure.
+
+The test-only byte patcher returned both files unchanged for a no-op and reconstructed each from the other using a line-block diff. The only changed line block was 28,203 bytes before and 32,028 bytes after; it is not a minimal patch. This establishes survival for these specific values and placement, not arbitrary attributes, all editor versions or removal of the highlighted element.
+
+The user next removed the blue highlight and saved, then removed a paragraph and saved again. The highlight-deletion save is 32,150 bytes (SHA-256 `c8eeb4a4e94a39aee13e5061baab1cf71491420efd5dd281a960a05faa33469d`); it preserves the pink highlight and both probe elements but removes the blue native classes and ID, leaving an empty class attribute and the inert `data-hpp-*` attributes. This is a real stale-metadata case: the retained attributes must not resurrect the deleted highlight.
+
+The paragraph-deletion save is 31,977 bytes (SHA-256 `99ed85eaf00aff6a36427a7fc6d1d812a27df8af4b41282a8cd9dfbe3afc0807`). It has five paragraphs rather than six, retains the pink highlight and stale probe elements, and contains no `single-file-removed` elements. Offline Chrome with JavaScript disabled confirmed those structures and the visible pink highlight in both saves.
+
+For each consecutive pair, a byte-preserving line diff produced two changed blocks; the prototype reconstructed both directions exactly and each file passed a byte-identical no-op. The highlight-deletion comparison included an 82-byte deletion and a separate 35-byte insertion; paragraph deletion also changed bytes outside the removed paragraph. These observations describe the supplied saves, not a general minimal-patch algorithm.
+
+## Synthetic source probe and limits
+
+A local harness executed the pinned highlight-selection function on synthetic selections for all four colors and the pinned notes module to create notes in all four colors. It observed the class/ID structure, note IDs `1` through `4`, the note-ref attribute, and the cite selector. This exercises source-level annotation DOM, not the complete editor save pipeline or a saved-file round trip.
+
+A browser DOM probe showed that templates populated with `appendChild` in script do not behave like templates parsed from serialized HTML. Fixture generation must use SingleFile's serializer or round-trip generated markup through an HTML parser; do not infer file output from `template.innerHTML` on the transient editor DOM.
+
+Another in-memory probe used the pinned note creation, note serialization, and HTML serializer functions for all four colors. After parsing the serialized HTML, all four note IDs, color attributes, root references, cite selectors, and textarea values containing `&` and `<` survived. This exercises those functions together, not the complete stock editor or its restoration script.
+
+The repository also has a [synthetic sibling-asset page](../tests/fixtures/legacy/index.html), a [synthetic shadow-root and ordinary-template page](../tests/fixtures/shadow-template.html), and a [minimal SingleFile-style structure](../tests/fixtures/singlefile-structure.html). Offline headless Chrome loaded the sibling stylesheet and parsed the template forms; jsdom verified the four-color structure and note references. The structure fixture includes root and paragraph anchors, positioned notes, an empty note, and stale metadata on a removed highlight, as observed in the supplied saves; headless Chrome verified the note shadow roots and matching references. These are authored test inputs, not stock SingleFile or historical Zotero snapshots.
+
+## Stock editor byte comparison
+
+Two user-supplied saves of the same Example Domain page were compared without copying them into this repository. The unannotated file is 28,169 bytes (SHA-256 `7b51801f48035ca96e35897c9641d074f5e3a5a89df04d7adc9588f79717b43b`); the blue-highlighted file is 28,276 bytes (SHA-256 `0bd828e9cfabc512de17464bc19cff559ada411cda53af9243e40024dca7fd29`).
+
+Parsing the files found no highlight in the first and one blue `span` with numeric ID `1` in the second. Both already contain a highlight stylesheet. A byte diff found three insertions in the highlighted file: an empty `class` attribute on the root `html` element, the opening highlight span, and its closing tag. In particular, a stock edit may modify markup outside the selected text. The originals also contain scripts, which are not copied here.
+
+Headless Chrome opened both local files offline with JavaScript disabled. The highlighted span was visible with the computed background `rgb(149, 208, 255)`; the unannotated file contained no highlight. This checks static rendering, not SingleFile editor behavior.
+
+A byte-patcher prototype returned all seven examined inputs byte-for-byte when given no edits: the two stock saves, the CLI archive, and the four authored fixture files. Removing those three verified byte ranges from the highlighted file reproduced the unannotated file exactly; a Unicode replacement worked, and stale expected bytes and overlapping edits were rejected.
+
+The reproducible [prototype test](../tests/byte-patcher-prototype.test.ts) checks the four authored fixture files, a small non-UTF-8 byte sequence, a Unicode edit, and stale, overlapping and invalid edits. It is an experiment in the test suite, not a vault patcher or plugin implementation. The actual CLI archive and supplied saves were checked separately in session state. Neither experiment covers all required fixtures or shows that a stock save was reopened and edited.
+
+On the highlighted file, jsdom's source locations are UTF-16 string offsets, not UTF-8 byte offsets: the opening span starts at string offset 2,719 but byte offset 2,932. A byte-oriented patcher must convert coordinates against the same original string and verify the expected source before applying a patch.
+
+Both supplied saves are valid UTF-8, have no UTF-8 BOM, and survive a UTF-8 decode/encode round trip byte-for-byte in Node. This does not establish that other encodings or binary archives survive Obsidian's string-based I/O. Detect unsupported content before writing and avoid any write for an unchanged document.
+
+## Supplied multi-annotation snapshot
+
+Another user-supplied snapshot was inspected read-only without copying its content into the repository. It is 2,905,512 bytes (SHA-256 `5a6cf58b658f82ba2636ab03ecbbe159aa7cb8bf709ec1e8517a28570a2527b4`) and survives UTF-8 decode/encode byte-for-byte. It contains four highlighted spans, one in each native color, and three note hosts with declarative shadow-root templates and note IDs 1, 2 and 3. Two notes have offsets and point to paragraph anchors; the third points to the document root without offsets. The saved notes are yellow, blue and green; the green textarea is empty. Each note has a selector `cite` matching its reference, and the file includes the highlight stylesheet and note-restoration script.
+
+Offline headless Chrome with JavaScript disabled displayed all four highlights with the documented native background colors. The test-only byte patcher returned the entire snapshot unchanged for a no-op; an in-memory color-class patch and its reverse restored the original bytes exactly. The edited class began at UTF-16 string offset 530,712 but UTF-8 byte offset 530,827. No private page text or upstream script was copied into the repository.
+
+An earlier save with the same page filename stem was also found in the supplied file's Downloads directory and inspected read-only. It is 2,867,628 bytes (SHA-256 `3b52ad0169a3982d216d5603a24b8ae236e66befbff70743973b42baec159e80`) and has no highlight IDs, note hosts, highlight stylesheet or note-restoration script. A byte-preserving comparison found ten changed line blocks; the prototype applied those blocks in memory in both directions and reproduced each file exactly. Those are line-granular blocks, not minimal annotation edits: one changed line alone contains approximately 1.95 MB. The parsed documents also differ by one fewer `header`, `nav`, `a`, `img` and `svg` and thirteen fewer `div` elements in the annotated file. The cause of those changes is not established by this pair.
+
+The first two saves do not establish which operations produced each difference or whether elements were intentionally removed. Intermediate saves are needed for those byte comparisons.
+
+## Reopened note edit
+
+The user reopened the annotated snapshot in SingleFile, edited an existing note and supplied the saved result. That file is 2,909,391 bytes (SHA-256 `e8dd9c03e4deb7e3641dd985f3cebbba9a3ab4bc143e8935167497b7c3687f7d`) and is byte-stable under UTF-8 decode/encode. All four prior highlight IDs, colors and text survived. All three note IDs, colors and references survived; the root-anchored yellow note's textarea text changed, while the other two notes' textarea texts did not. Their inline panel styles did change, so editing one note can alter other note markup.
+
+The reopened save also added a `<single-file-infobar>` host with an open shadow-root template and an additional style element, and its note-restoration script differed from the previous save. These are observations of this pair, not a guarantee about all editor versions or options. No page text or script was copied into the repository.
+
+Offline headless Chrome with JavaScript disabled displayed all four highlights and parsed all three declarative note roots, including the edited note. A byte-preserving line comparison found one changed block, 38,494 bytes before and 42,373 bytes after; the prototype reconstructed both files exactly in memory and returned each unchanged for a no-op. That block is not a minimal edit. This verifies one stock reopen/edit/save operation, not HTML++ interoperability or survival of unknown attributes.
+
+## Zotero linked-file check
+
+Zotero 9.0.3 linked a separate, authored synthetic HTML page in the Scratch collection. After two equal-length byte replacements changed its visible marker from `BEFORE` to `AFTER!`, opening the linked attachment in Zotero's reader displayed the new marker, four highlight texts and the note text. The modified file's SHA-256 was `e889fbf19abd981d8d7c403c86ed12d2a79bb1671085b3af326ea024e390916f`. The existing item-details preview still displayed the old marker after the file changed, even after reselecting the attachment; the separately opened reader displayed the modified file.
+
+The user confirmed that the selected existing Zotero snapshot is a linked attachment. Zotero's visible attachment controls did not independently establish its link mode or linked-file base folder. The test file is session-only and outside the vault. This verifies one modified synthetic linked attachment, not an HTML++ write or the user's linked-file base configuration.
+
+Still unverified: byte-for-byte behavior for the other required fixtures and operations, survival of arbitrary `data-hpp-*` through stock SingleFile edit/save, self-extracting ZIP handling, legacy sibling-asset snapshots, and Zotero interoperability for an HTML++-modified vault snapshot. Do not claim compatibility until the corresponding checks pass.
+
+The released Firefox extension v1.43.0 was active in an isolated Playwright profile. Playwright could not navigate its privileged extension pages, and its simulated save shortcut did not produce a download. This does not constitute a stock save or round-trip test.

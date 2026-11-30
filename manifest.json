@@ -1,9 +1,9 @@
 {
-	"id": "obsidian-plugin-template",
-	"name": "Obsidian Plugin Template",
+	"id": "html-plus-plus",
+	"name": "HTML++",
 	"version": "0.1.0",
 	"minAppVersion": "1.14.0",
-	"description": "Replace this description with what your plugin does.",
+	"description": "View HTML snapshots and create ephemeral quote links.",
 	"author": "Scott Otterson",
 	"authorUrl": "https://github.com/notuntoward",
 	"isDesktopOnly": false

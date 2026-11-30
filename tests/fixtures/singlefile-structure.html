@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en" data-single-file-note-refs="1">
+<head>
+  <meta charset="utf-8">
+  <title>Synthetic SingleFile-style structure</title>
+</head>
+<body>
+  <p>
+    <span class="single-file-highlight single-file-highlight-yellow" data-singlefile-highlight-id="1">Yellow</span>
+    <span class="single-file-highlight single-file-highlight-pink" data-singlefile-highlight-id="2">Pink</span>
+    <span class="single-file-highlight single-file-highlight-blue" data-singlefile-highlight-id="3">Blue</span>
+    <span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="4">Green</span>
+  </p>
+  <p data-single-file-note-refs="2">Anchor for a blue note.</p>
+  <p data-single-file-note-refs="3">Anchor for an empty green note.</p>
+  <p><span class="" data-hpp-probe="htmlpp-roundtrip"><span data-hpp-probe-element="retained">Former highlight</span></span></p>
+  <single-file-note data-note-id="1">
+    <template shadowrootmode="open">
+      <div class="note note-yellow" data-color="note-yellow">
+        <blockquote cite="https://www.w3.org/TR/annotation-model/#selector(type=CssSelector,value=[data-single-file-note-refs~=&quot;1&quot;])">
+          <textarea>Example note</textarea>
+        </blockquote>
+      </div>
+    </template>
+  </single-file-note>
+  <single-file-note data-note-id="2" data-note-offset-x="10" data-note-offset-y="20">
+    <template shadowrootmode="open">
+      <div class="note note-anchored note-blue note-selected" data-color="note-blue">
+        <blockquote cite="https://www.w3.org/TR/annotation-model/#selector(type=CssSelector,value=[data-single-file-note-refs~=&quot;2&quot;])">
+          <textarea>Anchored note</textarea>
+        </blockquote>
+      </div>
+    </template>
+  </single-file-note>
+  <single-file-note data-note-id="3" data-note-offset-x="30" data-note-offset-y="40">
+    <template shadowrootmode="open">
+      <div class="note note-anchored note-green note-selected" data-color="note-green">
+        <blockquote cite="https://www.w3.org/TR/annotation-model/#selector(type=CssSelector,value=[data-single-file-note-refs~=&quot;3&quot;])">
+          <textarea></textarea>
+        </blockquote>
+      </div>
+    </template>
+  </single-file-note>
+</body>
+</html>

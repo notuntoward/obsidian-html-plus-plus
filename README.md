@@ -1,85 +1,54 @@
-# Obsidian Plugin Template
+# HTML++
 
-[![Build](https://github.com/notuntoward/obsidian-plugin-template/actions/workflows/build.yml/badge.svg)](https://github.com/notuntoward/obsidian-plugin-template/actions/workflows/build.yml)
-[![CodeQL](https://github.com/notuntoward/obsidian-plugin-template/actions/workflows/codeql.yml/badge.svg)](https://github.com/notuntoward/obsidian-plugin-template/actions/workflows/codeql.yml)
-[![OpenSSF Scorecard](https://github.com/notuntoward/obsidian-plugin-template/actions/workflows/scorecard.yml/badge.svg)](https://github.com/notuntoward/obsidian-plugin-template/actions/workflows/scorecard.yml)
+HTML++ opens `.html` and `.htm` files in a native Obsidian view. It renders a
+sanitized copy in a sandboxed frame, supports links to local vault assets, and
+lets you create quote-anchored Obsidian links with temporary highlights in the
+viewer.
 
-A starting point for a new Obsidian plugin that ships with the same automated
-code-quality checks as a mature plugin: ESLint, Prettier, TypeScript type
-checking, unit tests (Vitest), browser tests (Playwright), CodeQL static
-analysis, OpenSSF Scorecard, Dependabot, and a release workflow.
+## Current scope
 
-This template contains **no plugin logic** — only the tooling and a minimal
-`src/main.ts` skeleton. Replace it with your own code.
+- HTML and embedded CSS are rendered in an iframe without script permission.
+  Active scripts and remote resources are blocked.
+- Selecting text exposes four highlight colors. Choosing one copies an
+  Obsidian link with an exact quote and context anchor; the highlight is only
+  shown in the current viewer and does not modify the HTML file.
+- Markdown links to an HTML snapshot show matching quote highlights when the
+  snapshot is open. Backlinks are discovered from indexed Markdown links.
+- Self-extracting SingleFile archives and editing/saving HTML snapshots are not
+  supported.
 
-## Use this template
+## Search
 
-1. Click **Use this template → Create a new repository** on GitHub.
-2. Update the per-plugin placeholders (account-level values are already filled in):
-   - `manifest.json`: `id`, `name`, `description` (`author`/`authorUrl` are pre-filled with your account).
-   - `package.json`: `name`, `description` (`author` is pre-filled).
-   - `README.md` / `SECURITY.md`: update the repo name in the URLs (the account is pre-filled).
-   - `.github/enable-branch-protection.{ps1,sh}`: `$REPO` (and `$OWNER` only if different) — see below.
-3. Install dependencies: `npm install`
-4. Start developing: `npm run dev`
+HTML++ has no dependency on Incremental Search. When Incremental Search is
+installed, its directional commands search the currently open HTML++ document,
+using the frame's native find for simple terms and a read-only text index for
+richer queries and match highlighting. This is in-view search only; HTML++ does
+not add vault-wide HTML indexing.
 
-## What's checked
+Without Incremental Search, use the **Find in HTML view** command for basic
+literal search in the open snapshot. It uses the browser's native find in the
+sandboxed frame and does not provide wildcard matching or a vault-wide index.
 
-| Check | How | Runs on |
-| --- | --- | --- |
-| Lint (ESLint + obsidianmd rules) | `npm run lint` | every push/PR |
-| Type check (tsc) + bundle (esbuild) | `npm run build` | every push/PR |
-| Unit tests (Vitest) | `npm run test:run` | your CI / local |
-| Browser tests (Playwright) | `npm run test:browser` | local (after `npx playwright install chromium`) |
-| CodeQL (SAST) | `codeql.yml` | push/PR + weekly |
-| OpenSSF Scorecard | `scorecard.yml` | push/PR + weekly |
-| Dependency updates | Dependabot | monthly |
-| Release build | `release.yml` | on version tags |
+SingleFile format compatibility remains under investigation. Stage 0 fixture
+gaps block any claim of compatibility with SingleFile edit/save behavior. See
+[docs/PLAN.md](docs/PLAN.md) and
+[docs/singlefile-format.md](docs/singlefile-format.md) for the evidence and
+remaining checks.
 
-## Repository settings, branch protection, and auto-merge
+## Development
 
-Repository settings are **not** copied when you create a new repository from
-this template — they must be configured once after creating the repo.
+This project uses the shared `commons` library from the sibling
+`obsidian-commons` checkout during development.
 
-This template includes a setup script that:
-1. Enables branch protection on `main` (blocks force-pushes and deletion,
-   requires the "ESLint and build" status check, and requires 1 review for
-   OpenSSF Scorecard compliance).
-2. Enables native repository auto-merge (`allow_auto_merge`).
-3. Grants GitHub Actions permission to approve pull requests so Dependabot patch
-   and minor updates can automatically merge after passing CI.
+```sh
+npm install
+npm run build
+npm run test:browser
+```
 
-Set `$REPO` (and `$OWNER` only if different) at the top of the script for your
-platform, then run it (requires `gh` authenticated via `gh auth login`):
+`npm run build` runs linting, the community-review lint, type checking, unit
+tests, and the production bundle. Browser tests require Playwright's Chromium
+installation. The Obsidian plugin artifact is `main.js` in the repository root.
 
-- **Windows (PowerShell):**
-
-  ```powershell
-  pwsh .github/enable-branch-protection.ps1
-  ```
-
-- **macOS / Linux (bash):**
-
-  ```bash
-  bash .github/enable-branch-protection.sh
-  ```
-
-Both scripts require write access to the repo. Admins are not restricted, so
-you can still direct-push or force-push when needed. Re-running is idempotent.
-
-## Scripts
-
-- `npm run dev` — watch and rebuild `main.js` with esbuild.
-- `npm run lint` — ESLint with zero-warning policy.
-- `npm run build` — lint + type-check + production bundle.
-- `npm run format` — Prettier write over `src`.
-- `npm run test:run` — Vitest unit/integration suite.
-- `npm run test:browser` — Playwright browser regression suite.
-
-## Releasing
-
-1. Bump the version: `npm version patch` (or `minor`/`major`). This updates
-   `manifest.json` and `versions.json` via `version-bump.mjs`.
-2. Push the tag: `git push && git push --tags`. The `release.yml` workflow
-   builds the plugin and drafts a GitHub release containing `main.js`,
-   `manifest.json`, and `styles.css`.
+The planned distribution license is AGPL-3.0. Release packaging and license
+replacement are tracked in [docs/PLAN.md](docs/PLAN.md).

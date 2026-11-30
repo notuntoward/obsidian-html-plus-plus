@@ -1,12 +1,14 @@
 {
-  "name": "obsidian-plugin-template",
+  "name": "obsidian-html-plus-plus",
   "version": "0.1.0",
-  "description": "Template for an Obsidian plugin. Replace this description.",
+  "description": "Native Obsidian viewer and ephemeral annotation links for HTML snapshots.",
   "main": "main.js",
   "scripts": {
     "dev": "node esbuild.config.mjs",
     "lint": "eslint . --max-warnings=0",
-    "build": "npm run lint && tsc --noEmit -skipLibCheck && node esbuild.config.mjs production",
+    "typecheck": "tsc --noEmit -skipLibCheck",
+    "check": "npm run lint && npm run lint:community-review && npm run typecheck",
+    "build": "npm run check && npm test && npm run bundle",
     "version": "node version-bump.mjs && git add manifest.json versions.json",
     "format": "prettier --write \"src/**/*.ts\"",
     "test": "vitest run",
@@ -16,7 +18,8 @@
     "test:browser": "playwright test",
     "test:watch": "vitest",
     "bundle": "node esbuild.config.mjs production",
-    "verify": "node -e \"const fs = require('fs'); const s = fs.readFileSync('main.js', 'utf8'); const p = process.argv[1]; if (!s.includes(p)) { console.error('Fingerprint not found in main.js:', p); process.exit(1); } else console.log('Fingerprint verified in main.js:', p);\""
+    "verify": "node -e \"const fs = require('fs'); const s = fs.readFileSync('main.js', 'utf8'); const p = process.argv[1]; if (!s.includes(p)) { console.error('Fingerprint not found in main.js:', p); process.exit(1); } else console.log('Fingerprint verified in main.js:', p);\"",
+    "lint:community-review": "eslint . --config eslint.community-review.config.mjs --max-warnings=0"
   },
   "keywords": [
     "obsidian",
@@ -35,11 +38,10 @@
     "@typescript-eslint/parser": "^8.72.1",
     "@vitest/coverage-v8": "^4.1.12",
     "@vitest/ui": "^4.0.0",
-    "builtin-modules": "^4.0.0",
     "commons": "file:../obsidian-commons",
     "esbuild": "^0.28.2",
     "eslint": "^9.39.4",
-    "eslint-plugin-obsidianmd": "^0.4.1",
+    "eslint-plugin-obsidianmd": "^0.6.0",
     "fast-check": "^4.10.2",
     "globals": "^17.13.0",
     "jsdom": "^29.0.1",

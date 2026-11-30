@@ -1,0 +1,83 @@
+.hpp-view {
+	height: 100%;
+	min-height: 0;
+	position: relative;
+}
+
+.hpp-frame {
+	background: var(--background-primary);
+	border: 0;
+	display: block;
+	height: 100%;
+	min-height: 0;
+	width: 100%;
+}
+
+.hpp-selection-toolbar {
+	align-items: center;
+	background: var(--background-secondary);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	box-shadow: var(--shadow-s);
+	display: flex;
+	flex-wrap: wrap;
+	gap: var(--size-2-1);
+	max-width: min(100%, 28rem);
+	padding: var(--size-2-1);
+	position: absolute;
+	z-index: var(--layer-popover);
+}
+
+.hpp-selection-toolbar button {
+	background: var(--hpp-selection-color);
+	border: 0;
+	color: var(--hpp-selection-text-color);
+	cursor: pointer;
+	min-width: 0;
+	overflow-wrap: anywhere;
+	white-space: normal;
+}
+
+.hpp-find-bar {
+	align-items: center;
+	background: var(--background-secondary);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	box-shadow: var(--shadow-s);
+	display: grid;
+	gap: var(--size-2-1);
+	grid-template-columns: minmax(0, 1fr) auto auto auto;
+	max-width: 32rem;
+	padding: var(--size-2-1);
+	position: absolute;
+	right: var(--size-4-2);
+	top: var(--size-4-2);
+	width: calc(100% - 16px);
+	z-index: var(--layer-popover);
+}
+
+.hpp-find-input {
+	background: var(--background-modifier-form-field);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--input-radius);
+	color: var(--text-normal);
+	min-width: 0;
+	padding: var(--size-4-1) var(--size-4-2);
+	width: 100%;
+}
+
+.hpp-find-input:focus {
+	border-color: var(--background-modifier-border-focus);
+}
+
+.hpp-find-button {
+	white-space: nowrap;
+}
+
+.hpp-find-status {
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	grid-column: 1 / -1;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}

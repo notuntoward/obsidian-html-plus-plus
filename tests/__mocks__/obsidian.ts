@@ -1,3 +1,80 @@
 // Re-export the shared Obsidian mock from commons.
 // Plugins can extend or override stubs here if specific tests need it.
 export * from 'commons/testing/obsidian-mock';
+
+import { MockPlugin } from 'commons/testing/obsidian-mock';
+import { App } from 'obsidian';
+import type { TFile, ViewStateResult, WorkspaceLeaf } from 'obsidian';
+
+export class Plugin extends MockPlugin {
+	registeredViews: string[] = [];
+	registeredExtensions: Array<{ extensions: string[]; viewType: string }> = [];
+	hoverSources: string[] = [];
+
+	registerView(type: string): void {
+		this.registeredViews.push(type);
+	}
+
+	registerExtensions(extensions: string[], viewType: string): void {
+		this.registeredExtensions.push({ extensions, viewType });
+	}
+
+	registerHoverLinkSource(id: string): void {
+		this.hoverSources.push(id);
+	}
+}
+
+export class FileView {
+	app: App;
+	file: TFile | null = null;
+	leaf: WorkspaceLeaf;
+	containerEl = document.createElement('div');
+	contentEl = document.createElement('div');
+	navigation = false;
+	private ephemeralState: Record<string, unknown> = {};
+
+	constructor(leaf: WorkspaceLeaf) {
+		this.leaf = leaf;
+		this.app = new App();
+		this.containerEl.appendChild(this.contentEl);
+	}
+
+	getState(): Record<string, unknown> {
+		return { file: this.file?.path };
+	}
+
+	getEphemeralState(): Record<string, unknown> {
+		return this.ephemeralState;
+	}
+
+	setEphemeralState(state: unknown): void {
+		if (state && typeof state === 'object') {
+			this.ephemeralState = state as Record<string, unknown>;
+		}
+	}
+
+	async setState(state: Record<string, unknown>, _result: ViewStateResult): Promise<void> {
+		if (typeof state.file === 'string') this.ephemeralState.file = state.file;
+	}
+
+	async onLoadFile(file: TFile): Promise<void> {
+		this.file = file;
+	}
+
+	async onUnloadFile(): Promise<void> {
+		this.file = null;
+	}
+
+	async onRename(file: TFile): Promise<void> {
+		this.file = file;
+	}
+
+	registerEvent(_event: { unload: () => void }): void {}
+}
+
+export function parseLinktext(linktext: string): { path: string; subpath: string } {
+	const index = linktext.indexOf('#');
+	return index === -1
+		? { path: linktext, subpath: '' }
+		: { path: linktext.slice(0, index), subpath: linktext.slice(index) };
+}
