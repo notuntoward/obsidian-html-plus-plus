@@ -81,3 +81,24 @@
 	min-width: 0;
 	overflow-wrap: anywhere;
 }
+
+.hpp-editor-bar {
+	align-items: center;
+	background: var(--background-secondary);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	box-shadow: var(--shadow-s);
+	display: flex;
+	gap: var(--size-2-1);
+	padding: var(--size-2-1);
+	position: absolute;
+	right: var(--size-4-2);
+	top: var(--size-4-2);
+	z-index: var(--layer-popover);
+}
+
+.hpp-editor-bar button {
+	min-width: 0;
+	overflow-wrap: anywhere;
+	white-space: normal;
+}

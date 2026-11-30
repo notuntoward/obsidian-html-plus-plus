@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import HtmlPlusPlusPlugin, { DEFAULT_SETTINGS, HtmlPlusPlusSettingTab } from "../src/main";
-import { App, SettingDefinitionGroup, type WorkspaceLeaf } from "obsidian";
+import { App, SettingDefinitionGroup, type TFile, type WorkspaceLeaf } from "obsidian";
 import { HtmlPlusPlusView } from "../src/view/html-view";
 
 function setEmptyViewRegistry(app: App): void {
@@ -11,6 +11,35 @@ function setEmptyViewRegistry(app: App): void {
 }
 
 describe("HTML++ plugin", () => {
+	it("creates companion content before writing frontmatter, without overwriting it", async () => {
+		const app = new App();
+		const captured = { path: "captures/page.html", basename: "page" } as TFile;
+		const companion = { path: "captures/page.md" } as TFile;
+		const create = vi.fn().mockResolvedValue(companion);
+		const modify = vi.fn();
+		const frontmatter: Record<string, unknown> = {};
+		const processFrontMatter = vi.fn(async (_file: TFile, callback: (fm: Record<string, unknown>) => void) => {
+			callback(frontmatter);
+		});
+		Object.defineProperty(app, "vault", { value: { create, modify } });
+		Object.defineProperty(app, "fileManager", { value: { processFrontMatter } });
+		const plugin = new HtmlPlusPlusPlugin(app, { id: "html-plus-plus", name: "HTML++" } as any);
+
+		await plugin["createCompanionNote"](captured, new URL("https://example.com/"));
+
+		expect(create).toHaveBeenCalledWith(
+			"captures/page.md",
+			"# page\n\nCaptured source: https://example.com/\n\n![[captures/page.html]]\n",
+		);
+		expect(processFrontMatter).toHaveBeenCalledOnce();
+		expect(frontmatter).toMatchObject({
+			html_capture: "captures/page.html",
+			source: "https://example.com/",
+		});
+		expect(frontmatter.captured).toEqual(expect.any(String));
+		expect(modify).not.toHaveBeenCalled();
+	});
+
 	it("registers the file view, extensions, and Page Preview source", async () => {
 		const app = new App();
 		setEmptyViewRegistry(app);
@@ -67,9 +96,11 @@ describe("HTML++ plugin", () => {
 
 		const tab = new HtmlPlusPlusSettingTab(app, plugin);
 		const defs = tab.getSettingDefinitions();
-		expect(defs).toHaveLength(1);
+		expect(defs).toHaveLength(2);
 		const group = defs[0] as SettingDefinitionGroup;
 		expect(group.heading).toBe("HTML++");
+		const captureGroup = defs[1] as SettingDefinitionGroup;
+		expect(captureGroup.heading).toBe("Page capture");
 		expect(plugin.settings).toEqual(DEFAULT_SETTINGS);
 
 		await tab.setControlValue("linkTemplate", "{{link}}");

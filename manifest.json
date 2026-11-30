@@ -6,5 +6,5 @@
 	"description": "View HTML snapshots and create ephemeral quote links.",
 	"author": "Scott Otterson",
 	"authorUrl": "https://github.com/notuntoward",
-	"isDesktopOnly": false
+	"isDesktopOnly": true
 }

@@ -14,13 +14,7 @@ Debouncing may be considered if large-file testing demonstrates a responsiveness
 problem. Manual verification in Obsidian, including a focused pop-out, remains
 outstanding.
 
-## Next stage: Stage 6 capture
-
-Before implementation, read the current README for the user's installed
-`single-file-cli` and use only its documented arguments. Do not bundle or copy
-SingleFile code. Implement capture as a desktop-only external process using an
-argument array, with configurable executable path and extra arguments,
-progress/cancellation, and visible stderr on failure.
+## Stage 6: capture
 
 Stage 6 deliverables from the specification:
 
@@ -30,17 +24,59 @@ Stage 6 deliverables from the specification:
   Zotero's database or storage folder.
 - Add a reveal-in-file-manager command and README instructions for Zotero's
   **Add Attachment → Link to File** workflow.
-- If the CLI is unavailable, show setup guidance and the drop-in-folder
-  alternative; do not build a lower-fidelity inliner.
+- Capture must work in stock Obsidian without a separate CLI or browser
+  installation. Do not replace SingleFile with a lower-fidelity inliner.
 
 Do not search for vaults or change vault links/settings. Keep Stage 0's missing
 real snapshot, historical sibling-asset, and per-color stock-save evidence
 visible: these still block Stage 3 and SingleFile compatibility claims.
 
-## Validation baseline
+Stage 6 capture uses the bundled `single-file-cli` npm package and its capture
+API. The desktop plugin includes save-page, URL, active-webview/clipboard,
+configured-folder, companion-note, cancellation, and reveal commands. No
+global CLI executable or separate CLI install is required.
 
-At handoff, HTML++ `npm run build` passed with 23 unit tests, and
-`npm run test:browser` passed both responsive standalone-Find cases. The root
-`main.js` bundle was rebuilt and verified for the Find status literal. Check
-the current commons and Incremental Search handoffs before changing their
-separate, uncommitted Stage 5 work.
+Live browser capture and the Stage 0 snapshot/compatibility evidence remain
+to be verified. The current upstream CLI API launches a separate browser and
+requires Node 24 or later, so this implementation does not establish the
+user-required stock-Obsidian-only capture path. Capture does not claim
+interoperability or round-trip compatibility. Companion notes now receive their
+body before frontmatter is added, so the body write does not erase metadata.
+
+## Annotation editor safety blocker
+
+The editor now applies source-positioned byte patches rather than serializing
+the whole document. It checks the original UTF-8 bytes before a write, compares
+the current text inside `vault.process`, and handles queued writes and external
+changes. Tests cover synthetic highlights, notes, controls and write conflicts;
+a browser flow exercises the actual view with the safety gate enabled in memory.
+The production gate remains disabled: the required stock-SingleFile and Zotero
+round trips are not established, and the string-based `vault.process` callback
+cannot independently verify byte-only changes racing its initial binary read.
+Do not treat Stage 3 as complete or claim these checks prove production safety.
+
+The previously supplied stock saves remain available in Downloads, including
+one with all four colors, a reopened note edit, and separate highlight and
+paragraph deletions. The byte patcher passed no-op checks on six available
+saves. In-memory edits also exercised its four highlights and three notes. One
+annotated save now has a different hash from the earlier recorded
+observation, so do not treat it as the original immutable fixture. Do not copy
+private snapshot contents into the repository or ask the user to recreate
+fixtures already provided.
+
+## Following stage
+
+The specification's Stage 7 covers Saver S1 fixtures, optional S2, the
+cross-consumer checks with HTML++ present and absent, and release tags and
+re-pins. Stage 6's live capture exit tests are not complete, and Stages 3–4
+and their preceding Stage 0 evidence remain outstanding. Stage 7 must not be
+treated as a substitute for those gates.
+
+## Validation scope
+
+The current build passed with 56 unit tests, and the browser suite passed five
+tests. The generated root `main.js` was verified after the build. Automated
+tests use authored fixtures and a mock Obsidian view; the editor browser flow
+enables its safety gate only in memory. They do not validate capture, annotation
+editing or pop-outs in Obsidian. Check the current commons and Incremental
+Search handoffs before changing their separate, uncommitted Stage 5 work.
