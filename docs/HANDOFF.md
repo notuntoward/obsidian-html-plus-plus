@@ -72,6 +72,18 @@ re-pins. Stage 6's live capture exit tests are not complete, and Stages 3–4
 and their preceding Stage 0 evidence remain outstanding. Stage 7 must not be
 treated as a substitute for those gates.
 
+When those prerequisites are met:
+
+1. Add Saver fixtures for literature notes and source lists containing
+   `[[x.html#hl=...]]` and `[[x.html#q=...]]`; first verify the existing paths,
+   including when HTML++ is absent. Fix failures additively only.
+2. If S2 is chosen, make it opt-in and feature-detected, reusing Saver's normal
+   source lookup and Obsidian link-opening path. Do not change protocol fields,
+   Zotero bridge behavior, focus, tab lifecycle, or the note format.
+3. Run the required consumer checks with HTML++ present and absent. Only after
+   all earlier gates and release licensing are satisfied, run the final
+   `consumers.mjs check all` and perform the planned tags and re-pins.
+
 ## Validation scope
 
 The current build passed with 56 unit tests, and the browser suite passed five
