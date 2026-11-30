@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import HtmlPlusPlusPlugin, { DEFAULT_SETTINGS, HtmlPlusPlusSettingTab } from "../src/main";
 import { App, SettingDefinitionGroup, type TFile, type WorkspaceLeaf } from "obsidian";
+import { MockNotice } from "commons/testing/obsidian-mock";
 import { HtmlPlusPlusView } from "../src/view/html-view";
 
 function setEmptyViewRegistry(app: App): void {
@@ -56,6 +57,41 @@ describe("HTML++ plugin", () => {
 			{ extensions: ["html", "htm"], viewType: "html-plus-plus" },
 		]);
 		expect(registrations.hoverSources).toContain("html-plus-plus");
+	});
+
+	it.each(["html", "htm"])("does not register a conflicting .%s extension", async (extension) => {
+		const app = new App();
+		Object.defineProperty(app, "viewRegistry", {
+			configurable: true,
+			value: { getTypeByExtension: (candidate: string) => candidate === extension ? "other-view" : undefined },
+		});
+		MockNotice.notices.length = 0;
+		const plugin = new HtmlPlusPlusPlugin(app, { id: "html-plus-plus", name: "HTML++" } as any);
+		const register = vi.spyOn(plugin, "registerExtensions");
+
+		await plugin.onload();
+
+		expect(register).toHaveBeenCalledWith(
+			[extension === "html" ? "htm" : "html"],
+			"html-plus-plus",
+		);
+		expect(MockNotice.notices.map((notice: { message: string }) => notice.message)).toEqual([
+			`HTML++ cannot open .${extension} files because "other-view" already owns that extension. Disable the other view and reload Obsidian to use HTML++ for .${extension} files.`,
+		]);
+	});
+
+	it("does not register extensions when both are already owned", async () => {
+		const app = new App();
+		Object.defineProperty(app, "viewRegistry", {
+			configurable: true,
+			value: { getTypeByExtension: () => "other-view" },
+		});
+		const plugin = new HtmlPlusPlusPlugin(app, { id: "html-plus-plus", name: "HTML++" } as any);
+		const register = vi.spyOn(plugin, "registerExtensions");
+
+		await plugin.onload();
+
+		expect(register).not.toHaveBeenCalled();
 	});
 
 	it("offers standalone find only when an HTML++ view is active", async () => {

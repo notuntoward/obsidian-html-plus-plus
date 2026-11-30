@@ -8,14 +8,14 @@ The full feature specification is the user's read-only `Pasted text #1` attachme
 - **SingleFile capture:** use upstream SingleFile functionality without copying or duplicating its implementation into plugin source. Capture must run in stock Obsidian from the community plugin alone, without a separate CLI or browser installation. The current bundled `single-file-cli` experiment launches a separate browser and does not satisfy this requirement. HTML++ being AGPL-3.0 does not remove obligations for upstream AGPL material.
 - **Release preparation:** the template currently has an MIT `LICENSE` and `package.json` license field. Before the first HTML++ release, replace those with AGPL-3.0, update the README and release materials, and verify the release archive includes the license and required notices. Those template files are unchanged by this plan update.
 - **Format evidence:** use the pinned upstream source findings and compatibility limits in [singlefile-format.md](./singlefile-format.md). Keep the Stage 0 requirements and do not claim save/reopen compatibility until the specified round trips pass.
-- **Stage 0 sequencing:** the user authorized proceeding with the non-writing Stages 1–2 while the remaining Stage 0 fixture gaps are open. Those gaps continue to block Stage 3 and compatibility claims.
+- **Stage 0 sequencing:** the former authorization to proceed with Stages 1–2 while fixture gaps remain is superseded by [RECOVERY_PLAN.md](./RECOVERY_PLAN.md). Stage 0 is complete only for the narrowed embedded-HTML scope; archive and sibling-asset formats remain unsupported.
 
 ## Work sequence
 
-1. Complete the remaining pre-code reading and the Stage 0 baselines, SingleFile fixture study, Zotero modified-file check, Incremental Search backend notes, and installed Obsidian API check from section 4 of the specification.
-2. Proceed with Stages 1–2 while the documented fixture gaps remain open; complete those gaps before Stage 3. Respect each stage's exit tests and the no-op byte-identity gate.
-3. Keep the existing consumer and commons changes additive and run the specified validation at each stage.
-4. Complete the AGPL-3.0 release-preparation items above before the first release.
+The former sequence below the original specification is superseded as an
+execution roadmap by the accepted [recovery plan](./RECOVERY_PLAN.md). Preserve
+the format evidence, compatibility requirements, and AGPL release-preparation
+decision recorded in this document.
 
 ## Stage 0 status
 
@@ -24,13 +24,16 @@ separate modified synthetic linked attachment opened in Zotero, but the
 linked-file base configuration and an HTML++ write remain unverified. See
 [singlefile-format.md](./singlefile-format.md) for the observed limits.
 
-The byte-patcher prototype passed no-op checks on the supplied stock saves,
-authored fixtures and a session-only archive. Stage 0 still lacks several
-user-vault snapshot fixtures, a genuine historical sibling-asset example, and
-separate stock saves after every requested highlight-color operation. The
-archive and stock saves have not been retained as repository fixtures; the
-current fixture files are authored synthetic examples. Do not copy private
-snapshot text or upstream scripts into the public repository.
+The user supplied separate stock saves for an unannotated page, each of the
+four highlight colors, and a note, plus another real vault snapshot. The new
+files are ordinary UTF-8 `.html` files, not self-extracting archives; image and
+style resources in the vault snapshot are embedded. The user confirms there is
+no sibling-asset folder and only embedded files are supported. Stage 0's
+evidence gate is complete for this initial scope. Phase 1 subsequently verified
+`.htm` opening, viewer navigation, and extension conflicts in Obsidian; see
+[HANDOFF.md](./HANDOFF.md). The evidence does not prove HTML++ write-back,
+stock-editor round trips, or compatibility with unseen sites. Do not copy
+private snapshot text or upstream scripts into the public repository.
 
 ## Stage 0: Obsidian API evidence
 
@@ -60,5 +63,4 @@ is absent. Wildcard matching stays in the optional adapter.
 The adapter has automated unit and browser coverage. A Chromium probe verified
 native find inside the `sandbox="allow-same-origin"` frame, but this does not
 replace a manual check in Obsidian, including a pop-out window. The Stage 0
-fixture gaps above remain blockers for Stage 3 and SingleFile compatibility
-claims.
+evidence does not establish SingleFile write-back compatibility.

@@ -1,13 +1,14 @@
 # HTML++
 
-HTML++ opens `.html` and `.htm` files in a native Obsidian view. It renders a sanitized copy in a sandboxed frame, supports links to local vault assets, and lets you create quote-anchored Obsidian links with temporary highlights in the viewer.
+HTML++ opens `.html` and `.htm` files in a native Obsidian view. It renders a sanitized copy in a sandboxed frame and lets you create quote-anchored Obsidian links with temporary highlights in the viewer.
 
 ## Current scope
 
 - HTML and embedded CSS are rendered in an iframe without script permission. Active scripts and remote resources are blocked.
 - Selecting text exposes four highlight colors. Choosing one copies an Obsidian link with an exact quote and context anchor; the highlight is only shown in the current viewer and does not modify the HTML file.
 - Markdown links to an HTML snapshot show matching quote highlights when the snapshot is open. Backlinks are discovered from indexed Markdown links.
-- Self-extracting SingleFile archives are not supported.
+- The supported snapshot scope is plain UTF-8 HTML with embedded resources. Sibling-asset layouts and self-extracting archives are not supported.
+- When another view already owns `.html` or `.htm`, HTML++ leaves that extension with its current owner and warns; it registers any unclaimed extension.
 
 ## Edit SingleFile annotations
 
@@ -17,9 +18,11 @@ Annotation editing is temporarily unavailable while byte-preserving writes and S
 
 HTML++ has no dependency on Incremental Search. When Incremental Search is installed, its directional commands search the currently open HTML++ document, using the frame's native find for simple terms and a read-only text index for richer queries and match highlighting. This is in-view search only; HTML++ does not add vault-wide HTML indexing.
 
+Existing file switchers can still find HTML files by filename. For example, Quick Switcher++ can list vault HTML files; that is separate from searching their contents.
+
 Without Incremental Search, use the **Find in HTML view** command for basic literal search in the open snapshot. It uses the browser's native find in the sandboxed frame and does not provide wildcard matching or a vault-wide index.
 
-SingleFile format compatibility remains under investigation. Stage 0 fixture gaps block any claim of compatibility with SingleFile edit/save behavior. See [docs/PLAN.md](docs/PLAN.md) and [docs/singlefile-format.md](docs/singlefile-format.md) for the evidence and remaining checks.
+SingleFile edit/save compatibility remains unverified. See [docs/PLAN.md](docs/PLAN.md) and [docs/singlefile-format.md](docs/singlefile-format.md) for the evidence and remaining checks.
 
 ## Capture pages
 

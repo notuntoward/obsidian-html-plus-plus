@@ -8,6 +8,28 @@ This is a source- and fixture-derived compatibility note for HTML++. SingleFile 
 - single-file-core **1.20.0**, commit [89855f1ba8d40ef95e9814b0f14f0166a6e8c97a](https://github.com/gildas-lormeau/single-file-core/tree/89855f1ba8d40ef95e9814b0f14f0166a6e8c97a). Relevant files: [core/index.js](https://github.com/gildas-lormeau/single-file-core/blob/89855f1ba8d40ef95e9814b0f14f0166a6e8c97a/core/index.js), [core/notes.js](https://github.com/gildas-lormeau/single-file-core/blob/89855f1ba8d40ef95e9814b0f14f0166a6e8c97a/core/notes.js), [single-file-notes.js](https://github.com/gildas-lormeau/single-file-core/blob/89855f1ba8d40ef95e9814b0f14f0166a6e8c97a/single-file-notes.js), and [modules/html-serializer.js](https://github.com/gildas-lormeau/single-file-core/blob/89855f1ba8d40ef95e9814b0f14f0166a6e8c97a/modules/html-serializer.js).
 - Both upstream projects are AGPL-3.0-or-later. HTML++ is planned for AGPL-3.0; this is not permission to copy or bundle upstream code. See [PLAN.md](./PLAN.md).
 
+## Installed package API check
+
+The HTML++ lockfile pins `single-file-core` 1.20.0. Its
+`single-file-editor-helper.js` source exports a `helper` object with
+`serialize`, `getDoctypeString`, `extract`, `display`, `notes`, and `zip`
+members. Archive creation is exported separately by
+`processors/compression/compression.js` as `createArchive`; it is not a
+`helper` member. The installed package has no root `exports` or `main` mapping,
+so consumers must rely on explicit module paths. This confirms several API
+names mentioned in the Neon suggestion, but does not establish a stable
+package-root API, safe integration with HTML++'s sandbox, or complete format
+round trips.
+
+The installed `single-file-core` and `single-file-cli` packages both declare
+AGPL-3.0-or-later and include license files. HTML++ currently lists core as a
+development dependency and CLI as a runtime dependency, while its own package
+metadata and LICENSE remain MIT. The CLI 2.30.0 package declares Node.js
+`>=24.0.0`; its README describes running capture in a headless browser and
+requires an available browser installation. This is incompatible with the
+no-separate-browser requirement as currently implemented. This is a technical
+and packaging observation, not legal advice.
+
 ## Capture header and metadata
 
 When `insertSingleFileComment` is enabled, capture prepends a document comment whose text contains `Page saved with SingleFile` (or the legacy `Archive processed by SingleFile`), `url: ...`, an optional `saved date: ...`, and optional `info: ...`. The editor detects these signatures only when the comment is the document element's first child. It reads the URL and date from the comment when reopening an already-saved page for editing. This header is option-dependent; it is not guaranteed in every SingleFile HTML file.
@@ -64,6 +86,17 @@ A synthetic Example Domain capture made with the separately run SingleFile CLI 2
 
 This archive is not valid UTF-8: decoding and re-encoding it as UTF-8 changed its bytes. Byte-preserving no-op handling and archive detection must therefore happen before treating it as text. This is one CLI-generated variant, not proof that all archive variants are detected or that HTML++ renders them.
 
+## Stage 0 format and support matrix
+
+| Input or feature | Evidence collected | Current HTML++ behavior | Stage 0 result |
+| --- | --- | --- | --- |
+| Plain UTF-8 `.html` SingleFile snapshot with embedded resources | The supplied vault snapshot and all supplied operation saves opened in Obsidian; all four highlight colors and, after horizontal scrolling, the note were visible. Another vault snapshot opened in the main window, split, and pop-out. All seven supplied files had visible text in offline headless Chromium with scripts disabled. | The custom view registers `.html` when HTML++ owns the extension; it sandboxes and parses the document. | Initial supported-format scope. Writes and broad site compatibility remain unverified. |
+| `.htm` filename extension | A temporary `.htm` copy of the supplied baseline opened in HTML++ via Quick Switcher++ in Obsidian; the copy was removed. | An isolated Obsidian test verified that either extension remains with a competing owner while HTML++ registers the other and warns. | Opening and conflict handling work in the tested configurations. |
+| Legacy HTML with a sibling asset folder | Authored synthetic fixture; relative-resource rewriting exists in the viewer. The user says no sibling-asset folder is available and only embedded files are supported. | Rewrites relative resource paths for the sandbox. | Explicitly out of initial scope; do not claim historical compatibility. |
+| Self-extracting SingleFile archive (`data-sfz` plus appended ZIP) | One session-only CLI-generated sample; source confirms wrapper variants. None of the seven newly supplied HTML files has `data-sfz` or an appended ZIP signature. | Detects `data-sfz`, clears the frame, and reports that archives are not supported. | Unsupported for viewing and editing; no user-supplied archive fixture. |
+| Plain ZIP or other extension/archive variants | No qualifying fixture or full round trip recorded. | No support established. | Unvalidated; remain unsupported/read-only until separately evidenced. |
+| SingleFile highlights and notes in plain HTML | Pinned editor/core source and separate stock saves document native highlight classes/IDs and note templates/references. | HTML++ has patching code, but the production write gate is disabled. | Format structure is documented; HTML++ write-back and complete stock-editor round trips are not certified. |
+
 ## Loading and attribute preservation
 
 The editor recognizes the first-child SingleFile header, restores shadow roots from declarative templates, normalizes note-ref separators, attaches note behavior, and inserts the highlight stylesheet. Its save clone removes transient masks and marked-removed elements, clears the highlight-hidden state, serializes notes, and then serializes the document.
@@ -110,6 +143,28 @@ On the highlighted file, jsdom's source locations are UTF-16 string offsets, not
 
 Both supplied saves are valid UTF-8, have no UTF-8 BOM, and survive a UTF-8 decode/encode round trip byte-for-byte in Node. This does not establish that other encodings or binary archives survive Obsidian's string-based I/O. Detect unsupported content before writing and avoid any write for an unchanged document.
 
+## Additional supplied per-operation saves
+
+Six separate Example Domain files were inspected read-only: an unannotated
+baseline, four color saves, and a note save. The baseline has no highlight or
+note markers. The green, blue, and yellow files each contain one highlight ID
+with the matching color; the pink file contains two highlight fragments sharing
+one ID. The note file contains one blue `single-file-note`, its serialized
+shadow-root template, and the note-restoration script, with no highlight
+markers. These provide distinct operation fixtures, not a full stock-editor
+round trip.
+
+The separately supplied vault snapshot is 4,374,164 bytes and contains 11
+highlight elements across 10 IDs (eight blue and three green), with no note
+hosts. Its image sources and CSS URL resources are embedded. The snapshot is
+valid UTF-8 and survives a decode/encode round trip byte-for-byte.
+
+All seven files are ordinary UTF-8 HTML: none has an `html[data-sfz]` marker or
+ZIP local-header/end-record signatures. The files were not copied into the
+repository, and no page text was recorded. The user confirms there is no
+sibling-asset folder and only embedded files are supported; treat sidecar
+layouts as out of scope unless that decision changes.
+
 ## Supplied multi-annotation snapshot
 
 Another user-supplied snapshot was inspected read-only without copying its content into the repository. It is 2,905,512 bytes (SHA-256 `5a6cf58b658f82ba2636ab03ecbbe159aa7cb8bf709ec1e8517a28570a2527b4`) and survives UTF-8 decode/encode byte-for-byte. It contains four highlighted spans, one in each native color, and three note hosts with declarative shadow-root templates and note IDs 1, 2 and 3. Two notes have offsets and point to paragraph anchors; the third points to the document root without offsets. The saved notes are yellow, blue and green; the green textarea is empty. Each note has a selector `cite` matching its reference, and the file includes the highlight stylesheet and note-restoration script.
@@ -134,6 +189,6 @@ Zotero 9.0.3 linked a separate, authored synthetic HTML page in the Scratch coll
 
 The user confirmed that the selected existing Zotero snapshot is a linked attachment. Zotero's visible attachment controls did not independently establish its link mode or linked-file base folder. The test file is session-only and outside the vault. This verifies one modified synthetic linked attachment, not an HTML++ write or the user's linked-file base configuration.
 
-Still unverified: byte-for-byte behavior for the other required fixtures and operations, survival of arbitrary `data-hpp-*` through stock SingleFile edit/save, self-extracting ZIP handling, legacy sibling-asset snapshots, and Zotero interoperability for an HTML++-modified vault snapshot. Do not claim compatibility until the corresponding checks pass.
+Still unverified: survival of arbitrary `data-hpp-*` through stock SingleFile edit/save and Zotero interoperability for an HTML++-modified vault snapshot. Self-extracting archives and legacy sibling-asset layouts remain intentionally unsupported, not implicitly compatible. Do not claim write-back or broader compatibility until the corresponding checks pass.
 
 The released Firefox extension v1.43.0 was active in an isolated Playwright profile. Playwright could not navigate its privileged extension pages, and its simulated save shortcut did not produce a download. This does not constitute a stock save or round-trip test.

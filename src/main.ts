@@ -225,11 +225,16 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 
 	private registerHtmlExtensions(): void {
 		if (!this.settings.ownHtmlExtension) return;
-		const currentOwner = getRegisteredViewType(this.app, "html");
-		if (currentOwner && currentOwner !== VIEW_TYPE) {
-			new Notice(`HTML++ is taking ownership of .html from "${currentOwner}". Disable the other view if this was unexpected.`);
+		const availableExtensions: string[] = [];
+		for (const extension of ["html", "htm"]) {
+			const currentOwner = getRegisteredViewType(this.app, extension);
+			if (currentOwner && currentOwner !== VIEW_TYPE) {
+				new Notice(`HTML++ cannot open .${extension} files because "${currentOwner}" already owns that extension. Disable the other view and reload Obsidian to use HTML++ for .${extension} files.`);
+			} else if (!currentOwner) {
+				availableExtensions.push(extension);
+			}
 		}
-		this.registerExtensions(["html", "htm"], VIEW_TYPE);
+		if (availableExtensions.length) this.registerExtensions(availableExtensions, VIEW_TYPE);
 	}
 }
 
