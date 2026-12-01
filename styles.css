@@ -172,3 +172,18 @@
 	overflow-wrap: anywhere;
 	white-space: normal;
 }
+
+.hpp-draft-recovery p {
+	overflow-wrap: anywhere;
+}
+
+.hpp-draft-recovery textarea {
+	box-sizing: border-box;
+	min-height: 8em;
+	width: 100%;
+}
+
+.hpp-draft-recovery button {
+	max-width: 100%;
+	white-space: normal;
+}

@@ -48,6 +48,18 @@ describe("HTML++ quote navigation", () => {
 		expect(resolved?.color).toBe("blue");
 	});
 
+	it("ignores stale highlight ids without SingleFile's native highlight class", () => {
+		const root = document.createElement("div");
+		root.innerHTML = '<span data-singlefile-highlight-id="1">removed</span>';
+		expect(resolveSubpathRange(createDocumentTextIndex(root), "#hl=1", root)).toBeNull();
+	});
+
+	it("excludes stale fragments when resolving a surviving native highlight", () => {
+		const root = document.createElement("div");
+		root.innerHTML = '<span data-singlefile-highlight-id="1">removed</span><span class="single-file-highlight single-file-highlight-blue" data-singlefile-highlight-id="1">kept</span>';
+		expect(resolveSubpathRange(createDocumentTextIndex(root), "#hl=1", root)?.range.toString()).toBe("kept");
+	});
+
 	it("keeps ordinary heading links and unresolved quotes out of annotation navigation", () => {
 		const root = document.createElement("div");
 		root.textContent = "ordinary text";
@@ -125,7 +137,7 @@ describe("HTML++ quote navigation", () => {
 		const frame = document.createElement("iframe");
 		document.body.append(frame);
 		const doc = frame.contentDocument!;
-		doc.body.innerHTML = '<span data-singlefile-highlight-id="1">highlight</span>';
+		doc.body.innerHTML = '<span class="single-file-highlight" data-singlefile-highlight-id="1">highlight</span>';
 		view.file = snapshot;
 		view["frame"] = frame;
 		view["frameReady"] = true;

@@ -37,7 +37,7 @@ export function resolveSubpathRange(
 	if (annotation.type === "highlight") {
 		if (!root) return null;
 		const elements = Array.from(
-			root.querySelectorAll<HTMLElement>("[data-singlefile-highlight-id]"),
+			root.querySelectorAll<HTMLElement>(".single-file-highlight[data-singlefile-highlight-id]"),
 		).filter((element) => element.dataset.singlefileHighlightId === annotation.id);
 		if (elements.length === 0) return null;
 

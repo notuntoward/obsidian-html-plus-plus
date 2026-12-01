@@ -1,0 +1,16 @@
+HTML++ includes code from SingleFile Core:
+
+Copyright 2010-2025 Gildas Lormeau
+https://github.com/gildas-lormeau/single-file-core
+
+SingleFile Core is licensed under the GNU Affero General Public License,
+version 3 or (at your option) any later version. The license text is in
+LICENSE. Corresponding source for the pinned dependency is available at
+https://github.com/gildas-lormeau/single-file-core/tree/89855f1ba8d40ef95e9814b0f14f0166a6e8c97a
+and HTML++ source is available at
+https://github.com/notuntoward/obsidian-html-plus-plus
+
+The upstream notes module also grants additional permission under GNU AGPL
+version 3 section 7 to distribute unmodified versions of that file without
+the copy of the GNU AGPL normally required by section 4, provided its license
+notice and a URL for the corresponding source are included.

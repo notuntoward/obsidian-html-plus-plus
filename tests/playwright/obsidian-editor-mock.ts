@@ -12,10 +12,28 @@ export class FileView {
 		this.containerEl = document.createElement("div");
 		this.contentEl = this.containerEl;
 	}
+
+	async onClose(): Promise<void> {}
 }
 
 export class Notice {
-	constructor(_message: string) {}
+	static messages: string[] = [];
+	constructor(message: string, _timeout?: number) { Notice.messages.push(message); }
+}
+
+export class Modal {
+	app: unknown;
+	contentEl: HTMLElement;
+	constructor(app: unknown) {
+		this.app = app;
+		this.contentEl = document.createElement("div");
+	}
+	setTitle(_title: string): void {}
+	open(): void {
+		document.body.append(this.contentEl);
+		this.onOpen();
+	}
+	onOpen(): void {}
 }
 
 export class TFile {}

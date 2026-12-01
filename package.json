@@ -27,7 +27,7 @@
     "obsidian-plugin"
   ],
   "author": "Scott Otterson",
-  "license": "MIT",
+  "license": "AGPL-3.0-or-later",
   "overrides": {
     "moment": "2.31.0"
   },
@@ -50,7 +50,6 @@
     "obsidian": "~1.14.4",
     "playwright": "^1.59.1",
     "prettier": "^3.9.10",
-    "single-file-core": "1.20.0",
     "tslib": "^2.6.2",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.72.1",
@@ -59,7 +58,8 @@
   },
   "dependencies": {
     "entities": "^8.0.0",
-    "parse5": "^8.0.1",
-    "single-file-cli": "^2.30.0"
+    "parse5": "^8.1.1",
+    "single-file-cli": "^2.30.0",
+    "single-file-core": "1.20.0"
   }
 }

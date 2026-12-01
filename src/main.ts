@@ -22,6 +22,7 @@ import {
 import { HtmlPlusPlusView } from "./view/html-view";
 import { openExternalAnnotation } from "./view/external-link";
 import { registerHtmlHoverPreviews } from "./view/hover-preview";
+import { NoteDraftRecoveryModal, readNoteDrafts } from "./view/note-draft-recovery";
 
 const VIEW_TYPE = "html-plus-plus";
 const DEFAULT_LINK_TEMPLATE = '> "{{text}}"\n> {{link}}';
@@ -49,7 +50,19 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 
 	async onload(): Promise<void> {
 		await this.loadSettings();
+		try {
+			if (readNoteDrafts(this.app).length) {
+				new Notice("HTML++ has unsaved note drafts. Use the Recover unsaved note drafts command to copy them.", 0);
+			}
+		} catch (error) {
+			new Notice("HTML++ could not read saved note drafts: " + String(error), 0);
+		}
 		this.registerView(VIEW_TYPE, (leaf) => new HtmlPlusPlusView(leaf, this));
+		this.addCommand({
+			id: "recover-note-drafts",
+			name: "Recover unsaved note drafts",
+			callback: () => new NoteDraftRecoveryModal(this.app).open(),
+		});
 		this.addCommand({
 			id: "find-in-html",
 			name: "Find in HTML view",
@@ -67,6 +80,16 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				const view = this.app.workspace.getActiveViewOfType(HtmlPlusPlusView);
 				if (!view) return false;
 				if (!checking) view.toggleEditorMode();
+				return true;
+			},
+		});
+		this.addCommand({
+			id: "undo-annotation-write",
+			name: "Undo last annotation write",
+			checkCallback: (checking) => {
+				const view = this.app.workspace.getActiveViewOfType(HtmlPlusPlusView);
+				if (!view) return false;
+				if (!checking) void view.undoLastAnnotationWrite();
 				return true;
 			},
 		});

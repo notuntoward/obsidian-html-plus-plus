@@ -47,14 +47,14 @@ independently verified in Obsidian.
 | Requested outcome | Current evidence | Recovery status |
 |---|---|---|
 | Open existing HTML snapshots | Sandboxed HTML view and local-asset rewriting exist. Runtime navigation, pop-outs, and historical snapshots are not established. Self-extracting archives are not viewable. | Partial; verify in Obsidian and establish supported formats. |
-| Create/edit highlights and notes in-file | Editor and byte-patching code exist, but the production write gate is disabled. Tests enable the gate in memory. | Not usable; blocked on format and write-safety gates. |
+| Create/edit highlights and notes in-file | Byte-patching editor writes native SingleFile highlights and notes. Phase 4's live round trip through stock SingleFile and Zotero passed and the production write gate is enabled for plain UTF-8 HTML. | Usable for plain HTML snapshots; archives remain read-only. |
 | Links, jumps, and backlinks | Selection links and temporary/backlink highlighting have some implementation. Persistent `#hl=` navigation and complete Obsidian link/history behavior are not established. | Partial; finish after the view contract is proven. |
 | **Rudimentary in-view search** | A standalone Find command/search bar with previous/next controls is reported in code and the bundle. Focused unit/browser tests exist, but the command's end-to-end availability in Obsidian has not been demonstrated; it has no default shortcut or visible view-header action according to the assessment. | **Explicitly requested and partly implemented, not accepted yet.** Verify discoverability and behavior in Obsidian; fix only what is needed for a usable basic Find. |
 | Incremental Search adapter | Adapter code and tests are reported. Real Obsidian behavior remains unverified. | A separate original-plan requirement; do not treat it as the basic-search acceptance test. |
 | Capture new pages | A bundled `single-file-cli` path exists but launches a separate browser and does not meet the no-separate-install, stock-Obsidian requirement. Capture and compatibility are unverified. | Defer; reassess against the user's no-extra-install requirement. |
 | Saver integration | The original plan only permits narrow link-preservation tests and an optional off-by-default integration. The HTML link fixtures/tests are reported missing. | Later, and only within that narrow scope. |
 | Zotero Companion work | Explicitly out of scope in the original plan. | Do not modify. |
-| AGPL release | The repository handoff records an AGPL decision, while repository license metadata/files remain MIT. | Resolve before release; do not represent the current tree as release-ready. |
+| AGPL release | License metadata and release assets declare AGPL-3.0-or-later and include SingleFile attribution. | Verify published assets and corresponding source before release; do not represent the current tree as release-ready. |
 
 Other unfinished or possibly redundant work (including the ineffective debug
 setting and capture tests for an unused CLI path) is not a reason to expand
@@ -249,6 +249,16 @@ HTML++ edits survive a stock SingleFile open/edit/save round trip; stock
 SingleFile edits survive reopening in HTML++; Zotero opens the modified linked
 file. If a format cannot meet the gate, document it as read-only and keep
 editing disabled for it.
+
+**Status (2026-11-30): passed.** Find passed in the main window and a pop-out.
+No-op writes were byte-identical across the supplied saves and fixtures and in
+the live editor. Every annotation operation survived a stock SingleFile
+open/edit/save, the stock edit survived reopening and further editing in
+HTML++, and Zotero opened the result. The production write gate is enabled;
+self-extracting archives remain read-only. Accepted residual risk: a UTF-8 BOM
+added by another program between HTML++'s binary read and its write could be
+dropped, because that final comparison is made on decoded strings. See
+[HANDOFF.md](./HANDOFF.md). Phase 4 is closed; Phase 5 is the next stage.
 
 ### Phase 5 — Annotation workflow and PDF++-style backlinks
 

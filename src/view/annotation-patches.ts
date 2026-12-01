@@ -1,7 +1,9 @@
 import { ErrorCodes, parse, type DefaultTreeAdapterMap } from "parse5";
 import { DecodingMode, EntityDecoder, htmlDecodeTree } from "entities/decode";
+import { insertHighlightsStylesheet } from "single-file-core/core/notes.js";
 import type { HighlightColorName } from "commons/color";
 import { applyBytePatches, type BytePatch } from "./byte-patches";
+import { nativeNoteCite, splitNativeNoteRefs } from "./native-notes";
 
 type Element = DefaultTreeAdapterMap["element"];
 type Node = DefaultTreeAdapterMap["node"];
@@ -17,9 +19,13 @@ function parseLocated(source: string): { doc: DefaultTreeAdapterMap["document"];
 	return { doc, duplicates };
 }
 
-function ensureUniqueAttributes(element: Element, duplicates: number[]): void {
+function hasUniqueAttributes(element: Element, duplicates: number[]): boolean {
 	const tag = element.sourceCodeLocation?.startTag;
-	if (!tag || duplicates.some((offset) => offset >= tag.startOffset && offset < tag.endOffset)) {
+	return !!tag && !duplicates.some((offset) => offset >= tag.startOffset && offset < tag.endOffset);
+}
+
+function ensureUniqueAttributes(element: Element, duplicates: number[]): void {
+	if (!hasUniqueAttributes(element, duplicates)) {
 		throw new Error("The annotation has ambiguous source attributes.");
 	}
 }
@@ -85,7 +91,11 @@ function applySourcePatches(source: string, patches: SourcePatch[]): string {
 		}
 		byteOffset += encoder.encode(source.slice(cursor, patch.start)).length;
 		const expected = encoder.encode(source.slice(patch.start, patch.end));
-		const result = { start: byteOffset, expected, replacement: encoder.encode(patch.replacement) };
+		const replacement = encoder.encode(patch.replacement);
+		if (decoder.decode(replacement) !== patch.replacement) {
+			throw new Error("The annotation text cannot be preserved as UTF-8.");
+		}
+		const result = { start: byteOffset, expected, replacement };
 		byteOffset += expected.length;
 		cursor = patch.end;
 		return result;
@@ -202,8 +212,10 @@ export function patchNewHighlight(
 		const start = findBoundary(range, text, "start");
 		const end = findBoundary(range, text, "end");
 		if (end <= start) continue;
-		if (text.parentElement?.closest("script, style, single-file-note, .single-file-highlight")) {
-			throw new Error("This selection includes content that cannot be highlighted safely.");
+		const parent = text.parentElement;
+		if (!parent || parent.namespaceURI !== "http://www.w3.org/1999/xhtml" ||
+			parent.closest("script, style, title, textarea, xmp, iframe, noembed, noframes, plaintext, noscript, select, option, single-file-note, .single-file-highlight")) {
+			throw new Error("This selection cannot be highlighted safely in the snapshot.");
 		}
 		const sourceNode = sourceNodeFor(text, displayBody, body);
 		if (sourceNode.nodeName !== "#text" || !("value" in sourceNode)) {
@@ -225,17 +237,41 @@ export function patchNewHighlight(
 	if (!patches.length || selected !== range.toString()) {
 		throw new Error("The selection could not be mapped safely to the snapshot.");
 	}
+	let stylePatch: SourcePatch | undefined;
 	if (!all.some((element) => element.tagName === "style" &&
 		element.attrs.some((attr) => attr.name === "class" && attr.value.split(/\s+/).includes("single-file-highlights-stylesheet")))) {
-		const location = head?.sourceCodeLocation?.endTag;
-		if (!location) throw new Error("The snapshot has no explicit head for highlight styles.");
-		patches.push({
-			start: location.startOffset,
-			end: location.startOffset,
-			replacement: '<style class="single-file-highlights-stylesheet">.single-file-highlight{color:#000!important}.single-file-highlight-yellow{background-color:#ffff7c!important}.single-file-highlight-pink{background-color:#ffbbb6!important}.single-file-highlight-blue{background-color:#95d0ff!important}.single-file-highlight-green{background-color:#93ef8d!important}span.single-file-highlight{display:inline!important}</style>',
-		});
+		const offset = head?.sourceCodeLocation?.endTag?.startOffset ?? body.sourceCodeLocation?.startTag?.startOffset;
+		if (offset === undefined) throw new Error("The snapshot has no safe location for highlight styles.");
+		const styleDocument = displayBody.ownerDocument.implementation.createHTMLDocument();
+		insertHighlightsStylesheet(styleDocument);
+		const stylesheet = styleDocument.querySelector("style.single-file-highlights-stylesheet");
+		if (!stylesheet) throw new Error("SingleFile could not create the highlight stylesheet.");
+		stylePatch = { start: offset, end: offset, replacement: stylesheet.outerHTML };
+		patches.push(stylePatch);
 	}
-	return applySourcePatches(source, patches);
+	const result = applySourcePatches(source, patches);
+	if (stylePatch) {
+		const offset = stylePatch.start + patches
+			.filter((patch) => patch !== stylePatch && patch.start < stylePatch.start)
+			.reduce((delta, patch) => delta + patch.replacement.length - (patch.end - patch.start), 0);
+		const style = elements(parseLocated(result).doc).find((element) =>
+			element.tagName === "style" && element.sourceCodeLocation?.startOffset === offset,
+		);
+		if (!style || !style.parentNode || !("tagName" in style.parentNode) ||
+			!["head", "body"].includes(style.parentNode.tagName) ||
+			style.sourceCodeLocation?.endOffset !== offset + stylePatch.replacement.length) {
+			throw new Error("The highlight stylesheet cannot be inserted safely.");
+		}
+	}
+	return result;
+}
+
+function nativeHighlightElements(all: Element[], id: string): Element[] {
+	return all.filter((element) => {
+		const attrs = new Map(element.attrs.map((attr) => [attr.name, attr.value]));
+		return attrs.get("data-singlefile-highlight-id") === id &&
+			attrs.get("class")?.split(/\s+/).includes("single-file-highlight");
+	});
 }
 
 export function patchHighlight(
@@ -244,17 +280,17 @@ export function patchHighlight(
 	color: HighlightColorName | null,
 ): string {
 	const { doc, duplicates } = parseLocated(source);
-	const matches = elements(doc).filter((element) => {
-		const attrs = new Map(element.attrs.map((attr) => [attr.name, attr.value]));
-		return attrs.get("data-singlefile-highlight-id") === id &&
-			attrs.get("class")?.split(/\s+/).includes("single-file-highlight");
-	});
+	const matches = nativeHighlightElements(elements(doc), id);
 	if (!matches.length) throw new Error("The highlight was not found in the snapshot.");
 
 	const patches: SourcePatch[] = [];
 	for (const element of matches) {
 		ensureUniqueAttributes(element, duplicates);
 		const classes = element.attrs.find((attr) => attr.name === "class")?.value.split(/\s+/).filter(Boolean) ?? [];
+		const colors = classes.filter((name) =>
+			["yellow", "pink", "blue", "green"].some((item) => name === `single-file-highlight-${item}`),
+		);
+		if (color && colors.length === 1 && colors[0] === `single-file-highlight-${color}`) continue;
 		const kept = classes.filter((name) =>
 			name !== "single-file-highlight" &&
 			!["yellow", "pink", "blue", "green"].some((item) => name === `single-file-highlight-${item}`),
@@ -273,15 +309,120 @@ function findNote(all: Element[], id: string): Element {
 	return matches[0];
 }
 
+function elementPath(element: Element, source: string, duplicates: number[]): Array<{ index: number; tag: string }> | null {
+	const path: Array<{ index: number; tag: string }> = [];
+	let node: Element = element;
+	while (node.parentNode) {
+		const parent: DefaultTreeAdapterMap["parentNode"] = node.parentNode;
+		const tag = node.sourceCodeLocation?.startTag;
+		if (!tag || !hasUniqueAttributes(node, duplicates)) return null;
+		const index = parent.childNodes.indexOf(node);
+		if (index < 0) return null;
+		path.push({ index, tag: source.slice(tag.startOffset, tag.endOffset) });
+		if (parent.nodeName === "#document") return path.reverse();
+		if (!("tagName" in parent)) return null;
+		node = parent;
+	}
+	return null;
+}
+
+function creationRetrySignature(source: string): string | null {
+	const { doc, duplicates } = parseLocated(source);
+	const root = doc.childNodes.find((node): node is Element => "tagName" in node && node.tagName === "html");
+	const start = root?.sourceCodeLocation?.startTag?.startOffset;
+	if (!root || start === undefined || !elementPath(root, source, duplicates)) return null;
+	const pieces: string[] = [];
+	let cursor = 0;
+	for (const node of doc.childNodes) {
+		if (node === root) break;
+		if (node.nodeName !== "#comment") continue;
+		const location = node.sourceCodeLocation;
+		if (!location || location.startOffset < cursor || location.endOffset > start) return null;
+		pieces.push(source.slice(cursor, location.startOffset));
+		cursor = location.endOffset;
+	}
+	pieces.push(source.slice(cursor, start));
+	return JSON.stringify({ pieces, document: source.slice(start) });
+}
+
+export function canRetryCreation(original: string, current: string): boolean {
+	const signature = creationRetrySignature(original);
+	return signature !== null && signature === creationRetrySignature(current);
+}
+
+function highlightRetrySignature(source: string, id: string): string | null {
+	const { doc, duplicates } = parseLocated(source);
+	const matches = nativeHighlightElements(elements(doc), id);
+	if (!matches.length) return null;
+	const fragments: Array<{ path: Array<{ index: number; tag: string }>; source: string }> = [];
+	for (const element of matches) {
+		const location = element.sourceCodeLocation;
+		const path = elementPath(element, source, duplicates);
+		if (!path || !location?.startTag || !location.endTag) return null;
+		fragments.push({ path, source: source.slice(location.startOffset, location.endOffset) });
+	}
+	return JSON.stringify(fragments);
+}
+
+export function canRetryHighlight(original: string, current: string, id: string): boolean {
+	const signature = highlightRetrySignature(original, id);
+	return signature !== null && signature === highlightRetrySignature(current, id);
+}
+
+function noteRetrySignature(source: string, id: string): string | null {
+	if (!/^\d+$/.test(id)) return null;
+	const { doc, duplicates } = parseLocated(source);
+	const all = elements(doc);
+	const notes = all.filter((element) => element.tagName === "single-file-note" &&
+		element.attrs.some((attr) => attr.name === "data-note-id" && attr.value === id));
+	if (notes.length !== 1 || !hasUniqueAttributes(notes[0], duplicates)) return null;
+	const note = notes[0];
+	const blockquotes = elements(note).filter((element) => element.tagName === "blockquote");
+	if (blockquotes.length !== 1 || !hasUniqueAttributes(blockquotes[0], duplicates) ||
+		!blockquotes[0].attrs.some((attr) => attr.name === "cite" && attr.value === nativeNoteCite(id))) return null;
+	const location = note.sourceCodeLocation;
+	const path = elementPath(note, source, duplicates);
+	if (!location?.startTag || !location.endTag || !path) return null;
+	const anchors: Array<{ path: Array<{ index: number; tag: string }>; source: string }> = [];
+	for (const element of all) {
+		const refs = splitNativeNoteRefs(element.attrs.find((attr) => attr.name === "data-single-file-note-refs")?.value ?? "");
+		if (!refs.includes(id)) continue;
+		if (refs.filter((ref) => ref === id).length !== 1 || !hasUniqueAttributes(element, duplicates)) return null;
+		const anchorPath = elementPath(element, source, duplicates);
+		const anchorLocation = element.sourceCodeLocation;
+		if (!anchorPath || !anchorLocation?.startTag) return null;
+		anchors.push({
+			path: anchorPath,
+			source: source.slice(anchorLocation.startOffset,
+				element.tagName === "html" ? anchorLocation.startTag.endOffset : anchorLocation.endOffset),
+		});
+	}
+	if (anchors.length !== 1) return null;
+	return JSON.stringify({ path, note: source.slice(location.startOffset, location.endOffset), anchors });
+}
+
+export function canRetryNoteText(original: string, current: string, id: string): boolean {
+	const signature = noteRetrySignature(original, id);
+	return signature !== null && signature === noteRetrySignature(current, id);
+}
+
 export function patchNoteText(source: string, id: string, value: string): string {
-	const { doc } = parseLocated(source);
+	if (value.includes("\0") || value.includes("\r")) {
+		throw new Error("The note text cannot be preserved in an HTML textarea.");
+	}
+	const { doc, duplicates } = parseLocated(source);
 	const note = findNote(elements(doc), id);
+	ensureUniqueAttributes(note, duplicates);
 	const textareas = elements(note).filter((element) => element.tagName === "textarea");
 	if (textareas.length !== 1) throw new Error("The note text was not found uniquely in the snapshot.");
+	ensureUniqueAttributes(textareas[0], duplicates);
 	const location = textareas[0].sourceCodeLocation;
 	if (!location?.startTag || !location.endTag) throw new Error("The note has no editable source range.");
-	const escaped = (value.startsWith("\n") || value.startsWith("\r") ? "\n" : "") +
-		value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\r/g, "&#13;");
+	const current = textareas[0].childNodes.map((node) => "value" in node ? node.value : "").join("")
+		.replace(/\r\n?/g, "\n");
+	if (current === value) return source;
+	const escaped = (value.startsWith("\n") ? "\n" : "") +
+		value.replace(/&/g, "&amp;").replace(/</g, "&lt;");
 	return applySourcePatches(source, [{
 		start: location.startTag.endOffset,
 		end: location.endTag.startOffset,
@@ -307,6 +448,7 @@ export function patchNotePosition(source: string, id: string, x: number, y: numb
 	const oldX = Number(note.attrs.find((attr) => attr.name === "data-note-offset-x")?.value ?? 0);
 	const oldY = Number(note.attrs.find((attr) => attr.name === "data-note-offset-y")?.value ?? 0);
 	if (!Number.isFinite(oldX) || !Number.isFinite(oldY)) throw new Error("The note position is invalid.");
+	if (x === oldX && y === oldY) return source;
 	style.left = `${parseFloat(style.left) + x - oldX}px`;
 	style.top = `${parseFloat(style.top) + y - oldY}px`;
 	return applySourcePatches(source, [
@@ -321,31 +463,47 @@ export function patchNewNote(source: string): string {
 	const all = elements(doc);
 	const root = all.find((element) => element.tagName === "html");
 	const body = all.find((element) => element.tagName === "body");
-	const end = body?.sourceCodeLocation?.endTag;
-	if (!root || !end) throw new Error("The snapshot has no explicit root and body.");
+	const bodyLocation = body?.sourceCodeLocation;
+	if (!root || !bodyLocation?.startTag) throw new Error("The snapshot has no explicit root and body.");
+	const end = bodyLocation.endTag?.startOffset ?? source.length;
 	ensureUniqueAttributes(root, duplicates);
 	const ids = all.flatMap((element) => element.attrs.flatMap((attr) => {
 		if (element.tagName === "single-file-note" && attr.name === "data-note-id") return [Number(attr.value)];
-		if (attr.name === "data-single-file-note-refs") return attr.value.split(/[\s,]+/).filter(Boolean).map(Number);
+		if (attr.name === "data-single-file-note-refs") return splitNativeNoteRefs(attr.value).map(Number);
 		return [];
 	})).filter((id) => Number.isSafeInteger(id) && id >= 0);
 	const id = ids.reduce((max, value) => Math.max(max, value), 0) + 1;
 	if (!Number.isSafeInteger(id)) throw new Error("No note ID is available.");
-	const refs = root.attrs.find((attr) => attr.name === "data-single-file-note-refs")?.value
-		.split(/[\s,]+/).filter(Boolean) ?? [];
+	const refs = splitNativeNoteRefs(root.attrs.find((attr) => attr.name === "data-single-file-note-refs")?.value ?? "");
 	if (refs.includes(String(id))) throw new Error("The new note ID is already referenced.");
 	refs.push(String(id));
 	const note = `<single-file-note data-note-id="${id}" data-note-offset-x="8" data-note-offset-y="64"><template shadowrootmode="open"><style>:host{position:absolute;top:0;left:0;z-index:2147483646}.note{background:#ffff7c;color:#000;padding:.5em;box-shadow:0 2px 6px #0006}.note header{display:flex;justify-content:space-between;background:#f5f545;min-height:20px}.note header img{width:16px;height:16px;cursor:pointer}.note textarea{background:transparent;color:inherit;width:12em;max-width:calc(100vw - 96px);min-height:5em}.note-resize{height:12px;cursor:nwse-resize}</style><div class="note note-yellow" data-color="note-yellow" style="position: absolute; left: 8px; top: 64px;"><header><img class="note-anchor" alt="Anchor" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1v12M4 5h8M3 9a5 5 0 0 0 10 0' fill='none' stroke='black'/%3E%3C/svg%3E"><img class="note-remove" alt="Remove" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 3l10 10M13 3L3 13' stroke='black'/%3E%3C/svg%3E"></header><blockquote cite="https://www.w3.org/TR/annotation-model/#selector(type=CssSelector,value=[data-single-file-note-refs~=&quot;${id}&quot;])"><textarea dir="auto"></textarea></blockquote><div class="note-resize"></div></div></template></single-file-note>`;
-	return applySourcePatches(source, [
-		setAttribute(root, "data-single-file-note-refs", refs.join(" "), source),
-		{ start: end.startOffset, end: end.startOffset, replacement: note },
+	const refPatch = setAttribute(root, "data-single-file-note-refs", refs.join(" "), source);
+	const result = applySourcePatches(source, [
+		refPatch,
+		{ start: end, end, replacement: note },
 	]);
+	const insertedOffset = end + refPatch.replacement.length - (refPatch.end - refPatch.start);
+	const resultElements = elements(parseLocated(result).doc);
+	const inserted = resultElements.find((element) => element.tagName === "single-file-note" &&
+		element.sourceCodeLocation?.startOffset === insertedOffset);
+	const resultBody = resultElements.find((element) => element.tagName === "body");
+	const following = resultBody && inserted
+		? resultBody.childNodes.slice(resultBody.childNodes.indexOf(inserted) + 1)
+		: [];
+	if (!inserted || !resultBody || inserted.parentNode !== resultBody ||
+		following.some((node) => (node.sourceCodeLocation?.startOffset ?? 0) < insertedOffset) ||
+		inserted.sourceCodeLocation?.endOffset !== insertedOffset + note.length) {
+		throw new Error("The note cannot be inserted safely in this snapshot.");
+	}
+	return result;
 }
 
 export function patchDeleteNote(source: string, id: string): string {
 	const { doc, duplicates } = parseLocated(source);
 	const all = elements(doc);
 	const note = findNote(all, id);
+	ensureUniqueAttributes(note, duplicates);
 	const location = note.sourceCodeLocation;
 	if (!location?.startTag || !location.endTag) throw new Error("The note has no removable source range.");
 	const patches: SourcePatch[] = [{ start: location.startOffset, end: location.endOffset, replacement: "" }];
@@ -353,7 +511,7 @@ export function patchDeleteNote(source: string, id: string): string {
 		if (element === note) continue;
 		const ref = element.attrs.find((attr) => attr.name === "data-single-file-note-refs");
 		if (!ref) continue;
-		const ids = ref.value.split(/[\s,]+/).filter(Boolean);
+		const ids = splitNativeNoteRefs(ref.value);
 		if (!ids.includes(id)) continue;
 		if (element.sourceCodeLocation && element.sourceCodeLocation.startOffset >= location.startOffset &&
 			element.sourceCodeLocation.endOffset <= location.endOffset) continue;

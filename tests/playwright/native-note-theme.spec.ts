@@ -1,0 +1,102 @@
+import { expect, test } from "@playwright/test";
+import { buildSync } from "esbuild";
+import path from "node:path";
+
+const bundle = buildSync({
+	stdin: {
+		contents: `
+			import { HtmlPlusPlusView } from "./src/view/html-view";
+			import { patchNewNote, patchNoteText } from "./src/view/annotation-patches";
+			globalThis.noteThemeTest = {
+				makeSource(source) { return patchNoteText(patchNewNote(source), "1", "An Obsidian note"); },
+				mount(frame) {
+					const view = new HtmlPlusPlusView({ app: {} }, { settings: { linkTemplate: "{{link}}", debugLogging: false } });
+					view.contentEl = document.querySelector(".hpp-view");
+					view.containerEl = view.contentEl;
+					view.frame = frame;
+					view.file = {};
+					view.editorMode = true;
+					view.searchableContentRequested = true;
+					view.installFrameStyles = () => {};
+					view.bindFrameEvents = () => {};
+					view.refreshBacklinks = () => {};
+					view.navigateToPendingSubpath = () => {};
+					view.onFrameLoad();
+					this.view = view;
+				}
+
+			};
+		`,
+		resolveDir: process.cwd(),
+	},
+	alias: { obsidian: path.resolve("tests/playwright/obsidian-editor-mock.ts") },
+	bundle: true,
+	format: "iife",
+	write: false,
+}).outputFiles[0].text;
+
+for (const theme of ["light", "dark"] as const) {
+	for (const width of [280, 760]) {
+		test(`native notes use the Obsidian ${theme} theme at ${width}px`, async ({ page }, testInfo) => {
+			await page.setViewportSize({ width, height: 480 });
+			const background = theme === "light" ? "#eee" : "#292929";
+			const text = theme === "light" ? "#222" : "#eee";
+			await page.setContent(`<style>
+				body { margin: 0; --background-secondary: ${background}; --text-normal: ${text};
+					--background-modifier-border: #888; --radius-m: 6px; --font-interface: sans-serif; }
+				iframe { border: 0; width: 100%; height: 460px; }
+			</style><body class="theme-${theme}"><div class="hpp-view"><iframe sandbox="allow-same-origin"></iframe></div></body>`);
+			await page.addScriptTag({ content: bundle });
+			const source = await page.evaluate(() => {
+				const api = Reflect.get(window, "noteThemeTest");
+				return Reflect.apply(Reflect.get(api, "makeSource"), api, ["<html><head></head><body><p>Snapshot</p></body></html>"]) as string;
+			});
+			await page.locator("iframe").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
+			const frame = page.frameLocator("iframe");
+			await expect(frame.locator("single-file-note textarea")).toBeVisible();
+			await page.locator("iframe").evaluate((element) => {
+				const api = Reflect.get(window, "noteThemeTest");
+				Reflect.apply(Reflect.get(api, "mount"), api, [element]);
+			});
+			const note = frame.locator("single-file-note .note");
+			await expect(note).toHaveCSS("background-color", theme === "light" ? "rgb(238, 238, 238)" : "rgb(41, 41, 41)");
+			await expect(note).toHaveCSS("color", theme === "light" ? "rgb(34, 34, 34)" : "rgb(238, 238, 238)");
+			await expect(frame.getByRole("button", { name: "Close", exact: true })).toHaveCSS("color", theme === "light" ? "rgb(34, 34, 34)" : "rgb(238, 238, 238)");
+			await expect(frame.getByRole("button", { name: "Close", exact: true })).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+			const box = await note.boundingBox();
+			expect(box).not.toBeNull();
+			expect(box!.x + box!.width).toBeLessThanOrEqual(width);
+			await page.screenshot({ path: testInfo.outputPath(`note-${theme}-${width}.png`) });
+			await page.evaluate(() => {
+				document.body.className = "theme-dark";
+				document.body.style.setProperty("--background-secondary", "#292929");
+				document.body.style.setProperty("--text-normal", "#eee");
+				const view = Reflect.get(Reflect.get(window, "noteThemeTest"), "view");
+				Reflect.apply(Reflect.get(view, "updateNoteStyles"), view, []);
+			});
+			await expect(note).toHaveCSS("background-color", "rgb(41, 41, 41)");
+			await expect(frame.locator("single-file-note style[data-hpp-note-style]")).toHaveCount(1);
+		});
+	}
+}
+
+test("stock SingleFile note backgrounds follow the Obsidian theme", async ({ page }) => {
+	await page.setContent(`<style>
+		body { --background-secondary: #292929; --text-normal: #eee; }
+		iframe { width: 400px; height: 300px; }
+	</style><body class="theme-dark"><div class="hpp-view"><iframe sandbox="allow-same-origin"></iframe></div></body>`);
+	await page.addScriptTag({ content: bundle });
+	const source = `<html><body><single-file-note data-note-id="1"><template shadowrootmode="open">
+		<style>.note-blue blockquote { background-color: #95d0ff; }</style>
+		<div class="note note-blue"><blockquote><textarea>Stock note</textarea></blockquote></div>
+	</template></single-file-note></body></html>`;
+	await page.locator("iframe").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
+	const frame = page.frameLocator("iframe");
+	await expect(frame.locator("single-file-note textarea")).toBeVisible();
+	await page.locator("iframe").evaluate((element) => {
+		const api = Reflect.get(window, "noteThemeTest");
+		Reflect.apply(Reflect.get(api, "mount"), api, [element]);
+	});
+	await expect(frame.locator("single-file-note blockquote")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+	await expect(frame.locator("single-file-note textarea")).toHaveCSS("color", "rgb(238, 238, 238)");
+});

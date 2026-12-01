@@ -17,6 +17,12 @@ HTML++ opens `.html` and `.htm` files in a native Obsidian view. It renders a sa
 
 Annotation editing is temporarily unavailable while byte-preserving writes and SingleFile round-trip compatibility are verified. Existing annotations remain visible, and selection links remain temporary.
 
+The guarded editor keeps unsaved note text in vault-specific local storage so it can be recovered after a failed save or closing a view. Use **Recover unsaved note drafts** to copy it; remove a recovery copy only after it is no longer needed. If local storage fails, HTML++ warns and offers the current draft in a recovery dialog instead.
+
+In the HTML++ view, note panels follow the Obsidian theme without changing the saved snapshot.
+
+The **Undo last annotation write** command is also disabled until editing is enabled. Its undo history covers the last changed write in the current view and is cleared when the snapshot is reopened or externally reloaded; it refuses to overwrite a changed file.
+
 ## Search
 
 HTML++ has no dependency on Incremental Search. When Incremental Search is installed, its directional commands search the currently open HTML++ document, using the frame's native find for simple terms and a read-only text index for richer queries and match highlighting. This is in-view search only; HTML++ does not add vault-wide HTML indexing.
@@ -54,4 +60,4 @@ npm run test:browser
 
 `npm run build` runs linting, the community-review lint, type checking, unit tests, and the production bundle. Browser tests require Playwright's Chromium installation. The Obsidian plugin artifact is `main.js` in the repository root.
 
-The planned distribution license is AGPL-3.0. Release packaging and license replacement are tracked in [docs/PLAN.md](docs/PLAN.md).
+HTML++ is licensed under AGPL-3.0-or-later. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for the license and SingleFile attribution.

@@ -1,7 +1,12 @@
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { buildSync } from "esbuild";
 import { describe, expect, it } from "vitest";
 import {
+	canRetryCreation,
+	canRetryHighlight,
+	canRetryNoteText,
 	patchDeleteNote,
 	patchHighlight,
 	patchNewHighlight,
@@ -11,6 +16,43 @@ import {
 } from "../../src/view/annotation-patches";
 
 describe("source-positioned highlight edits", () => {
+	it("patches a snapshot with a large embedded resource within a bounded heap", () => {
+		const bundle = buildSync({
+			entryPoints: [resolve("src", "view", "annotation-patches.ts")],
+			bundle: true,
+			platform: "node",
+			format: "cjs",
+			write: false,
+		}).outputFiles[0].text;
+		const script = `${bundle}
+			const fs = require("node:fs");
+			const source = fs.readFileSync(${JSON.stringify(resolve("tests", "fixtures", "singlefile-structure.html"))}, "utf8")
+				.replace("</body>", '<img src="data:image/png;base64,' + "A".repeat(8 * 1024 * 1024) + '"></body>');
+			if (module.exports.patchNoteText(source, "1", "Example note") !== source) throw new Error("No-op changed the snapshot");
+			if (module.exports.patchNoteText(source, "1", "Changed note") !== source.replace("Example note", "Changed note")) {
+				throw new Error("Edit changed unrelated snapshot bytes");
+			}
+		`;
+		const result = spawnSync(process.execPath, ["--max-old-space-size=128"], {
+			input: script, encoding: "utf8", timeout: 20_000,
+		});
+		expect(result.error).toBeUndefined();
+		expect(result.stderr).toBe("");
+		expect(result.status).toBe(0);
+	});
+
+	it("retries creation only for changes inside existing pre-document comments", () => {
+		const source = '<!doctype html><!-- saved date --><html><head><title>Old</title></head><body><p>text</p></body></html><!-- tail -->';
+		expect(canRetryCreation(source, source.replace("saved date", "updated date"))).toBe(true);
+		expect(canRetryCreation(source, source.replace("<!doctype html>", "<!doctype other>"))).toBe(false);
+		expect(canRetryCreation(source, source.replace("<title>Old", "<title>New"))).toBe(false);
+		expect(canRetryCreation(source, source.replace("<p>text", "<p>changed"))).toBe(false);
+		expect(canRetryCreation(source, source.replace("<!-- tail -->", "<!-- new tail -->"))).toBe(false);
+		expect(canRetryCreation(source, source.replace("<!-- saved date -->", "<!-- saved date --><!-- extra -->"))).toBe(false);
+		expect(canRetryCreation(source, source.replace("<!-- saved date -->", "<!-- saved date -->extra"))).toBe(false);
+		expect(canRetryCreation("<p>text</p>", "<!-- changed --><p>text</p>")).toBe(false);
+	});
+
 	it("anchors a repeated selection across elements at its actual DOM position", () => {
 		const source = '<!-- header --><html><head><style class="single-file-highlights-stylesheet"></style></head><body><p>same text</p><p>same <b>text</b> again</p></body></html>';
 		const doc = new DOMParser().parseFromString(source, "text/html");
@@ -31,6 +73,20 @@ describe("source-positioned highlight edits", () => {
 		const range = doc.createRange();
 		range.selectNodeContents(doc.querySelector("div")!);
 		expect(() => patchNewHighlight(source, range, "blue")).toThrow("selection no longer matches");
+	});
+
+	it.each([
+		["raw-text element", "<xmp>example text</xmp>", "xmp"],
+		["title element", "<title>example text</title>", "title"],
+		["select option", "<select><option>example text</option></select>", "option"],
+		["SVG element", "<svg><text>example text</text></svg>", "svg text"],
+		["MathML element", "<math><mi>example text</mi></math>", "math mi"],
+	])("rejects a selection inside a %s", (_description, markup, selector) => {
+		const source = `<html><head></head><body>${markup}</body></html>`;
+		const doc = new DOMParser().parseFromString(source, "text/html");
+		const range = doc.createRange();
+		range.selectNodeContents(doc.querySelector(selector)!);
+		expect(() => patchNewHighlight(source, range, "blue")).toThrow("cannot be highlighted safely");
 	});
 
 	it("maps an entity selection to its original source bytes", () => {
@@ -62,6 +118,19 @@ describe("source-positioned highlight edits", () => {
 		);
 	});
 
+	it("leaves an already-colored multi-fragment highlight byte-identical", () => {
+		const source = "<p><span class='single-file-highlight-blue  extra single-file-highlight' data-singlefile-highlight-id='7'>one</span><em class='single-file-highlight single-file-highlight-blue' data-singlefile-highlight-id='7'>two</em></p>";
+		expect(patchHighlight(source, "7", "blue")).toBe(source);
+	});
+
+	it("updates only differently colored fragments of a highlight", () => {
+		const source = "<span class='single-file-highlight single-file-highlight-blue' data-singlefile-highlight-id='7'>one</span><span class='single-file-highlight single-file-highlight-pink' data-singlefile-highlight-id='7'>two</span>";
+		expect(patchHighlight(source, "7", "blue")).toBe(source.replace(
+			"class='single-file-highlight single-file-highlight-pink'",
+			'class="single-file-highlight single-file-highlight-blue"',
+		));
+	});
+
 	it("removes only native highlight attributes and retains unrelated markup", () => {
 		const source = '<p><span class="single-file-highlight single-file-highlight-blue extra" data-singlefile-highlight-id="2" data-hpp-probe="yes">test</span></p>';
 		expect(patchHighlight(source, "2", null)).toBe(
@@ -82,6 +151,18 @@ describe("source-positioned highlight edits", () => {
 		expect(() => patchHighlight(source, "1", null)).toThrow("ambiguous source attributes");
 	});
 
+	it("retries a highlight only while all native fragments and their paths are unchanged", () => {
+		const source = '<html><head><title>Old</title></head><body><p><span class="single-file-highlight single-file-highlight-blue" data-singlefile-highlight-id="1">first</span><em class="single-file-highlight single-file-highlight-blue" data-singlefile-highlight-id="1">second</em></p></body></html>';
+		expect(canRetryHighlight(source, source.replace("Old", "New"), "1")).toBe(true);
+		expect(canRetryHighlight(source, source.replace(">first</span>", ">changed</span>"), "1")).toBe(false);
+		expect(canRetryHighlight(source, source.replace("highlight-blue", "highlight-pink"), "1")).toBe(false);
+		expect(canRetryHighlight(source, source.replace("<p>", '<p class="changed">'), "1")).toBe(false);
+		expect(canRetryHighlight(source, source.replace("<p>", "<p>before"), "1")).toBe(false);
+		expect(canRetryHighlight(source, source.replace('data-singlefile-highlight-id="1"', 'data-singlefile-highlight-id="1" data-singlefile-highlight-id="2"'), "1")).toBe(false);
+		expect(canRetryHighlight(source, source.replace('data-singlefile-highlight-id="1">second', 'data-singlefile-highlight-id="2">second'), "1")).toBe(false);
+		expect(canRetryHighlight(source, source, "99")).toBe(false);
+	});
+
 	it("preserves a UTF-8 BOM and rejects unpaired surrogates", () => {
 		const source = '\ufeff<span class="single-file-highlight single-file-highlight-blue" data-singlefile-highlight-id="1">é</span>';
 		expect(patchHighlight(source, "1", "green")).toBe(
@@ -97,6 +178,78 @@ describe("source-positioned highlight edits", () => {
 		const doc = new DOMParser().parseFromString(changed, "text/html");
 		expect(doc.querySelector<HTMLTemplateElement>("single-file-note template")?.content.querySelector("textarea")?.value)
 			.toBe('\nA & <B>');
+	});
+
+	it("leaves an unchanged note's original entity spelling and line endings intact", () => {
+		const source = "<single-file-note data-note-id='1'><template><textarea>\r\nA &amp; B</textarea></template></single-file-note>";
+		expect(patchNoteText(source, "1", "A & B")).toBe(source);
+	});
+
+	it("preserves a carriage-return entity when the textarea value is unchanged", () => {
+		const source = "<single-file-note data-note-id='1'><template><textarea>A&#13;B</textarea></template></single-file-note>";
+		expect(patchNoteText(source, "1", "A\nB")).toBe(source);
+	});
+
+	it.each(["\0", "\r", "\ud800", "\udc00"])("rejects note text that cannot be preserved (%j)", (text) => {
+		const source = "<single-file-note data-note-id='1'><template><textarea>old</textarea></template></single-file-note>";
+		expect(() => patchNoteText(source, "1", text)).toThrow("cannot be preserved");
+	});
+
+	it("preserves valid Unicode including a leading BOM character in note text", () => {
+		const source = "<single-file-note data-note-id='1'><template><textarea>old</textarea></template></single-file-note>";
+		const result = patchNoteText(source, "1", "\ufeff😀 & <");
+		const doc = new DOMParser().parseFromString(result, "text/html");
+		expect(doc.querySelector<HTMLTemplateElement>("template")?.content.querySelector("textarea")?.value)
+			.toBe("\ufeff😀 & <");
+	});
+
+	it("allows a note retry only when the note and its anchored element remain unchanged", () => {
+		const source = '<html><head><title>Old</title></head><body><p data-single-file-note-refs="1">Anchor</p><single-file-note data-note-id="1"><template><blockquote cite="https://www.w3.org/TR/annotation-model/#selector(type=CssSelector,value=[data-single-file-note-refs~=&quot;1&quot;])"><textarea>old</textarea></blockquote></template></single-file-note></body></html>';
+		expect(canRetryNoteText(source, source.replace("Old", "New"), "1")).toBe(true);
+		expect(canRetryNoteText(source, source.replace(">old</textarea>", ">external</textarea>"), "1")).toBe(false);
+		expect(canRetryNoteText(source, source.replace(">Anchor</p>", ">Changed anchor</p>"), "1")).toBe(false);
+		expect(canRetryNoteText(source, source.replace("<p data-single", "<p>Other</p><p data-single"), "1")).toBe(false);
+		expect(canRetryNoteText(source, source.replace("<body>", '<body class="changed">'), "1")).toBe(false);
+		expect(canRetryNoteText(source, source.replace("</p>", '</p><p data-single-file-note-refs="1">Other</p>'), "1")).toBe(false);
+		expect(canRetryNoteText(source, source.replace('refs="1"', 'refs="1 1"'), "1")).toBe(false);
+		expect(canRetryNoteText(source, source.replace('refs="1"', 'refs="2"'), "1")).toBe(false);
+		expect(canRetryNoteText(source.replace('~=&quot;1&quot;', '~=&quot;2&quot;'), source.replace('~=&quot;1&quot;', '~=&quot;2&quot;').replace("Old", "New"), "1")).toBe(false);
+	});
+
+	it("does not retry a note whose reference identifies multiple anchors", () => {
+		const source = '<html><head><title>Old</title></head><body><p data-single-file-note-refs="1">First</p><p data-single-file-note-refs="1">Second</p><single-file-note data-note-id="1"><template><blockquote cite="https://www.w3.org/TR/annotation-model/#selector(type=CssSelector,value=[data-single-file-note-refs~=&quot;1&quot;])"><textarea>old</textarea></blockquote></template></single-file-note></body></html>';
+		expect(canRetryNoteText(source, source.replace("Old", "New"), "1")).toBe(false);
+	});
+
+	it("does not treat comma-separated text as a native note anchor on retry or deletion", () => {
+		const source = '<html><head><title>Old</title></head><body><p data-single-file-note-refs="1,2">Text</p><single-file-note data-note-id="1"><template><blockquote cite="https://www.w3.org/TR/annotation-model/#selector(type=CssSelector,value=[data-single-file-note-refs~=&quot;1&quot;])"><textarea>old</textarea></blockquote></template></single-file-note></body></html>';
+		expect(canRetryNoteText(source, source.replace("Old", "New"), "1")).toBe(false);
+		expect(patchDeleteNote(source, "1")).toContain('data-single-file-note-refs="1,2"');
+	});
+
+	it("allows a root-anchored note retry without treating the whole document as its anchor", () => {
+		const source = '<html data-single-file-note-refs="1"><head><title>Old</title></head><body><p>Old</p><single-file-note data-note-id="1"><template><blockquote cite="https://www.w3.org/TR/annotation-model/#selector(type=CssSelector,value=[data-single-file-note-refs~=&quot;1&quot;])"><textarea>old</textarea></blockquote></template></single-file-note></body></html>';
+		expect(canRetryNoteText(source, source.replace("<p>Old</p>", "<p>New</p>"), "1")).toBe(true);
+		expect(canRetryNoteText(source, source.replace('refs="1"', 'refs="1 2"'), "1")).toBe(false);
+	});
+
+	it("allows a retry for an unchanged stock-shaped note in the structural fixture", () => {
+		const source = readFileSync(resolve("tests", "fixtures", "singlefile-structure.html"), "utf8");
+		expect(canRetryNoteText(source, `<!-- external change -->${source}`, "2")).toBe(false);
+		expect(canRetryNoteText(source, source.replace("Synthetic SingleFile-style structure", "Updated title"), "2")).toBe(true);
+	});
+
+	it.each(["text edit", "deletion"])("refuses a note %s when its host has duplicate attributes", (operation) => {
+		const source = "<single-file-note data-note-id='1' data-note-id='2'><template><textarea>old</textarea></template></single-file-note>";
+		const patch = operation === "text edit"
+			? () => patchNoteText(source, "1", "new")
+			: () => patchDeleteNote(source, "1");
+		expect(patch).toThrow("ambiguous source attributes");
+	});
+
+	it("refuses a note edit when its textarea has duplicate attributes", () => {
+		const source = "<single-file-note data-note-id='1'><template><textarea dir='auto' dir='rtl'>old</textarea></template></single-file-note>";
+		expect(() => patchNoteText(source, "1", "new")).toThrow("ambiguous source attributes");
 	});
 
 	it("updates note offsets and deletes only the selected note and its references", () => {
@@ -116,6 +269,11 @@ describe("source-positioned highlight edits", () => {
 		expect(deleted).toContain("data-hpp-probe=\"htmlpp-roundtrip\"");
 	});
 
+	it("leaves a note at its existing position byte-identical", () => {
+		const source = "<single-file-note data-note-id='2' data-note-offset-x='10' data-note-offset-y='20'><template><div class='note' style='left:100px;top:200px'></div></template></single-file-note>";
+		expect(patchNotePosition(source, "2", 10, 20, document)).toBe(source);
+	});
+
 	it("creates a root-anchored note with a matching reference and unused ID", () => {
 		const source = readFileSync(resolve("tests", "fixtures", "singlefile-structure.html"), "utf8");
 		const result = patchNewNote(source);
@@ -128,5 +286,30 @@ describe("source-positioned highlight edits", () => {
 		expect(note?.content.querySelector("header .note-remove")).not.toBeNull();
 		expect(note?.content.querySelector(".note-resize")).not.toBeNull();
 		expect(patchDeleteNote(result, "4")).toBe(source);
+	});
+
+	it("preserves a comma-containing reference when creating a note", () => {
+		const source = '<html data-single-file-note-refs="1,2"><head></head><body></body></html>';
+		const result = patchNewNote(source);
+		const doc = new DOMParser().parseFromString(result, "text/html");
+		expect(doc.documentElement.getAttribute("data-single-file-note-refs")).toBe("1,2 1");
+	});
+
+	it("creates a note in a stock-style document with omitted closing tags", () => {
+		const source = '<!doctype html><html><head></head><body><p>Page text</p>';
+		const result = patchNewNote(source);
+		const doc = new DOMParser().parseFromString(result, "text/html");
+		expect(doc.documentElement.getAttribute("data-single-file-note-refs")).toBe("1");
+		expect(doc.body.lastElementChild?.tagName).toBe("SINGLE-FILE-NOTE");
+		expect(result.startsWith(source)).toBe(false);
+		expect(result).toContain("<p>Page text</p>");
+	});
+
+	it.each([
+		'<html><head></head><body><script>unfinished',
+		'<html><head></head><body><div>unfinished',
+		'<html><head></head><body><p>unfinished</body></html>',
+	])("rejects note creation when inserted markup would not be a body child", (source) => {
+		expect(() => patchNewNote(source)).toThrow("cannot be inserted safely");
 	});
 });

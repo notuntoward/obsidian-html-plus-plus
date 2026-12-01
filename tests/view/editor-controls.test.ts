@@ -73,4 +73,69 @@ describe("editor controls in a second document", () => {
 		expect(save).not.toHaveBeenCalled();
 		view["clearFrameListeners"]();
 	});
+
+	it("debounces note saves on the containing pop-out window", () => {
+		const popout = document.implementation.createHTMLDocument("pop-out");
+		let runTimer: (() => void) | undefined;
+		const setTimeout = vi.fn((callback: () => void) => { runTimer = callback; return 42; });
+		const clearTimeout = vi.fn();
+		Object.defineProperty(popout, "defaultView", { value: { setTimeout, clearTimeout } });
+		const doc = document.implementation.createHTMLDocument("snapshot");
+		const host = doc.createElement("single-file-note");
+		host.dataset.noteId = "1";
+		const panel = doc.createElement("div");
+		panel.className = "note";
+		const textarea = doc.createElement("textarea");
+		panel.append(textarea);
+		host.attachShadow({ mode: "open" }).append(panel);
+		doc.body.append(host);
+		const view = new HtmlPlusPlusView(
+			new App().workspace.getLeaf("tab"),
+			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+		);
+		view.contentEl = popout.createElement("div");
+		view["editorMode"] = true;
+		const save = vi.fn(async () => true);
+		view["updateNativeNote"] = save;
+		view["installEditorControls"](doc);
+
+		textarea.value = "draft";
+		textarea.dispatchEvent(new Event("input"));
+		expect(setTimeout).toHaveBeenCalledOnce();
+		textarea.value = "later draft";
+		textarea.dispatchEvent(new Event("input"));
+		expect(clearTimeout).toHaveBeenCalledWith(42);
+		runTimer?.();
+		expect(save).toHaveBeenCalledWith("1", "later draft", textarea, true);
+
+		textarea.dispatchEvent(new Event("input"));
+		view["clearFrameListeners"]();
+		expect(clearTimeout).toHaveBeenCalledTimes(2);
+	});
+
+	it("takes native note theme values from the containing pop-out", () => {
+		const popout = document.implementation.createHTMLDocument("pop-out");
+		popout.body.classList.add("theme-dark");
+		const getComputedStyle = vi.fn(() => ({
+			getPropertyValue: (property: string) => property === "--background-secondary" ? "#292929" : "",
+		}));
+		Object.defineProperty(popout, "defaultView", { value: { getComputedStyle } });
+		const doc = document.implementation.createHTMLDocument("snapshot");
+		const host = doc.createElement("single-file-note");
+		host.attachShadow({ mode: "open" }).append(doc.createElement("div"));
+		doc.body.append(host);
+		const frame = popout.createElement("iframe");
+		Object.defineProperty(frame, "contentDocument", { value: doc });
+		const view = new HtmlPlusPlusView(
+			new App().workspace.getLeaf("tab"),
+			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+		);
+		view.contentEl = popout.createElement("div");
+		view.containerEl = view.contentEl;
+		view["frame"] = frame;
+		view["updateNoteStyles"]();
+		expect(getComputedStyle).toHaveBeenCalledWith(view.containerEl);
+		expect(host.style.getPropertyValue("--background-secondary")).toBe("#292929");
+		expect(host.shadowRoot?.querySelector("style[data-hpp-note-style]")).not.toBeNull();
+	});
 });

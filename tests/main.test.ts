@@ -126,6 +126,36 @@ describe("HTML++ plugin", () => {
 		expect(openFind).toHaveBeenCalledOnce();
 	});
 
+	it("offers annotation undo only in an HTML++ view", async () => {
+		const app = new App();
+		setEmptyViewRegistry(app);
+		const view = new HtmlPlusPlusView(
+			app.workspace.getLeaf("tab"),
+			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+		);
+		const undo = vi.spyOn(view, "undoLastAnnotationWrite").mockResolvedValue();
+		let activeView: HtmlPlusPlusView | null = null;
+		Object.defineProperty(app.workspace, "getActiveViewOfType", {
+			configurable: true,
+			value: () => activeView,
+		});
+		const plugin = new HtmlPlusPlusPlugin(app, {
+			id: "html-plus-plus", name: "HTML++", author: "test", version: "1.0.0",
+			minAppVersion: "1.14.0", description: "Test plugin",
+		});
+		await plugin.onload();
+		const command = (plugin as unknown as {
+			commands: Array<{ id: string; checkCallback?: (checking: boolean) => boolean }>;
+		}).commands.find(({ id }) => id === "undo-annotation-write");
+
+		expect(command?.checkCallback?.(true)).toBe(false);
+		activeView = view;
+		expect(command?.checkCallback?.(true)).toBe(true);
+		expect(undo).not.toHaveBeenCalled();
+		expect(command?.checkCallback?.(false)).toBe(true);
+		expect(undo).toHaveBeenCalledOnce();
+	});
+
 	it("uses declarative settings and persists link-template updates", async () => {
 		const app = new App();
 		setEmptyViewRegistry(app);

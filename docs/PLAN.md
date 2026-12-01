@@ -4,9 +4,9 @@ The full feature specification is the user's read-only `Pasted text #1` attachme
 
 ## Decisions and amendments
 
-- **Distribution license: AGPL-3.0.** This supersedes section 3, rule R1's template instruction to match sibling MIT licenses. HTML++ releases will use AGPL-3.0.
+- **Distribution license: AGPL-3.0-or-later.** This supersedes section 3, rule R1's template instruction to match sibling MIT licenses and matches SingleFile's license policy.
 - **SingleFile capture:** use upstream SingleFile functionality without copying or duplicating its implementation into plugin source. Capture must run in stock Obsidian from the community plugin alone, without a separate CLI or browser installation. The current bundled `single-file-cli` experiment launches a separate browser and does not satisfy this requirement. HTML++ being AGPL-3.0 does not remove obligations for upstream AGPL material.
-- **Release preparation:** the template currently has an MIT `LICENSE` and `package.json` license field. Before the first HTML++ release, replace those with AGPL-3.0, update the README and release materials, and verify the release archive includes the license and required notices. Those template files are unchanged by this plan update.
+- **Release preparation:** the license, package metadata, and release assets include AGPL-3.0-or-later and SingleFile attribution. Before release, verify that the published assets and corresponding source satisfy the license.
 - **Format evidence:** use the pinned upstream source findings and compatibility limits in [singlefile-format.md](./singlefile-format.md). Keep the Stage 0 requirements and do not claim save/reopen compatibility until the specified round trips pass.
 - **Stage 0 sequencing:** the former authorization to proceed with Stages 1–2 while fixture gaps remain is superseded by [RECOVERY_PLAN.md](./RECOVERY_PLAN.md). Stage 0 is complete only for the narrowed embedded-HTML scope; archive and sibling-asset formats remain unsupported.
 

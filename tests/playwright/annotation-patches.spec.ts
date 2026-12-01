@@ -133,6 +133,17 @@ for (const width of [280, 760]) {
 	});
 }
 
+test("unchanged textarea values preserve carriage-return entities", async ({ page }) => {
+	await page.addScriptTag({ content: bundle });
+	const result = await page.evaluate(() => {
+		const source = "<single-file-note data-note-id='1'><template><textarea>A&#13;B</textarea></template></single-file-note>";
+		const doc = new DOMParser().parseFromString(source, "text/html");
+		const value = doc.querySelector<HTMLTemplateElement>("template")!.content.querySelector("textarea")!.value;
+		return { value, unchanged: window.htmlPatchTest.patchNoteText(source, "1", value) === source };
+	});
+	expect(result).toEqual({ value: "A\nB", unchanged: true });
+});
+
 test("upstream SingleFile restores and removes an HTML++ note", async ({ page }) => {
 	await page.setContent('<iframe sandbox="allow-same-origin"></iframe>');
 	await page.addScriptTag({ content: bundle });

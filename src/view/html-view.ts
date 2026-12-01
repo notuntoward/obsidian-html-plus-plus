@@ -18,7 +18,11 @@ import {
 import { buildAnnotationSubpath, parseAnnotationSubpath, renderLinkTemplate } from "commons/links";
 import { createTextQuoteSelector } from "commons/text-anchor";
 import { ownerWindow, setTimeoutIn, writeClipboardIn } from "commons/windows";
+import { reconcileAnnotationSelectors } from "./annotation-selector-recovery";
 import {
+	canRetryCreation,
+	canRetryHighlight,
+	canRetryNoteText,
 	patchDeleteNote,
 	patchHighlight,
 	patchNewHighlight,
@@ -35,14 +39,17 @@ import {
 	findTextInDocument,
 	type NativeFindBar,
 } from "./native-find";
+import { findUnanchoredNativeNotes } from "./native-notes";
 import { resolveSubpathRange, setDocumentHighlight, targetHighlightColor } from "./navigation";
+import { NoteDraftRecoveryModal, removeNoteDraft, storeNoteDraft, type NoteDraft } from "./note-draft-recovery";
 import { createSandboxedDocumentHtml } from "./sandbox";
 
 const VIEW_TYPE = "html-plus-plus";
 const PAGE_PREVIEW_SOURCE = "html-plus-plus";
 const DEFAULT_COLOR: HighlightColorName = "yellow";
 const FLASH_DURATION = 750;
-const ANNOTATION_WRITES_READY: boolean = false;
+const NOTE_SAVE_DEBOUNCE_MS = 750;
+const ANNOTATION_WRITES_READY: boolean = true;
 const EDITOR_UNAVAILABLE = "Annotation editing is unavailable until safe SingleFile writes are verified.";
 
 interface HtmlViewSettings {
@@ -105,7 +112,12 @@ export class HtmlPlusPlusView extends FileView {
 	private editorBar: HTMLDivElement | null = null;
 	private annotationToolbar: HTMLDivElement | null = null;
 	private pendingEditorWrite: Promise<void> = Promise.resolve();
+	private noteSaveTimers = new Map<HTMLTextAreaElement, () => void>();
+	private noteEditors = new Map<HTMLTextAreaElement, { id: string; token: string; persisted: string | null }>();
+	private closingDrafts: Promise<void> | null = null;
 	private modificationGeneration = 0;
+	private editorReloadRequired = false;
+	private lastEditorWrite: { file: TFile; before: string; after: string } | null = null;
 
 	constructor(leaf: WorkspaceLeaf, plugin: HtmlViewPlugin) {
 		super(leaf);
@@ -160,25 +172,39 @@ export class HtmlPlusPlusView extends FileView {
 	}
 
 	override async onLoadFile(file: TFile): Promise<void> {
+		this.closingDrafts = null;
 		this.file = file;
 		this.frameReady = false;
 		const generation = ++this.loadGeneration;
 		try {
 			const source = await this.app.vault.cachedRead(file);
 			if (generation !== this.loadGeneration) return;
-			this.sourceHtml = source;
-			if (source.length > 50 * 1024 * 1024) {
-				new Notice("This HTML snapshot is over 50 MB; opening it may take a while.");
-			}
-			this.renderSource(source, file);
+			this.applyLoadedSource(source, file);
 		} catch (error) {
 			new Notice("HTML++ could not read this snapshot: " + String(error));
 		}
 	}
 
+	private applyLoadedSource(source: string, file: TFile): void {
+		this.sourceHtml = source;
+		this.editorReloadRequired = false;
+		this.lastEditorWrite = null;
+		if (file.stat.size > 50 * 1024 * 1024) {
+			new Notice("This HTML snapshot is over 50 MB; opening it may take a while.");
+		}
+		this.renderSource(source, file);
+	}
+
 	override async onUnloadFile(file: TFile): Promise<void> {
 		if (this.file?.path !== file.path) return;
+		try {
+			await this.flushNoteDrafts();
+		} catch (error) {
+			if (this.frame?.contentDocument) throw error;
+		}
+		if (this.file?.path !== file.path) return;
 		this.loadGeneration++;
+		this.lastEditorWrite = null;
 		this.clearFrame();
 		this.file = null;
 	}
@@ -247,10 +273,16 @@ export class HtmlPlusPlusView extends FileView {
 				void this.refreshModifiedSnapshot(file);
 			}
 		}));
+		this.registerEvent(this.app.workspace.on("css-change", () => this.updateNoteStyles()));
 		if (this.file && this.sourceHtml) this.renderSource(this.sourceHtml, this.file);
 	}
 
 	protected override async onClose(): Promise<void> {
+		try {
+			await this.flushNoteDrafts();
+		} catch (error) {
+			if (this.frame?.contentDocument) throw error;
+		}
 		this.clearFrame();
 		this.toolbar?.remove();
 		this.toolbar = null;
@@ -367,10 +399,35 @@ export class HtmlPlusPlusView extends FileView {
 		const textarea = shadow.querySelector<HTMLTextAreaElement>("textarea");
 		if (textarea) {
 			textarea.readOnly = false;
+			if (!this.noteEditors.has(textarea)) {
+				this.noteEditors.set(textarea, {
+					id, token: Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-"), persisted: null,
+				});
+			}
 			if (textarea.dataset.hppEditorBound !== "true") {
 				textarea.dataset.hppEditorBound = "true";
+				textarea.addEventListener("input", () => {
+					this.noteSaveTimers.get(textarea)?.();
+					this.noteSaveTimers.delete(textarea);
+					if (!this.editorMode) return;
+					this.persistNoteDraft(textarea);
+					// The sandboxed snapshot frame cannot run its own timers.
+					const win = ownerWindow(this.contentEl);
+					if (!win) {
+						new Notice("HTML++ could not schedule the note save.");
+						return;
+					}
+					this.noteSaveTimers.set(textarea, setTimeoutIn(win, () => {
+						this.noteSaveTimers.delete(textarea);
+						if (textarea.isConnected && textarea.value !== textarea.defaultValue) {
+							void this.updateNativeNote(id, textarea.value, textarea, true);
+						}
+					}, NOTE_SAVE_DEBOUNCE_MS));
+				});
 				textarea.addEventListener("change", () => {
-					if (this.editorMode) void this.updateNativeNote(id, textarea.value);
+					this.noteSaveTimers.get(textarea)?.();
+					this.noteSaveTimers.delete(textarea);
+					if (this.editorMode) void this.updateNativeNote(id, textarea.value, textarea);
 				});
 			}
 		}
@@ -460,7 +517,80 @@ export class HtmlPlusPlusView extends FileView {
 		this.frameCleanups.push(cancel);
 	}
 
-	private async saveNativeEditor(mutator: (source: string) => string): Promise<boolean> {
+	private hasUnsavedNotes(savedNote?: { textarea: HTMLTextAreaElement; value: string }): boolean {
+		return Array.from(this.noteEditors.keys()).some((textarea) => {
+			return textarea.value !== textarea.defaultValue &&
+				(textarea !== savedNote?.textarea || textarea.value !== savedNote.value);
+		});
+	}
+
+	private persistNoteDraft(textarea: HTMLTextAreaElement): void {
+		const editor = this.noteEditors.get(textarea);
+		const file = this.file;
+		if (!editor || !file) return;
+		try {
+			if (textarea.value === textarea.defaultValue) {
+				if (editor.persisted !== null) removeNoteDraft(this.app, editor.token, editor.persisted);
+				editor.persisted = null;
+			} else {
+				storeNoteDraft(this.app, { token: editor.token, path: file.path, noteId: editor.id, text: textarea.value });
+				editor.persisted = textarea.value;
+			}
+		} catch (error) {
+			new Notice("HTML++ could not preserve this note draft locally: " + String(error), 0);
+		}
+	}
+
+	private flushNoteDrafts(): Promise<void> {
+		if (this.closingDrafts) return this.closingDrafts;
+		this.closingDrafts = this.flushTrackedNoteDrafts().then(
+			() => { this.closingDrafts = null; },
+			(error: unknown) => {
+				if (this.frame?.contentDocument) this.closingDrafts = null;
+				const path = this.file?.path;
+				if (path) {
+					const drafts: NoteDraft[] = Array.from(this.noteEditors)
+						.filter(([textarea]) => textarea.value !== textarea.defaultValue)
+						.map(([textarea, editor]) => ({
+							token: editor.token, path, noteId: editor.id, text: textarea.value,
+						}));
+					if (drafts.length) {
+						new Notice("HTML++ could not save note drafts; copy them from the recovery dialog.", 0);
+						new NoteDraftRecoveryModal(this.app, drafts).open();
+					}
+				}
+				throw error;
+			},
+		);
+		return this.closingDrafts;
+	}
+
+	private async flushTrackedNoteDrafts(): Promise<void> {
+		for (const cancel of this.noteSaveTimers.values()) cancel();
+		this.noteSaveTimers.clear();
+		let pending: Promise<void>;
+		do {
+			pending = this.pendingEditorWrite;
+			await pending;
+		} while (pending !== this.pendingEditorWrite);
+		for (const [textarea, editor] of this.noteEditors) {
+			if (textarea.value === textarea.defaultValue) continue;
+			if (!await this.updateNativeNote(editor.id, textarea.value, textarea, true)) {
+				throw new Error("HTML++ could not save a note draft before closing the snapshot.");
+			}
+		}
+		if (this.hasUnsavedNotes()) {
+			throw new Error("HTML++ could not save a note draft that changed while closing the snapshot.");
+		}
+	}
+
+	private async saveNativeEditor(
+		mutator: (source: string) => string,
+		savedNote?: { textarea: HTMLTextAreaElement; value: string },
+		recordUndo = true,
+		canRetry?: (original: string, current: string) => boolean,
+		preserveNoteView = false,
+	): Promise<boolean> {
 		if (!ANNOTATION_WRITES_READY) {
 			new Notice(EDITOR_UNAVAILABLE);
 			return false;
@@ -479,15 +609,50 @@ export class HtmlPlusPlusView extends FileView {
 			if (generation !== this.loadGeneration || this.file !== file) {
 				throw new Error("The snapshot was closed or changed before the edit could be saved.");
 			}
+			const canWrite = (): boolean => {
+				if (this.editorReloadRequired) throw new Error("Copy unsaved note text and reopen the snapshot before editing.");
+				if ((savedNote && savedNote.textarea.value !== savedNote.value) ||
+					(!preserveNoteView && this.hasUnsavedNotes(savedNote))) {
+					throw new Error("Save or copy unsaved note text before editing another annotation.");
+				}
+				return generation === this.loadGeneration && this.file === file;
+			};
+			canWrite();
 			const original = this.sourceHtml;
-			const updated = await writeAnnotationPatch(
+			const { before, after: updated } = await writeAnnotationPatch(
 				this.app.vault, file, original,
-				() => generation === this.loadGeneration && this.file === file,
+				canWrite,
 				mutator,
+				canRetry,
 			);
 			if (generation === this.loadGeneration && this.file === file) {
+				if (savedNote) {
+					savedNote.textarea.defaultValue = savedNote.value;
+					const editor = this.noteEditors.get(savedNote.textarea);
+					if (editor?.persisted === savedNote.value && savedNote.textarea.value === savedNote.value) {
+						try {
+							removeNoteDraft(this.app, editor.token, savedNote.value);
+							editor.persisted = null;
+						} catch (error) {
+							new Notice("HTML++ saved the note but could not clear its recovery copy: " + String(error), 0);
+						}
+					}
+				}
 				this.sourceHtml = updated;
-				this.renderSource(updated, file);
+				if (before !== original) this.lastEditorWrite = null;
+				if (recordUndo && updated !== before) {
+					this.lastEditorWrite = { file, before, after: updated };
+				}
+				const needsReload = updated !== original && !(preserveNoteView && savedNote && before === original);
+				if (needsReload && this.hasUnsavedNotes()) {
+					this.editorReloadRequired = true;
+					new Notice("Annotation saved. Copy unsaved note text and reopen the snapshot before editing again.");
+				} else if (needsReload) {
+					this.renderSource(updated, file);
+				}
+				if (before !== original) {
+					new Notice("Annotation saved after reconciling an external snapshot change.");
+				}
 			}
 			return true;
 		} catch (error) {
@@ -495,6 +660,28 @@ export class HtmlPlusPlusView extends FileView {
 			return false;
 		} finally {
 			release();
+		}
+	}
+
+	public async undoLastAnnotationWrite(): Promise<void> {
+		if (!ANNOTATION_WRITES_READY) {
+			new Notice(EDITOR_UNAVAILABLE);
+			return;
+		}
+		const undo = this.lastEditorWrite;
+		if (!undo || undo.file !== this.file) {
+			new Notice("There is no annotation write to undo in this snapshot.");
+			return;
+		}
+		const restored = await this.saveNativeEditor((current) => {
+			if (this.lastEditorWrite !== undo || current !== undo.after) {
+				throw new Error("The snapshot changed since the last annotation write; undo was cancelled.");
+			}
+			return undo.before;
+		}, undefined, false);
+		if (restored) {
+			if (this.lastEditorWrite === undo) this.lastEditorWrite = null;
+			new Notice("Last annotation write undone.");
 		}
 	}
 
@@ -515,17 +702,14 @@ export class HtmlPlusPlusView extends FileView {
 				return;
 			}
 			if (source === this.sourceHtml) return;
-			const notes = this.frame?.contentDocument?.querySelectorAll("single-file-note") ?? [];
-			const unsaved = Array.from(notes).some((host) => {
-				const textarea = host.shadowRoot?.querySelector<HTMLTextAreaElement>("textarea");
-				return textarea && textarea.value !== textarea.defaultValue;
-			});
-			if (unsaved) {
+			if (this.hasUnsavedNotes()) {
 				new Notice("The snapshot changed externally. Copy unsaved note text before reopening it.");
 				return;
 			}
-			await this.onLoadFile(file);
-			new Notice("HTML++ reloaded an externally changed snapshot.");
+			this.loadGeneration++;
+			this.frameReady = false;
+			this.applyLoadedSource(source, file);
+			new Notice("HTML++ reloaded the changed snapshot.");
 		} catch (error) {
 			new Notice("HTML++ could not refresh the changed snapshot: " + String(error));
 		}
@@ -534,7 +718,9 @@ export class HtmlPlusPlusView extends FileView {
 	private async addNativeSelectionHighlight(color: HighlightColorName): Promise<void> {
 		if (!this.editorMode || !this.selectedRange) return;
 		const range = this.selectedRange;
-		const saved = await this.saveNativeEditor((source) => patchNewHighlight(source, range, color));
+		const saved = await this.saveNativeEditor(
+			(source) => patchNewHighlight(source, range, color), undefined, true, canRetryCreation,
+		);
 		this.toolbar?.hide();
 		this.selectedRange = null;
 		this.selectedQuote = null;
@@ -542,13 +728,25 @@ export class HtmlPlusPlusView extends FileView {
 	}
 
 	private async changeNativeHighlight(id: string, color: HighlightColorName): Promise<void> {
-		const saved = await this.saveNativeEditor((source) => patchHighlight(source, id, color));
+		let changed = false;
+		const saved = await this.saveNativeEditor(
+			(source) => {
+				const updated = patchHighlight(source, id, color);
+				changed = updated !== source;
+				return updated;
+			}, undefined, true,
+			(original, current) => canRetryHighlight(original, current, id),
+		);
 		this.annotationToolbar?.hide();
-		new Notice(saved ? `Highlight changed to ${color} and saved.` : "The highlight could not be changed.");
+		new Notice(!saved ? "The highlight could not be changed."
+			: changed ? `Highlight changed to ${color} and saved.` : `Highlight is already ${color}; nothing was saved.`);
 	}
 
 	private async removeNativeHighlight(id: string): Promise<void> {
-		const saved = await this.saveNativeEditor((source) => patchHighlight(source, id, null));
+		const saved = await this.saveNativeEditor(
+			(source) => patchHighlight(source, id, null), undefined, true,
+			(original, current) => canRetryHighlight(original, current, id),
+		);
 		this.annotationToolbar?.hide();
 		new Notice(saved ? "Highlight deleted and saved." : "The highlight could not be deleted.");
 	}
@@ -559,23 +757,44 @@ export class HtmlPlusPlusView extends FileView {
 			return;
 		}
 		if (!this.editorMode) this.editorMode = true;
-		const saved = await this.saveNativeEditor((source) => patchNewNote(source));
+		const saved = await this.saveNativeEditor(
+			(source) => patchNewNote(source), undefined, true, canRetryCreation,
+		);
 		new Notice(saved ? "Note added and saved." : "The note could not be added.");
 	}
 
-	private async updateNativeNote(id: string, text: string): Promise<void> {
-		const saved = await this.saveNativeEditor((source) => patchNoteText(source, id, text));
-		new Notice(saved ? "Note text saved." : "The note text could not be saved.");
+	private async updateNativeNote(
+		id: string,
+		text: string,
+		textarea: HTMLTextAreaElement,
+		automatic = false,
+	): Promise<boolean> {
+		const saved = await this.saveNativeEditor(
+			(source) => patchNoteText(source, id, text),
+			{ textarea, value: text },
+			true,
+			(original, current) => !this.hasUnsavedNotes({ textarea, value: text }) &&
+				canRetryNoteText(original, current, id),
+			automatic,
+		);
+		if (!automatic || !saved) new Notice(saved ? "Note text saved." : "The note text could not be saved.");
+		return saved;
 	}
 
 	private async moveNativeNote(id: string, x: number, y: number, doc: Document): Promise<boolean> {
-		const saved = await this.saveNativeEditor((source) => patchNotePosition(source, id, x, y, doc));
+		const saved = await this.saveNativeEditor(
+			(source) => patchNotePosition(source, id, x, y, doc), undefined, true,
+			(original, current) => canRetryNoteText(original, current, id),
+		);
 		if (!saved) new Notice("The note position could not be saved.");
 		return saved;
 	}
 
 	private async deleteNativeNote(id: string): Promise<void> {
-		const saved = await this.saveNativeEditor((source) => patchDeleteNote(source, id));
+		const saved = await this.saveNativeEditor(
+			(source) => patchDeleteNote(source, id), undefined, true,
+			(original, current) => canRetryNoteText(original, current, id),
+		);
 		new Notice(saved ? "Note deleted and saved." : "The note could not be deleted.");
 	}
 
@@ -628,6 +847,7 @@ export class HtmlPlusPlusView extends FileView {
 
 	private onFrameLoad(): void {
 		this.clearFrameListeners();
+		this.noteEditors.clear();
 		const frame = this.frame;
 		const doc = frame?.contentDocument;
 		const win = doc?.defaultView;
@@ -640,15 +860,22 @@ export class HtmlPlusPlusView extends FileView {
 			return;
 		}
 		this.frameReady = true;
-		this.textIndex = createDocumentTextIndex(doc.body);
+		const textIndex = createDocumentTextIndex(doc.body);
+		this.textIndex = textIndex;
+		try {
+			reconcileAnnotationSelectors(this.app, this.file.path, doc, textIndex);
+		} catch (error) {
+			new Notice("HTML++ could not reconcile local annotation selectors: " + String(error), 0);
+		}
 		this.installFrameStyles(doc);
 		this.bindFrameEvents(doc, win);
-		doc.querySelectorAll("single-file-note").forEach((host) => {
-			if (!host.shadowRoot) return;
-			const style = doc.createElement("style");
-			style.textContent = ".note-anchor, .note-remove, .note-resize { display: none !important; }";
-			host.shadowRoot.append(style);
-		});
+		this.updateNoteStyles();
+		const unanchored = findUnanchoredNativeNotes(doc);
+		if (unanchored.length) {
+			const listed = unanchored.slice(0, 5).join(", ");
+			const remaining = unanchored.length > 5 ? ` and ${unanchored.length - 5} more` : "";
+			new Notice(`SingleFile notes without matching anchors: ${listed}${remaining}. Their content remains in the snapshot.`);
+		}
 		if (this.editorMode) this.installEditorControls(doc);
 		else doc.querySelectorAll("single-file-note").forEach((host) => {
 			const textarea = host.shadowRoot?.querySelector<HTMLTextAreaElement>("textarea");
@@ -661,6 +888,42 @@ export class HtmlPlusPlusView extends FileView {
 		if (this.findBarOpen && this.nativeFindBar?.input.value.trim()) {
 			this.runNativeFind(this.nativeFindBar.input.value, false);
 		}
+	}
+
+	private updateNoteStyles(): void {
+		const doc = this.frame?.contentDocument;
+		const win = ownerWindow(this.contentEl);
+		if (!doc || !win) return;
+		const theme = this.containerEl.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
+		const computed = win.getComputedStyle(this.containerEl);
+		const properties = [
+			"--background-secondary", "--background-modifier-border", "--text-normal",
+			"--interactive-normal", "--radius-m", "--shadow-s", "--font-interface",
+		];
+		doc.querySelectorAll<HTMLElement>("single-file-note").forEach((host) => {
+			const shadow = host.shadowRoot;
+			if (!shadow) return;
+			for (const property of properties) {
+				host.style.setProperty(property, computed.getPropertyValue(property).trim());
+			}
+			let style = shadow.querySelector<HTMLStyleElement>("style[data-hpp-note-style]");
+			if (!style) {
+				style = doc.createElement("style");
+				style.dataset.hppNoteStyle = "";
+				shadow.append(style);
+			}
+			style.textContent = [
+				".note-anchor, .note-remove, .note-resize { display: none !important; }",
+				".note { background: var(--background-secondary, #eee) !important; color: var(--text-normal, #222) !important; border: 1px solid var(--background-modifier-border, #888); border-left-width: 4px; border-radius: var(--radius-m, 6px); box-shadow: var(--shadow-s, 0 1px 3px #0003) !important; box-sizing: border-box; font-family: var(--font-interface, sans-serif); max-width: calc(100vw - 16px); }",
+				...HIGHLIGHT_PALETTE.map((color) =>
+					`.note.note-${color.name} { border-left-color: ${getHighlightColor(color.name, theme)}; }`),
+				".note header { display: none !important; }",
+				".note blockquote { background: transparent !important; color: inherit !important; margin: 0; }",
+				".note textarea { background: transparent !important; color: inherit !important; border: 0; box-sizing: border-box; font: inherit; max-width: 100%; }",
+				".hpp-note-controls { display: flex; flex-wrap: wrap; gap: 4px; }",
+				".hpp-note-controls button { background: var(--interactive-normal, transparent); color: inherit; border: 1px solid var(--background-modifier-border, #888); border-radius: var(--radius-m, 6px); font: inherit; padding: 2px 6px; }",
+			].join("\n");
+		});
 	}
 
 	private installFrameStyles(doc: Document): void {
@@ -963,6 +1226,8 @@ export class HtmlPlusPlusView extends FileView {
 	}
 
 	private clearFrameListeners(): void {
+		for (const cancel of this.noteSaveTimers.values()) cancel();
+		this.noteSaveTimers.clear();
 		this.cancelSelectionTimer?.();
 		this.cancelSelectionTimer = null;
 		this.cancelFlashTimer?.();

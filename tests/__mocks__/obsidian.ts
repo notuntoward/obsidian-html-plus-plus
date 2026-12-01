@@ -2,9 +2,21 @@
 // Plugins can extend or override stubs here if specific tests need it.
 export * from 'commons/testing/obsidian-mock';
 
-import { MockPlugin } from 'commons/testing/obsidian-mock';
-import { App } from 'obsidian';
+import { MockApp, MockPlugin } from 'commons/testing/obsidian-mock';
 import type { TFile, ViewStateResult, WorkspaceLeaf } from 'obsidian';
+
+export class App extends MockApp {
+	private storage = new Map<string, unknown>();
+
+	loadLocalStorage(key: string): unknown {
+		return this.storage.get(key) ?? null;
+	}
+
+	saveLocalStorage(key: string, value: unknown): void {
+		if (value === null) this.storage.delete(key);
+		else this.storage.set(key, value);
+	}
+}
 
 export class Plugin extends MockPlugin {
 	registeredViews: string[] = [];

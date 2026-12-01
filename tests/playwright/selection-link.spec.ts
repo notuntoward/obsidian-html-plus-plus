@@ -173,7 +173,7 @@ for (const width of [280, 760]) {
 		await page.addScriptTag({ content: bundle });
 		await page.evaluate(() => window.htmlSelectionTest.preview(
 			document.querySelector<HTMLElement>("#popover")!,
-			'<div style="height:1000px"></div><p>Context <b data-singlefile-highlight-id="1">target phrase</b> after</p><div style="height:1000px"></div><script>window.executed = true</script>',
+			'<div style="height:1000px"></div><p>Context <b class="single-file-highlight" data-singlefile-highlight-id="1">target phrase</b> after</p><div style="height:1000px"></div><script>window.executed = true</script>',
 			"#hl=1",
 		));
 		const frame = page.frameLocator(".hpp-html-preview-frame");

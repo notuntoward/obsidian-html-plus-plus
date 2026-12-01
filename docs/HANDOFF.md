@@ -1,6 +1,393 @@
 # HTML++ handoff
 
+## 2026-11-30 — Phase 4 closed; next session starts Phase 5
+
+Phase 4 (safe SingleFile-native annotations and write-back) is closed and
+committed on `commons-adoption`. The next stage is Phase 5 in
+[RECOVERY_PLAN.md](./RECOVERY_PLAN.md): annotation workflow and PDF++-style
+backlinks. The original specification is `C:\Users\scott\tmp\html++Plan.md`;
+use its priority ranking to decide which Phase 5 UI items are in scope.
+
+Starting state for the next agent:
+
+- Work in the original checkout `C:\Users\scott\repos\obsidian-html-plus-plus`
+  on `commons-adoption`; read `AGENTS.md` and the global rules first. Never use
+  PowerShell; use Git Bash. Commit only through the commit helper.
+- Production writes are enabled: `ANNOTATION_WRITES_READY` in
+  `src/view/html-view.ts` is `true` and stays as a kill switch. Writes go
+  through `writeAnnotationPatch` (`src/view/annotation-write.ts`) and the byte
+  patchers in `src/view/annotation-patches.ts`; keep native SingleFile markup
+  (`single-file-highlight-*`, `data-singlefile-highlight-id`, SingleFile note
+  elements) as the only persisted annotation format. Self-extracting archives
+  stay read-only.
+- Device-local selector recovery (`src/view/annotation-selector-recovery.ts`)
+  uses `commons/text-anchor`; native marks win, unresolved selectors remain
+  orphans and must never recreate a mark deleted in SingleFile. Phase 5's
+  orphan/sidebar work should build on these records rather than a new store.
+- Note drafts are recovered from `src/view/note-draft-recovery.ts`; crash
+  durability is not established.
+- Window, pop-out, focus and modal logic must come from `commons`
+  (`C:\Users\scott\repos\obsidian-commons`); never read undocumented Obsidian
+  fields here.
+- Checks: `npm run build` (lint, typecheck, unit tests, bundle; 134 unit tests
+  at close), `npm run test:browser` (26 Playwright tests), then
+  `npm run verify -- "<literal>"` against the root `main.js`.
+- Live testing pattern that worked: load a temporary path-restricted test view
+  through `Obsidian.com vault=Main eval` on a disposable `Scratch/` copy, drive
+  Chrome's stock SingleFile and Zotero with Computer Use, then remove the test
+  plugin and trash only the disposable file. Follow the global rule "Guard text
+  entry into live applications" and snapshot the vault with
+  `~/.config/kilo/tools/change-audit.cjs` before any live UI work.
+- Residual risk carried forward: a BOM-only external change between the binary
+  read and the write can be lost (decoded-string comparison).
+- Leave vault files, links and plugin settings untouched unless the user
+  approves a specific disposable file.
+
+## 2026-11-30 — Phase 4 complete; annotation writes enabled
+
+A path-restricted test view, loaded in Obsidian from an exact copy of the
+supplied green-highlight save, exercised every annotation operation through the
+real UI handlers: create (yellow and green), recolor, no-op recolor, highlight
+deletion, note creation, two note-text edits, an anchored note move and note
+deletion. Stock SingleFile 2 in Chrome opened the result, edited the new note
+and saved it; every HTML++ change survived. The production HTML++ view reopened
+that save correctly. A no-op recolor left the bytes unchanged, and a further
+note edit and recolor changed exactly those two tokens. Zotero 9.0.3 opened
+that file through the synthetic linked attachment, which was restored
+afterward to its original SHA-256 (`e889fbf1…916f`). Hashes and details are in
+[singlefile-format.md](./singlefile-format.md).
+
+`ANNOTATION_WRITES_READY` is now true. The browser flow test accepts either
+gate value. Accepted residual risk: a BOM-only change made between the binary
+read and the write can be lost because the final check in
+`annotation-write.ts` compares decoded strings. A no-op recolor now reports
+"Highlight is already <color>; nothing was saved." instead of claiming a save;
+the browser flow test covers it.
+
+The disposable vault file `Scratch/htmlpp-phase4-roundtrip.html` was trashed
+once after the test; no other vault file, link or setting was changed.
+
+## 2026-11-30 — device-local selector reconciliation
+
+Selector recovery is now stored through Obsidian's device-local `App` storage,
+scoped by snapshot path. On each frame load—including external-modification
+reloads—HTML++ rebuilds selectors from current native SingleFile highlight
+fragments and note anchors with `commons/text-anchor`, then reconciles them
+with the saved records. Current native marks replace stale selectors; missing
+or unresolved records remain explicit orphans. Resolving an orphan's quote
+records a candidate position only; it never creates or restores a native mark.
+
+The final `npm run build` passed (138 unit tests), `npm run test:browser`
+passed (26 tests), and the root `main.js` was rebuilt after the build began and
+verified for the new reconciliation error fingerprint. The live Find check
+remains verified in Obsidian's main and pop-out windows. The production
+`ANNOTATION_WRITES_READY` gate remains false: the available live round trip
+covers a note edit plus a stock SingleFile edit and Zotero opening, but does
+not verify every annotation operation or every supported real snapshot. Do
+not enable writes or describe the full SingleFile/Zotero compatibility gate as
+passed on the basis of automated tests.
+
+The approved `Scratch/htmlpp-phase4-live-test.html` file was moved to Obsidian
+trash once and its absence was confirmed. No other vault file, link, or setting
+was changed.
+
+## Phase 4 in progress — Find and no-op safety
+
+Scope: carry forward the live standalone Find check and work on safe
+SingleFile-native write-back without enabling production annotation writes.
+Phase 4 is not complete; its compatibility and write-safety exit gates remain.
+
+In the path-restricted test view, an actual UI edit appended
+`HPP-STOCK-LIVE-EDIT` to a note in the stock SingleFile-saved fixture. The
+vault copy and a session copy were verified byte-for-byte: the note text was
+the only change, and the SingleFile header remained. The output SHA-256 is
+`7b301a9d3ae027477ce8fad54db4bc9dc81221514e29da52eb946732412f1305`.
+This used the test-only bundle built before the parse5 upgrade. Stock
+SingleFile reopened it, appended `HPP-SINGLEFILE-EDIT` to the same note, and
+saved both markers. The resulting file reopened in HTML++ in Obsidian with
+both markers visible. The saved output SHA-256 is
+`1b51afd198b3e8055f1f4a251d3e6404883e11a3557b55f88dd378e839042f60`.
+The supplied green-highlight save and a second save from the same SingleFile
+editor contained no new green highlight markup. A subsequent selection in
+SingleFile's green-highlighter mode did create a native green highlight; its
+saved HTML retained both note markers and the original blue highlight. The
+exact saved file reopened in HTML++ in Obsidian with the green highlight
+visibly rendered. Its SHA-256 is
+`9b9627c8bdf790003af46eb1d688610833d41f13ee18a643244ed5d4a77e5467`.
+Against that exact file, the current source patcher returned byte-identical
+output for unchanged blue and green highlights and unchanged edited note text.
+With user approval, that same file was temporarily placed at the existing
+synthetic Zotero linked attachment. Zotero 9.0.3 opened it in a fresh reader
+tab and displayed the green highlight and both note edits, including the live
+HTML++ and subsequent stock SingleFile markers. The linked test file was
+restored and its original SHA-256 verified afterward. This is one tested
+round trip, not proof for every annotation operation.
+
+After an actual leaf detach revealed lost drafts, the guarded editor began
+tracking drafts independently of the iframe and storing recovery copies in
+vault-specific local storage. A failed detached close retains one shared flush
+result so sequential close/unload callbacks do not show duplicate recovery
+dialogs. Browser tests cover the sequential callbacks and recovery-dialog
+layout. Guarded live Obsidian tests saved a note on close and preserved an
+external edit and an unsaved draft on conflict. The conflict test used a modal
+shim. After all HTML++ views were closed, the verified production bundle was
+reloaded in Obsidian 1.15.1. A synthetic recovery draft survived a second plugin
+reload and appeared in the real recovery modal, with its path, note ID, text,
+and removal control visible. After the user quit and reopened Obsidian, the
+startup recovery notice appeared and both synthetic drafts, including the
+host-conflict draft, were visible in the real recovery modal. This verifies a
+normal app restart, not crash durability. Host-driven sequential callbacks after the fix
+were then tested with a current-source, path-restricted test view based on
+Obsidian's real FileView. Obsidian invoked `onClose` and `onUnloadFile` on
+detach; a conflicting external edit remained on disk, the unsaved draft was
+retained locally, and exactly one recovery notice was emitted. Notices and
+the recovery modal in that conflict test were shims.
+
+For selector recovery, the user chose device-local Obsidian storage rather
+than vault-synced plugin data. At that checkpoint, native HTML marks remained
+authoritative and local selector recovery was not yet implemented; the current
+implementation status is recorded at the top of this handoff.
+
+The two approved synthetic recovery drafts were removed individually in the
+real recovery modal. The no-op write transaction was also checked against the
+tracked SingleFile-structure and shadow-template fixtures: both retained their
+exact bytes and invoked no save (12 transaction tests passed). This does not
+replace testing every supported real-world snapshot. The subsequent full build
+passed with 132 unit tests; the previous 26-test browser result remains
+applicable because no runtime or browser-test inputs changed.
+
+SingleFile's note selector uses CSS `~=` whitespace-separated references;
+commas are part of a reference, not separators. The note-anchor scan and
+source patcher now share that tokenization so comma-containing references are
+not mistaken for anchors, altered by note deletion or split when adding a
+note. A retry regression failed before the fix. The existing synthetic
+anchor test was corrected with the user's approval to use the stock format.
+The targeted tests passed (50 tests). The full build passed (130 unit tests),
+as did the separate browser suite (26 tests). The rebuilt root `main.js`
+contains the new reference-tokenization pattern.
+
+A further guarded leaf-detach conflict preserved the external edit and stored
+the test draft, with one recovery notice. This view was manually loaded, so
+only `onClose` was observed; it does not verify sequential host callbacks. An
+attempt to open the registered test view with a file through `setViewState`
+left it without a loaded file, so it did not provide that missing evidence.
+
+The installed parse5 8.0.1 exhausted a 768 MiB heap on a synthetic 51 MiB
+embedded resource and a 256 MiB heap on 8 MiB. Updating to 8.1.1 uses its
+improved tokenizer and fixes upstream parser issues affecting untrusted markup.
+With that version, the 8 MiB no-op and edit pass a 128 MiB bounded-heap
+regression. A separate 51 MiB probe through the write transaction passed a
+no-op without writing and a byte-exact note edit using a 256 MiB heap
+(294 MiB RSS at completion). These synthetic probes do not establish a general
+resource bound or prove live Obsidian behavior on large snapshots; production
+writes remain disabled pending the other safety and compatibility gates.
+
+The user requested offline SingleFile reuse without copying its non-Obsidian
+editor appearance. New highlights now obtain the complete stylesheet from
+`single-file-core` 1.20.0's API on a separate document. Retaining the
+editor/removal rules matters because SingleFile will not insert them when a
+stylesheet with that class already exists. The original source is patched only at the
+highlight and stylesheet positions; inferred heads are supported when an
+explicit body provides a safe insertion point.
+
+The pinned note API was exercised in an isolated hidden iframe, but its
+`init`/`addNote` operation requires a live window and creates masks and
+listeners. It is not a drop-in for the synchronous byte patcher. The existing
+Obsidian-facing note fragment remains pending a safe lifecycle bridge rather
+than importing SingleFile's editor UI. Note creation now accepts the supplied
+stock fixture's omitted closing tags after reparsing and verifying the inserted
+note's body placement; unsafe raw-text, nested-container and table placements
+are rejected. An in-memory probe added a note and, after removing the existing
+highlight stylesheet only in memory, a highlight to the supplied 29,097-byte
+stock-based fixture with its inferred head. The session fixture was unchanged.
+In Chrome's installed SingleFile editor, a disposable source-patched copy
+opened with both its original note and the newly created note visible. The
+new note was edited and saved to a separate session file; the saved HTML
+retained its edited text and blue highlight, and an unchanged HTML++ note-text
+patch was byte-identical. Headless Chromium also rendered that exact saved file
+through HTML++'s sandbox with both notes and the blue highlight visible. This
+was source-patcher output, not a live HTML++ editor write. In Obsidian 1.15.1,
+the same saved file opened in HTML++ with both notes and the blue highlight
+visible. With the user's approval, its disposable vault copy was verified
+byte-for-byte and moved to trash; the previous view was restored. A test
+Chrome window was left open after user input interrupted its cleanup.
+
+The live check exposed bright SingleFile-style note panels in the HTML++
+view. Native notes now use the containing Obsidian window's theme colors,
+font and border, with their SingleFile color retained as an accent. These
+overrides exist only in the rendered shadow roots; the snapshot's markup and
+SingleFile editor styling are unchanged. Theme changes refresh the overrides.
+Headless screenshots at 280 and 760 pixels were inspected in light and dark
+themes; a second-document test checks pop-out theme ownership. An in-memory
+render of the saved stock fixture in a temporary Obsidian tab exposed a
+remaining colored blockquote inside a stock note; a regression test failed
+before the view-only fix and passed afterward. The original vault file used
+to open the temporary view remained byte-identical, and the tab was closed.
+In a second temporary view, the fixed styling appeared without the blue
+blockquote in Obsidian. The stock note was still partly outside the visible
+frame at its saved position; its placement remains unresolved.
+
+The guarded note editor now debounces input for 750 ms using the containing
+Obsidian window's timer (the sandboxed iframe cannot run its own timer).
+Successful automatic saves retain the existing view and focus; later input
+while a write is in flight is saved separately. Closing the editor leaves
+its pending timer active, and unloading or closing the view attempts to flush
+drafts before clearing it. Multiple drafts can be saved independently when
+the source has not changed; external changes with other drafts fail closed.
+Focused browser tests cover these cases and a close-time conflict. A second
+document test covers timer ownership and cancellation. The tests temporarily
+enable the write gate. In a path-restricted test-only view in Obsidian 1.15.1,
+typing into a note saved the changed text to the approved disposable file.
+However, after a conflicting external edit to that same file, detaching the
+test leaf returned normally and removed the iframe while its draft was not on
+disk. The detached view no longer had a file, and the draft was only reachable
+through the test's retained textarea reference. Thus the browser test's direct
+`onUnloadFile` call does not establish real close safety. The test view used
+the current source, real Obsidian view and vault APIs, and a notice shim;
+production writes were not enabled. The approved disposable file was moved to
+trash, the temporary plugin was unloaded, and no test leaf remained.
+
+HTML++ license metadata now matches the user's stated SingleFile policy
+(AGPL-3.0-or-later). The license text and SingleFile notice are included in
+the release assets, but a release still requires checking its actual assets
+and corresponding source.
+
+After these changes, `npm run build` passed with 124 unit tests and
+`npm run test:browser` passed 24 tests. The production artifact in the root
+was newer than the build start and contained the new blockquote-style
+fingerprint. The latest artifact has not been reloaded in Obsidian.
+`npm install` and `npm ci` passed after moving core to runtime dependencies;
+they reported 10 moderate audit advisories and the existing CLI's Node 24
+engine requirement on the local Node 22 installation.
+
+The Phase 3 work was committed and pushed on `commons-adoption`: HTML++
+`f9d616a` and commons `f6c2071`. The checkout instructions and original
+specification were read before Phase 4 work.
+
+In Obsidian 1.15.1, the command palette found **HTML++: Find in HTML view**
+in both the main window and a pop-out. Searching `is` in the visible Example
+Domain text showed a match; Next and Previous visibly moved between different
+occurrences, and Close dismissed Find in both windows. No snapshot was edited.
+
+The annotation patcher now preserves original bytes for an unchanged highlight
+color, note text, or note position. A no-op transaction aborts the atomic
+`vault.process` callback without saving, while other errors still propagate;
+duplicate note-host attributes are rejected for text edits and deletion.
+Regression tests failed for each new behavior before the fixes. A disposable
+vault file confirmed that Obsidian propagates the callback's exact error and
+leaves file contents and modification time unchanged; the file was removed.
+The six separately supplied Example Domain files were also read without
+modification: unchanged highlight colors, note text, and note positions
+produced byte-identical output for each applicable annotation. This is not
+yet a no-op round trip across every supported real fixture. The separately
+supplied 4,374,164-byte vault snapshot also passed unchanged-color checks for
+all 10 native highlights (11 fragments), without modifying the file.
+The existing over-50-MiB warning now uses the file's byte size instead of its
+decoded character count, with a regression test for multibyte content.
+An unchanged patch no longer reloads the iframe; a browser regression
+confirmed that the previous behavior did reload it.
+An annotation action other than an automatic note-text save refuses to proceed
+while another note has unsaved text. If a draft appears during an unrelated
+in-flight write, the write can finish but
+the viewer preserves the draft instead of reloading, and further annotation
+writes are blocked until the user copies it and reopens the snapshot. Browser
+regressions demonstrated both unsafe paths before the safeguards.
+External refresh now renders the source it just checked for unsaved drafts,
+without a second asynchronous read in which a new draft could be lost. Tests
+cover a draft created during the read and the former second-read race.
+
+Headless Chromium rendered the five separately supplied annotated files
+through the HTML++ sandbox. Their native highlight fragments and note text
+survived, and the highlight IDs resolved. This is a read-only rendering
+check, not an Obsidian or stock-editor round trip. The two older saved
+highlight-deletion fixtures were no longer available at their supplied paths.
+
+Navigation now ignores stale IDs without SingleFile's highlight class. Two
+regressions failed before the fix. The user explicitly authorized correcting
+the two older ID-only test fixtures to contain native highlight classes,
+overriding the original specification's restriction on changing tests.
+
+The guarded editor now retains the preceding source for one **Undo last
+annotation write** command in the current view. Undo uses the same byte and
+stale-file checks as a normal write, refuses unsaved note drafts, and clears
+its in-memory history on reopen or external reload. It is unavailable while
+the production write gate is disabled; it is not a persistent `.bak`.
+
+The highlight source patcher now rejects selections in raw-text and title
+elements, select options, SVG and MathML. Inserting HTML spans there can change document
+content or structure rather than create a highlight. Synthetic regression
+cases are kept in the unit tests; each failed before the safeguard.
+Note text edits now reject NUL, carriage returns and unpaired surrogates that
+cannot round-trip through an HTML textarea or UTF-8. An unchanged textarea value
+also preserves an existing carriage-return entity byte-for-byte; valid Unicode
+remains supported. Focused regressions failed before these fixes.
+Text edits also reject a textarea with duplicate attributes.
+
+Note edits, moves and deletion can retry once after an external change only if the original
+and current files have one identical note host, one identical native anchor,
+a matching stock-format cite selector, and matching source paths and ancestor
+start tags. Ambiguous references, changed targets, invalid UTF-8, and a second concurrent change fail closed. Undo uses
+the externally changed source as its baseline. Recolor and deletion of a native
+highlight can also retry once when every native fragment, its source path and
+ancestor start tags are unchanged. Creating a highlight or note can retry only
+when the sole external changes are within existing comments before the explicit
+HTML root; the document and all non-comment header bytes must match. A guarded
+Chromium editor-flow test covers these retries, conflicts, undo, and preserving
+unrelated external changes; the production gate remains disabled.
+
+In a guarded Chromium test, an external reload picked up synthetic changes to
+native highlight colors, an added highlight, and note text. An earlier
+change/blur batching test remains in place alongside the timed debounce test.
+On frame load and external reload, notes with a recognized stock-format cite
+but no matching native anchor are reported in a notice (up to five IDs plus a
+remaining count); their content is left
+untouched. This detects that native-note orphan case only: it is not the
+requested cached-selector reconciliation or persistent orphan list.
+After reloading the verified bundle in Obsidian 1.15.1, a disposable synthetic
+snapshot with a missing anchor displayed the notice for note 7 and retained the
+note's visible text. The original view was restored and the unchanged test
+file was moved to trash. A first CLI creation attempt produced an unintended
+`.md` test file; its contents were checked and it was also moved to trash.
+
+The user opened the disposable stock-based fixture in Chrome's updated
+SingleFile editor, edited its note, and supplied the saved HTML. The saved
+file retains the HTML++-patched blue highlight and edited note. Unchanged
+highlight and note patches were byte-identical on that save. In Obsidian
+1.15.1, a temporary vault copy opened in HTML++ with the blue highlight and
+edited note visible; the copy was removed after verifying its unchanged hash.
+This is one round trip of source-patched content, not a live HTML++ editor
+write or proof of all annotation operations. No original snapshot was modified.
+Cache/orphan reconciliation, broader stale-file retry for creation, optional
+backup, large-file behavior, and the stock
+SingleFile and Zotero compatibility gates beyond this case remain to be established. The
+production write gate stays disabled.
+
+Zotero 9.0.3 opened the existing synthetic linked attachment after the HTML++
+source patchers recolored a highlight and changed its note. The reader displayed
+the changed note. The same link was then temporarily given the stock-based,
+source-patched Example Domain fixture; the reader displayed its blue highlight
+and edited note. The linked test file was restored byte-for-byte after each
+check. Neither check is a live HTML++ write or proof of broader compatibility.
+The two previously supplied MyNorthwest annotated saves are no longer at their
+original Downloads paths, so their note and highlight no-op checks could not be
+run. Continue with the available stock and synthetic fixtures; do not require
+the user to find those files.
+
+The earlier Phase 4 validation passed with 113 unit tests;
+`npm run test:browser` passed 17 tests. The fresh root `main.js` contained the
+unanchored-note notice fingerprint and was newer than the build start. The
+rebuilt plugin was reloaded for the disposable notice check described above.
+These results predate the latest retry changes.
+A disposable HTML++-patched fixture based on the supplied stock note save is
+available in this session's files as `phase4-stock-based-roundtrip.html`
+(SHA-256 `bf8eb76e611d46ef2b739c252af4f95cd39b354ebca4bcaf2fc1f7eb45d38556`).
+It retains the stock header and all three scripts, with one added blue
+highlight and note text `HTML++ round-trip note`; the source save is unchanged.
+
 ## Next session — Phase 4: safe write-back plus outstanding Find verification
+
+The following is the historical handoff that started this phase. The live Find
+check has since passed as described above; the remaining write-back work has not.
 
 The user requested that the next phase include Phase 2's unfinished live Find
 check as well as Phase 4. This is the handoff for a new session, not a request
