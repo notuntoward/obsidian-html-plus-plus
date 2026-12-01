@@ -7,9 +7,9 @@ the Markdown reference flashes without the selection palette appearing.
 Do not repeat accepted Phase 5 checks unless affected behavior changes.
 
 Work in the original `C:\Users\scott\repos\obsidian-html-plus-plus` checkout
-on `commons-adoption`. The current README, handoff, source and test changes
-are uncommitted; preserve them and commit only when requested. The last build
-passed with 164 unit tests and the browser suite passed 42 tests. The verified
+on `commons-adoption`. The Phase 5 source and test changes were committed;
+check the working tree before editing and preserve any later changes. The last
+build passed with 164 unit tests and the browser suite passed 42 tests. The verified
 root `main.js` has SHA-256
 `ca8892086913e6b6d3689521a958b90c35ae724461a24669f2ef5472e065b6b4`.
 These results predate only documentation changes; reuse them until relevant
@@ -124,8 +124,7 @@ rule without first making that inspection avoidable.
 
 Historical context. Work in `C:\Users\scott\repos\obsidian-html-plus-plus` on branch
 `commons-adoption`. P3 and Phase 5 work were committed at `a356c82`; subsequent
-flash and shortcut work remains uncommitted. Preserve it and commit only when
-the user asks. The user
+flash and shortcut work is also committed. The user
 approved all 22 screenshot baselines and requested P3. P3's live acceptance is
 complete; do not repeat accepted visual or clipboard checks unless affected
 behavior changes.
