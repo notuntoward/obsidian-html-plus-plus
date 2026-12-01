@@ -1,8 +1,9 @@
 import { describe, it, expect, vi } from "vitest";
 import HtmlPlusPlusPlugin, { DEFAULT_SETTINGS, HtmlPlusPlusSettingTab } from "../src/main";
-import { App, SettingDefinitionGroup, type TFile, type WorkspaceLeaf } from "obsidian";
+import { App, MarkdownView, SettingDefinitionGroup, TFile, type Editor, type WorkspaceLeaf } from "obsidian";
 import { MockNotice } from "commons/testing/obsidian-mock";
 import { HtmlPlusPlusView } from "../src/view/html-view";
+import { AnnotationSuggest } from "../src/view/annotation-suggest";
 
 function setEmptyViewRegistry(app: App): void {
 	Object.defineProperty(app, "viewRegistry", {
@@ -139,6 +140,7 @@ describe("HTML++ plugin", () => {
 			configurable: true,
 			value: () => activeView,
 		});
+
 		const plugin = new HtmlPlusPlusPlugin(app, {
 			id: "html-plus-plus", name: "HTML++", author: "test", version: "1.0.0",
 			minAppVersion: "1.14.0", description: "Test plugin",
@@ -154,6 +156,84 @@ describe("HTML++ plugin", () => {
 		expect(undo).not.toHaveBeenCalled();
 		expect(command?.checkCallback?.(false)).toBe(true);
 		expect(undo).toHaveBeenCalledOnce();
+	});
+
+	it("routes assignable annotation commands to the active HTML view", async () => {
+		const app = new App();
+		setEmptyViewRegistry(app);
+		const view = new HtmlPlusPlusView(app.workspace.getLeaf("tab"), {
+			settings: { linkTemplate: "{{link}}", debugLogging: false },
+		});
+		const highlight = vi.spyOn(view, "highlightSelection").mockResolvedValue();
+		const copy = vi.spyOn(view, "copySelectionLink").mockResolvedValue();
+		const navigate = vi.spyOn(view, "navigateAnnotation").mockImplementation(() => {});
+		let activeView: HtmlPlusPlusView | null = null;
+		Object.defineProperty(app.workspace, "getActiveViewOfType", { value: () => activeView });
+		const plugin = new HtmlPlusPlusPlugin(app, { id: "html-plus-plus", name: "HTML++" } as any);
+		await plugin.onload();
+		plugin.settings.defaultHighlightColor = "green";
+		const commands = (plugin as unknown as {
+			commands: Array<{ id: string; checkCallback?: (checking: boolean) => boolean }>;
+		}).commands;
+		const invoke = (id: string, checking: boolean) => {
+			const command = commands.find((item) => item.id === id);
+			expect(command?.checkCallback).toBeDefined();
+			return command!.checkCallback!(checking);
+		};
+		expect(invoke("highlight-selection-blue", true)).toBe(false);
+		activeView = view;
+		expect(invoke("highlight-selection-blue", true)).toBe(true);
+		expect(highlight).not.toHaveBeenCalled();
+		invoke("highlight-selection-blue", false);
+		invoke("highlight-selection-default", false);
+		invoke("copy-selection-link", false);
+		invoke("next-annotation", false);
+		invoke("previous-annotation", false);
+		expect(highlight.mock.calls).toEqual([["blue"], ["green"]]);
+		expect(copy).toHaveBeenCalledOnce();
+		expect(navigate.mock.calls).toEqual([["next"], ["previous"]]);
+	});
+
+	it("offers the annotation-link command with feedback outside Markdown", async () => {
+		const app = new App();
+		setEmptyViewRegistry(app);
+		const snapshot = new TFile();
+		snapshot.path = "captures/page.html";
+		snapshot.extension = "html";
+		const note = new TFile();
+		note.path = "notes/source.md";
+		Object.defineProperty(app.metadataCache, "getFirstLinkpathDest", {
+			value: (path: string, sourcePath: string) =>
+				path === "page.html" && sourcePath === note.path ? snapshot : null,
+		});
+		let line = "[[page.html#";
+		const editor = {
+			getLine: () => line,
+			getCursor: () => ({ line: 0, ch: line.length }),
+		} as unknown as Editor;
+		let activeView: MarkdownView | null = null;
+		Object.defineProperty(app.workspace, "getActiveViewOfType", {
+			configurable: true,
+			value: (viewType: unknown) => viewType === MarkdownView ? activeView : null,
+		});
+		const plugin = new HtmlPlusPlusPlugin(app, { id: "html-plus-plus", name: "HTML++" } as any);
+		await plugin.onload();
+
+		const command = (plugin as unknown as {
+			commands: Array<{ id: string; callback?: () => void }>;
+		}).commands.find(({ id }) => id === "insert-annotation-link");
+		expect(command?.callback).toBeDefined();
+		MockNotice.notices.length = 0;
+		command?.callback?.();
+		expect(MockNotice.notices.map((notice: { message: string }) => notice.message)).toEqual([
+			"HTML++ can insert annotation links only from a Markdown editor.",
+		]);
+
+		activeView = { file: note, editor } as MarkdownView;
+		const openPicker = vi.spyOn(AnnotationSuggest.prototype, "open").mockReturnValue(true);
+		command?.callback?.();
+		expect(openPicker).toHaveBeenCalledOnce();
+		expect(openPicker).toHaveBeenCalledWith(editor, note);
 	});
 
 	it("uses declarative settings and persists link-template updates", async () => {
@@ -173,5 +253,13 @@ describe("HTML++ plugin", () => {
 
 		await tab.setControlValue("linkTemplate", "{{link}}");
 		expect(plugin.settings.linkTemplate).toBe("{{link}}");
+		await tab.setControlValue("defaultHighlightColor", "blue");
+		expect(plugin.settings.defaultHighlightColor).toBe("blue");
+		const update = vi.fn();
+		Object.defineProperty(tab, "update", { value: update });
+		await tab.setControlValue("linkTemplatePreset", "callout");
+		expect(plugin.settings.linkTemplatePreset).toBe("callout");
+		expect(plugin.settings.linkTemplate).toBe("{{link}}");
+		expect(update).toHaveBeenCalledOnce();
 	});
 });

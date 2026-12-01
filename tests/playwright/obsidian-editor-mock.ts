@@ -1,3 +1,5 @@
+import { StateField } from "@codemirror/state";
+
 export class FileView {
 	app: unknown;
 	leaf: unknown;
@@ -38,9 +40,16 @@ export class Modal {
 
 export class TFile {}
 
+export { MockMenu as Menu } from "commons/testing/obsidian-mock";
+
 export class MarkdownView {}
 
 export class Scope {}
+
+export const editorInfoField = StateField.define({
+	create: () => ({ file: null }),
+	update: (value) => value,
+});
 
 export function getAllTags(): string[] { return []; }
 export function setIcon(el: HTMLElement): void { el.textContent = "\u2197"; }

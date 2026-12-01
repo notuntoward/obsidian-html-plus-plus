@@ -189,6 +189,7 @@ export function patchNewHighlight(
 	source: string,
 	range: Range,
 	color: HighlightColorName,
+	onCreated?: (id: string) => void,
 ): string {
 	const { doc } = parseLocated(source);
 	const all = elements(doc);
@@ -263,6 +264,7 @@ export function patchNewHighlight(
 			throw new Error("The highlight stylesheet cannot be inserted safely.");
 		}
 	}
+	onCreated?.(String(id));
 	return result;
 }
 
@@ -458,7 +460,7 @@ export function patchNotePosition(source: string, id: string, x: number, y: numb
 	]);
 }
 
-export function patchNewNote(source: string): string {
+export function patchNewNote(source: string, highlightId?: string): string {
 	const { doc, duplicates } = parseLocated(source);
 	const all = elements(doc);
 	const root = all.find((element) => element.tagName === "html");
@@ -466,7 +468,18 @@ export function patchNewNote(source: string): string {
 	const bodyLocation = body?.sourceCodeLocation;
 	if (!root || !bodyLocation?.startTag) throw new Error("The snapshot has no explicit root and body.");
 	const end = bodyLocation.endTag?.startOffset ?? source.length;
-	ensureUniqueAttributes(root, duplicates);
+	const anchor = highlightId === undefined ? root : nativeHighlightElements(all, highlightId)
+		.filter((element) => {
+			let current: Node | null = element;
+			while (current && current !== body) {
+				if ("tagName" in current && ["single-file-note", "template"].includes(current.tagName)) return false;
+				current = "parentNode" in current ? current.parentNode : null;
+			}
+			return current === body;
+		})
+		.sort((a, b) => (a.sourceCodeLocation?.startOffset ?? 0) - (b.sourceCodeLocation?.startOffset ?? 0))[0];
+	if (!anchor) throw new Error("The selected highlight was not found in the snapshot.");
+	ensureUniqueAttributes(anchor, duplicates);
 	const ids = all.flatMap((element) => element.attrs.flatMap((attr) => {
 		if (element.tagName === "single-file-note" && attr.name === "data-note-id") return [Number(attr.value)];
 		if (attr.name === "data-single-file-note-refs") return splitNativeNoteRefs(attr.value).map(Number);
@@ -474,11 +487,11 @@ export function patchNewNote(source: string): string {
 	})).filter((id) => Number.isSafeInteger(id) && id >= 0);
 	const id = ids.reduce((max, value) => Math.max(max, value), 0) + 1;
 	if (!Number.isSafeInteger(id)) throw new Error("No note ID is available.");
-	const refs = splitNativeNoteRefs(root.attrs.find((attr) => attr.name === "data-single-file-note-refs")?.value ?? "");
+	const refs = splitNativeNoteRefs(anchor.attrs.find((attr) => attr.name === "data-single-file-note-refs")?.value ?? "");
 	if (refs.includes(String(id))) throw new Error("The new note ID is already referenced.");
 	refs.push(String(id));
 	const note = `<single-file-note data-note-id="${id}" data-note-offset-x="8" data-note-offset-y="64"><template shadowrootmode="open"><style>:host{position:absolute;top:0;left:0;z-index:2147483646}.note{background:#ffff7c;color:#000;padding:.5em;box-shadow:0 2px 6px #0006}.note header{display:flex;justify-content:space-between;background:#f5f545;min-height:20px}.note header img{width:16px;height:16px;cursor:pointer}.note textarea{background:transparent;color:inherit;width:12em;max-width:calc(100vw - 96px);min-height:5em}.note-resize{height:12px;cursor:nwse-resize}</style><div class="note note-yellow" data-color="note-yellow" style="position: absolute; left: 8px; top: 64px;"><header><img class="note-anchor" alt="Anchor" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1v12M4 5h8M3 9a5 5 0 0 0 10 0' fill='none' stroke='black'/%3E%3C/svg%3E"><img class="note-remove" alt="Remove" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 3l10 10M13 3L3 13' stroke='black'/%3E%3C/svg%3E"></header><blockquote cite="https://www.w3.org/TR/annotation-model/#selector(type=CssSelector,value=[data-single-file-note-refs~=&quot;${id}&quot;])"><textarea dir="auto"></textarea></blockquote><div class="note-resize"></div></div></template></single-file-note>`;
-	const refPatch = setAttribute(root, "data-single-file-note-refs", refs.join(" "), source);
+	const refPatch = setAttribute(anchor, "data-single-file-note-refs", refs.join(" "), source);
 	const result = applySourcePatches(source, [
 		refPatch,
 		{ start: end, end, replacement: note },

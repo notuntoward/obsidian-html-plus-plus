@@ -109,7 +109,8 @@ export async function openMarkdownReference(app: App, file: TFile, reference: Li
 			}
 			editor.setSelection(from, to);
 			editor.scrollIntoView({ from, to }, true);
-			const content = leaf.view.contentEl;
+			const markdownView = leaf.view;
+			const content = markdownView.contentEl;
 			const win = content.ownerDocument.defaultView;
 			const editorContent = content.querySelector<HTMLElement>(".cm-content");
 			const cm = editorContent ? EditorView.findFromDOM(editorContent) : null;
@@ -117,22 +118,31 @@ export async function openMarkdownReference(app: App, file: TFile, reference: Li
 				new Notice("HTML++ selected the Markdown reference but could not flash it.");
 				return;
 			}
-			requestFrameIn(win, () => {
-				cm.requestMeasure({
-					read: (view) => view.coordsAtPos(editor.posToOffset(from)),
-					write: (coords) => {
-						const flash = coords && flashEditorLine(cm, coords, {
-							...LINE_FLASH_DEFAULT_PROFILE,
-							color: "var(--interactive-accent)",
-						});
-						if (!flash) {
-							new Notice("HTML++ selected the Markdown reference but could not flash it.");
-						} else {
-							flash.classList.add("hpp-markdown-flash");
-						}
-					},
+			const flashReference = (attempt: number): void => {
+				if (attempt > 0 && (!content.isConnected || leaf.view !== markdownView || markdownView.contentEl !== content ||
+					editor.getRange(from, to) !== reference.original)) return;
+				requestFrameIn(win, () => {
+					cm.requestMeasure({
+						read: (view) => view.coordsAtPos(editor.posToOffset(from)),
+						write: (coords) => {
+							const flash = coords && flashEditorLine(cm, coords, {
+								...LINE_FLASH_DEFAULT_PROFILE,
+								color: "var(--interactive-accent)",
+							});
+							if (!flash) {
+								if (cm.contentDOM.getBoundingClientRect().width <= 0 && attempt < 20) {
+									setTimeoutIn(win, () => flashReference(attempt + 1), 50);
+								} else {
+									new Notice("HTML++ selected the Markdown reference but could not flash it.");
+								}
+							} else {
+								flash.classList.add("hpp-markdown-flash");
+							}
+						},
+					});
 				});
-			});
+			};
+			flashReference(0);
 		},
 	});
 }

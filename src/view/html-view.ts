@@ -1,5 +1,6 @@
 import {
 	FileView,
+	Menu,
 	Notice,
 	TFile,
 	parseLinktext,
@@ -16,9 +17,10 @@ import {
 	type HighlightColorName,
 } from "commons/color";
 import { buildAnnotationSubpath, parseAnnotationSubpath, renderLinkTemplate } from "commons/links";
-import { createTextQuoteSelector } from "commons/text-anchor";
+import { createTextQuoteSelector, resolveTextQuoteSelector } from "commons/text-anchor";
 import { ownerWindow, setTimeoutIn, writeClipboardIn } from "commons/windows";
-import { reconcileAnnotationSelectors } from "./annotation-selector-recovery";
+import { reconcileAnnotationSelectors, type AnnotationSelectorRecord } from "./annotation-selector-recovery";
+import { createAnnotationSidebar, type AnnotationSidebar, type AnnotationSidebarItem } from "./annotation-sidebar";
 import {
 	canRetryCreation,
 	canRetryHighlight,
@@ -39,7 +41,7 @@ import {
 	findTextInDocument,
 	type NativeFindBar,
 } from "./native-find";
-import { findUnanchoredNativeNotes } from "./native-notes";
+import { findUnanchoredNativeNotes, nativeNoteCite, splitNativeNoteRefs } from "./native-notes";
 import { resolveSubpathRange, setDocumentHighlight, targetHighlightColor } from "./navigation";
 import { NoteDraftRecoveryModal, removeNoteDraft, storeNoteDraft, type NoteDraft } from "./note-draft-recovery";
 import { createSandboxedDocumentHtml } from "./sandbox";
@@ -52,9 +54,18 @@ const NOTE_SAVE_DEBOUNCE_MS = 750;
 const ANNOTATION_WRITES_READY: boolean = true;
 const EDITOR_UNAVAILABLE = "Annotation editing is unavailable until safe SingleFile writes are verified.";
 
+export const LINK_TEMPLATE_PRESETS = {
+	plain: "{{link}}",
+	quote: '> "{{text}}"\n> {{link}}',
+	callout: "> [!HTML|{{colorName}}] {{linkWithDisplay}}",
+} as const;
+export type LinkTemplatePreset = keyof typeof LINK_TEMPLATE_PRESETS | "custom";
+
 interface HtmlViewSettings {
 	linkTemplate: string;
+	linkTemplatePreset?: LinkTemplatePreset;
 	debugLogging: boolean;
+	defaultHighlightColor?: HighlightColorName;
 }
 
 interface HtmlViewPlugin {
@@ -106,7 +117,11 @@ export class HtmlPlusPlusView extends FileView {
 	private flashAnimation: Animation | null = null;
 	private selectedRange: Range | null = null;
 	private selectedQuote: ReturnType<typeof createTextQuoteSelector> | null = null;
+	private navigationAnnotation: string | null = null;
 	private hoverHighlights: HoverHighlight[] = [];
+	private sidebar: AnnotationSidebar | null = null;
+	private selectorRecords: AnnotationSelectorRecord[] = [];
+	private selectorError: string | undefined;
 	private lastHoveredSubpath = "";
 	private editorMode = false;
 	private editorBar: HTMLDivElement | null = null;
@@ -146,6 +161,51 @@ export class HtmlPlusPlusView extends FileView {
 		if (findBar.input.value.trim()) this.runNativeFind(findBar.input.value, false);
 	}
 
+	async highlightSelection(color: HighlightColorName): Promise<void> {
+		if (!this.selectedRange || !this.selectedQuote) {
+			new Notice("Select text in the HTML snapshot first.");
+			return;
+		}
+		if (this.editorMode) await this.addNativeSelectionHighlight(color);
+		else await this.createSelectionLink(color);
+	}
+
+	async copySelectionLink(): Promise<void> {
+		if (!this.selectedRange || !this.selectedQuote) {
+			new Notice("Select text in the HTML snapshot first.");
+			return;
+		}
+		await this.createSelectionLink(this.plugin.settings.defaultHighlightColor ?? DEFAULT_COLOR);
+	}
+
+	navigateAnnotation(direction: "next" | "previous"): void {
+		const index = this.textIndex;
+		if (!index || !this.frameReady) {
+			new Notice("HTML++ is still loading this snapshot.");
+			return;
+		}
+		const records = this.selectorRecords
+			.filter((record) => record.status === "active" &&
+				index.text.slice(record.positionHint, record.positionHint + record.selector.exact.length) === record.selector.exact)
+			.sort((a, b) => a.positionHint - b.positionHint || a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id));
+		if (!records.length) {
+			new Notice("No saved annotations to navigate.");
+			return;
+		}
+		const current = records.findIndex((record) => `${record.kind}:${record.id}` === this.navigationAnnotation);
+		const next = current < 0
+			? (direction === "next" ? 0 : records.length - 1)
+			: (current + (direction === "next" ? 1 : -1) + records.length) % records.length;
+		const record = records[next];
+		const range = index.rangeFor(record.positionHint, record.positionHint + record.selector.exact.length);
+		if (!range) {
+			new Notice("HTML++ could not locate the saved annotation.");
+			return;
+		}
+		this.navigationAnnotation = `${record.kind}:${record.id}`;
+		this.scrollAndFlash(range, DEFAULT_COLOR);
+	}
+
 	getState(): Record<string, unknown> {
 		return { ...super.getState(), file: this.file?.path };
 	}
@@ -175,6 +235,12 @@ export class HtmlPlusPlusView extends FileView {
 		this.closingDrafts = null;
 		this.file = file;
 		this.frameReady = false;
+		this.selectorRecords = [];
+		this.navigationAnnotation = null;
+		this.selectorError = undefined;
+		this.hoverHighlights = [];
+		this.textIndex = null;
+		this.refreshAnnotationSidebar();
 		const generation = ++this.loadGeneration;
 		try {
 			const source = await this.app.vault.cachedRead(file);
@@ -226,6 +292,9 @@ export class HtmlPlusPlusView extends FileView {
 				sandbox: "allow-same-origin",
 			},
 		});
+		this.sidebar = createAnnotationSidebar(this.contentEl, (error) =>
+			new Notice("HTML++ could not prepare the dragged link: " + String(error)));
+		this.addAction("list", "Toggle annotations and backlinks", () => this.toggleAnnotationSidebar());
 		this.toolbar = this.contentEl.createDiv({
 			cls: "hpp-selection-toolbar",
 			attr: { "aria-label": "Highlight selection", "data-hpp-ui": "" },
@@ -273,7 +342,10 @@ export class HtmlPlusPlusView extends FileView {
 				void this.refreshModifiedSnapshot(file);
 			}
 		}));
-		this.registerEvent(this.app.workspace.on("css-change", () => this.updateNoteStyles()));
+		this.registerEvent(this.app.workspace.on("css-change", () => {
+			this.updateNoteStyles();
+			this.refreshAnnotationSidebar();
+		}));
 		if (this.file && this.sourceHtml) this.renderSource(this.sourceHtml, this.file);
 	}
 
@@ -292,7 +364,19 @@ export class HtmlPlusPlusView extends FileView {
 		this.editorBar = null;
 		this.annotationToolbar?.remove();
 		this.annotationToolbar = null;
+		this.sidebar?.element.remove();
+		this.sidebar = null;
+		this.contentEl.removeClass("hpp-sidebar-open");
 		await super.onClose();
+	}
+
+	public toggleAnnotationSidebar(): void {
+		if (!this.sidebar) return;
+		const open = this.sidebar.element.style.display === "none";
+		if (open) this.sidebar.element.show();
+		else this.sidebar.element.hide();
+		this.contentEl.classList.toggle("hpp-sidebar-open", open);
+		this.refreshAnnotationSidebar();
 	}
 
 	private createFindBar(): NativeFindBar {
@@ -346,6 +430,13 @@ export class HtmlPlusPlusView extends FileView {
 				event.stopPropagation();
 				const id = element.dataset.singlefileHighlightId;
 				if (id) this.openHighlightActions(element, id);
+			});
+			element.addEventListener("contextmenu", (event) => {
+				if (!this.editorMode) return;
+				event.preventDefault();
+				event.stopPropagation();
+				const id = element.dataset.singlefileHighlightId;
+				if (id) this.openHighlightContextMenu(element, id, event);
 			});
 		});
 
@@ -718,13 +809,34 @@ export class HtmlPlusPlusView extends FileView {
 	private async addNativeSelectionHighlight(color: HighlightColorName): Promise<void> {
 		if (!this.editorMode || !this.selectedRange) return;
 		const range = this.selectedRange;
+		const file = this.file;
+		const text = this.selectedQuote?.exact ?? range.toString();
+		let id = "";
 		const saved = await this.saveNativeEditor(
-			(source) => patchNewHighlight(source, range, color), undefined, true, canRetryCreation,
+			(source) => patchNewHighlight(source, range, color, (createdId) => { id = createdId; }),
+			undefined, true, canRetryCreation,
 		);
 		this.toolbar?.hide();
 		this.selectedRange = null;
 		this.selectedQuote = null;
-		new Notice(saved ? `${color} highlight added and saved.` : "The selected text could not be highlighted.");
+		if (!saved) {
+			new Notice("The selected text could not be highlighted.");
+			return;
+		}
+		if (!file || this.file !== file) {
+			new Notice("The highlight was saved, but the snapshot changed before its link could be copied.");
+			return;
+		}
+		try {
+			const copied = await this.copyAnnotationLink(
+				buildAnnotationSubpath({ type: "highlight", id, color }), text, color, id,
+			);
+			new Notice(copied
+				? `${color} highlight saved and link copied.`
+				: `${color} highlight saved, but the clipboard is unavailable.`);
+		} catch (error) {
+			new Notice(`${color} highlight saved, but its link could not be copied: ${String(error)}`);
+		}
 	}
 
 	private async changeNativeHighlight(id: string, color: HighlightColorName): Promise<void> {
@@ -749,6 +861,82 @@ export class HtmlPlusPlusView extends FileView {
 		);
 		this.annotationToolbar?.hide();
 		new Notice(saved ? "Highlight deleted and saved." : "The highlight could not be deleted.");
+	}
+
+	private openHighlightContextMenu(element: HTMLElement, id: string, event: MouseEvent): void {
+		const frameRect = this.frame?.getBoundingClientRect();
+		const x = (frameRect?.left ?? 0) + event.clientX;
+		const y = (frameRect?.top ?? 0) + event.clientY;
+		const menu = new Menu();
+		for (const color of HIGHLIGHT_PALETTE) {
+			menu.addItem((item) => item
+				.setTitle(`Recolor to ${color.label}`)
+				.setIcon("highlighter")
+				.onClick(() => void this.changeNativeHighlight(id, color.name)));
+		}
+		menu.addItem((item) => item
+			.setTitle(this.findNativeNoteForHighlight(element) ? "Edit note" : "Add note")
+			.setIcon("message-square")
+			.onClick(() => void this.addOrEditNativeNote(element, id)));
+		menu.addItem((item) => item
+			.setTitle("Copy link")
+			.setIcon("link")
+			.onClick(() => void this.copyNativeHighlightLink(element, id)));
+		menu.addItem((item) => item
+			.setTitle("Delete highlight")
+			.setIcon("trash")
+			.onClick(() => void this.removeNativeHighlight(id)));
+		menu.showAtPosition({ x, y }, this.contentEl.ownerDocument);
+	}
+
+	private findNativeNoteForHighlight(element: HTMLElement): HTMLElement | null {
+		const id = element.dataset.singlefileHighlightId;
+		const fragments = Array.from(element.ownerDocument.querySelectorAll<HTMLElement>(
+			".single-file-highlight[data-singlefile-highlight-id]",
+		)).filter((fragment) => fragment.dataset.singlefileHighlightId === id);
+		const refs = fragments.flatMap((fragment) =>
+			splitNativeNoteRefs(fragment.getAttribute("data-single-file-note-refs") ?? ""));
+		return Array.from(element.ownerDocument.querySelectorAll<HTMLElement>("single-file-note")).find((host) => {
+			const id = host.dataset.noteId;
+			return !!id && refs.includes(id) &&
+				host.shadowRoot?.querySelector("blockquote")?.getAttribute("cite") === nativeNoteCite(id);
+		}) ?? null;
+	}
+
+	private async addOrEditNativeNote(element: HTMLElement, highlightId: string): Promise<void> {
+		const existing = this.findNativeNoteForHighlight(element);
+		if (existing) {
+			const panel = existing.shadowRoot?.querySelector<HTMLElement>(".note");
+			const textarea = existing.shadowRoot?.querySelector<HTMLTextAreaElement>("textarea");
+			if (!panel || !textarea) {
+				new Notice("HTML++ could not open the note attached to this highlight.");
+				return;
+			}
+			panel.hidden = false;
+			textarea.focus();
+			textarea.select();
+			return;
+		}
+		const saved = await this.saveNativeEditor(
+			(source) => patchNewNote(source, highlightId), undefined, true, canRetryCreation,
+		);
+		new Notice(saved ? "Note added to the highlight and saved." : "A note could not be added to the highlight.");
+	}
+
+	private async copyNativeHighlightLink(element: HTMLElement, id: string): Promise<void> {
+		const color = HIGHLIGHT_PALETTE.find((entry) =>
+			element.classList.contains(`single-file-highlight-${entry.name}`))?.name ?? DEFAULT_COLOR;
+		try {
+			const subpath = buildAnnotationSubpath({ type: "highlight", id, color });
+			const target = this.textIndex
+				? resolveSubpathRange(this.textIndex, subpath, element.ownerDocument.body)
+				: null;
+			if (!target) throw new Error("The highlight could not be resolved in this snapshot.");
+			const copied = await this.copyAnnotationLink(subpath, target.range.toString(), color, id);
+			new Notice(copied ? "Highlight link copied." : "HTML++ could not access the clipboard in this window.");
+		} catch (error) {
+			new Notice("HTML++ could not copy the highlight link: " + String(error));
+		}
 	}
 
 	private async addEditorNote(): Promise<void> {
@@ -863,8 +1051,11 @@ export class HtmlPlusPlusView extends FileView {
 		const textIndex = createDocumentTextIndex(doc.body);
 		this.textIndex = textIndex;
 		try {
-			reconcileAnnotationSelectors(this.app, this.file.path, doc, textIndex);
+			this.selectorRecords = reconcileAnnotationSelectors(this.app, this.file.path, doc, textIndex);
+			this.selectorError = undefined;
 		} catch (error) {
+			this.selectorRecords = [];
+			this.selectorError = "Annotation records are unavailable.";
 			new Notice("HTML++ could not reconcile local annotation selectors: " + String(error), 0);
 		}
 		this.installFrameStyles(doc);
@@ -963,17 +1154,20 @@ export class HtmlPlusPlusView extends FileView {
 			}, 0);
 		};
 		const onPointerMove = (event: PointerEvent): void => this.handleHover(event);
+		const onDoubleClick = (event: MouseEvent): void => this.handleBacklinkDoubleClick(event);
 		const onPointerLeave = (): void => {
 			this.lastHoveredSubpath = "";
 		};
 		doc.addEventListener("mouseup", updateSelection);
 		doc.addEventListener("keyup", updateSelection);
 		doc.addEventListener("pointermove", onPointerMove);
+		doc.addEventListener("dblclick", onDoubleClick);
 		doc.addEventListener("pointerleave", onPointerLeave);
 		this.frameCleanups.push(
 			() => doc.removeEventListener("mouseup", updateSelection),
 			() => doc.removeEventListener("keyup", updateSelection),
 			() => doc.removeEventListener("pointermove", onPointerMove),
+			() => doc.removeEventListener("dblclick", onDoubleClick),
 			() => doc.removeEventListener("pointerleave", onPointerLeave),
 		);
 	}
@@ -1016,33 +1210,16 @@ export class HtmlPlusPlusView extends FileView {
 	private async createSelectionLink(color: HighlightColorName): Promise<void> {
 		const range = this.selectedRange;
 		const quote = this.selectedQuote;
-		const file = this.file;
+		if (!range || !quote || !this.file) return;
 		const win = ownerWindow(this.contentEl);
-		if (!range || !quote || !file) return;
 		if (!win) {
 			new Notice("HTML++ could not access the snapshot's containing window.");
 			return;
 		}
 		const subpath = buildAnnotationSubpath({ type: "quote", quote, color });
-		const externalUrl = externalAnnotationUrl(this.app, file, subpath);
-		const link = externalUrl ? `[${escapeWikiText(file.basename)}](${externalUrl})` : `[[${file.path}${subpath}]]`;
-		const text = quote.exact;
-		const linkWithDisplay = externalUrl ? `[${escapeWikiText(text)}](${externalUrl})` : `[[${file.path}${subpath}|${escapeWikiText(text)}]]`;
-		const title = this.frame?.contentDocument?.title || file.basename;
-		const values = {
-			link,
-			linkWithDisplay,
-			text,
-			color,
-			colorName: color,
-			"file.basename": file.basename,
-			title,
-			url: getSourceUrl(this.sourceHtml),
-			id: "",
-		};
 		let rendered: string;
 		try {
-			rendered = renderLinkTemplate(this.plugin.settings.linkTemplate, values);
+			rendered = this.renderAnnotationLink(subpath, quote.exact, color, "");
 		} catch (error) {
 			new Notice("HTML++ could not render the link template: " + String(error));
 			this.toolbar?.hide();
@@ -1065,6 +1242,40 @@ export class HtmlPlusPlusView extends FileView {
 			new Notice("Text highlights are unavailable in this window; the quote link was copied.");
 		}
 		this.toolbar?.hide();
+	}
+
+	private async copyAnnotationLink(
+		subpath: string, text: string, color: HighlightColorName, id: string,
+	): Promise<boolean> {
+		const win = ownerWindow(this.contentEl);
+		if (!win) throw new Error("The snapshot's containing window is unavailable.");
+		return writeClipboardIn(win, this.renderAnnotationLink(subpath, text, color, id));
+	}
+
+	private renderAnnotationLink(
+		subpath: string, text: string, color: HighlightColorName, id: string,
+	): string {
+		const file = this.file;
+		if (!file) throw new Error("No snapshot is open.");
+		const externalUrl = externalAnnotationUrl(this.app, file, subpath);
+		const link = externalUrl ? `[${escapeWikiText(file.basename)}](${externalUrl})` : `[[${file.path}${subpath}]]`;
+		const linkWithDisplay = externalUrl ? `[${escapeWikiText(text)}](${externalUrl})` : `[[${file.path}${subpath}|${escapeWikiText(text)}]]`;
+		const preset = this.plugin.settings.linkTemplatePreset;
+		const template = preset && preset !== "custom"
+			? LINK_TEMPLATE_PRESETS[preset]
+			: this.plugin.settings.linkTemplate;
+		if (typeof template !== "string") throw new Error("The selected link template preset is invalid.");
+		return renderLinkTemplate(template, {
+			link,
+			linkWithDisplay,
+			text,
+			color,
+			colorName: color,
+			"file.basename": file.basename,
+			title: this.frame?.contentDocument?.title || file.basename,
+			url: getSourceUrl(this.sourceHtml),
+			id,
+		});
 	}
 
 	private setHighlight(name: string, ranges: Range[]): boolean {
@@ -1169,6 +1380,103 @@ export class HtmlPlusPlusView extends FileView {
 			);
 			this.hoverHighlights.push(...highlights);
 		}
+		this.refreshAnnotationSidebar();
+	}
+
+	private refreshAnnotationSidebar(): void {
+		const sidebar = this.sidebar;
+		if (!sidebar || sidebar.element.style.display === "none") return;
+		const index = this.textIndex;
+		const root = this.frame?.contentDocument?.body;
+		const file = this.file;
+		if (!index || !root || !file) {
+			sidebar.render([], [], this.selectorError);
+			return;
+		}
+		const annotations: AnnotationSidebarItem[] = this.selectorRecords.map((record) => {
+			const note = record.kind === "note"
+				? Array.from(root.querySelectorAll<HTMLElement>("single-file-note[data-note-id]"))
+					.find((host) => host.dataset.noteId === record.id)
+				: undefined;
+			const noteText = note?.shadowRoot?.querySelector<HTMLTextAreaElement>("textarea")?.value.trim();
+			const noteColor = HIGHLIGHT_PALETTE.find((entry) =>
+				note?.shadowRoot?.querySelector(`.note-${entry.name}`))?.name;
+			let subpath: string | undefined;
+			let linkError = "";
+			try {
+				subpath = record.kind === "highlight" && record.status === "active"
+					? buildAnnotationSubpath({ type: "highlight", id: record.id })
+					: buildAnnotationSubpath({ type: "quote", quote: record.selector });
+			} catch (error) {
+				linkError = `; link unavailable: ${String(error)}`;
+			}
+			const target = subpath && record.kind === "highlight" && record.status === "active"
+				? resolveSubpathRange(index, subpath, root)
+				: undefined;
+			const resolved = !target && (record.status === "active" || record.lastResolvedPosition !== undefined)
+				? resolveTextQuoteSelector(index.text, record.selector, { positionHint: record.positionHint })
+				: null;
+			const unhinted = resolved?.exact ? resolveTextQuoteSelector(index.text, record.selector) : null;
+			const range = target?.range ?? (resolved ? index.rangeFor(resolved.start, resolved.end) : null);
+			const linkable = !!target || !!(resolved && unhinted &&
+				resolved.start === unhinted.start && resolved.end === unhinted.end);
+			const color = isColorName(target?.color) ? target.color : noteColor ?? DEFAULT_COLOR;
+			return {
+				label: noteText || record.selector.exact,
+				detail: `${record.kind === "highlight" ? "Highlight" : "Note"} ${record.id}${linkError}`,
+				color,
+				orphan: record.status === "orphan",
+				...(range ? { jump: () => this.scrollAndFlash(range, color) } : {}),
+				...(range && linkable && subpath ? { dragLink: () => this.renderAnnotationLink(subpath, record.selector.exact, color, record.id) } : {}),
+			};
+		});
+		const backlinks: AnnotationSidebarItem[] = this.hoverHighlights.map((highlight) => ({
+			label: highlight.range.toString(),
+			detail: highlight.sourcePath,
+			color: highlight.color,
+			jump: () => this.scrollAndFlash(highlight.range, highlight.color),
+			openSource: () => this.openBacklink(highlight),
+			dragLink: () => this.renderAnnotationLink(highlight.subpath, highlight.range.toString(), highlight.color, ""),
+		}));
+		sidebar.render(annotations, backlinks, this.selectorError);
+	}
+
+	private openBacklink(highlight: HoverHighlight): void {
+		const source = this.app.vault.getAbstractFileByPath(highlight.sourcePath);
+		if (!(source instanceof TFile)) {
+			new Notice("HTML++ could not find the backlink's source note.");
+			return;
+		}
+		void openMarkdownReference(this.app, source, highlight.reference, highlight.occurrence, highlight.matchCount, ownerWindow(this.contentEl))
+			.catch((error: unknown) => new Notice("HTML++ could not open the backlink: " + String(error)));
+	}
+
+	private backlinksAtPoint(event: MouseEvent): HoverHighlight[] {
+		return this.hoverHighlights.filter((highlight) =>
+			Array.from(highlight.range.getClientRects()).some((rect) =>
+				event.clientX >= rect.left && event.clientX <= rect.right &&
+				event.clientY >= rect.top && event.clientY <= rect.bottom));
+	}
+
+	private handleBacklinkDoubleClick(event: MouseEvent): void {
+		const target = event.target as Node | null;
+		if (target?.nodeType === Node.ELEMENT_NODE &&
+			(target as Element).closest("single-file-note, [data-hpp-ui]")) return;
+		const matches = this.backlinksAtPoint(event);
+		if (!matches.length) return;
+		event.preventDefault();
+		if (matches.length === 1) {
+			this.openBacklink(matches[0]);
+			return;
+		}
+		const menu = new Menu();
+		for (const match of matches) {
+			menu.addItem((item) => item
+				.setTitle(`${match.sourcePath} (line ${match.reference.position.start.line + 1})`)
+				.onClick(() => this.openBacklink(match)));
+		}
+		const rect = this.frame?.getBoundingClientRect();
+		menu.showAtPosition({ x: (rect?.left ?? 0) + event.clientX, y: (rect?.top ?? 0) + event.clientY }, this.contentEl.ownerDocument);
 	}
 
 	private handleHover(event: PointerEvent): void {
@@ -1178,49 +1486,44 @@ export class HtmlPlusPlusView extends FileView {
 		const targetDoc = target.ownerDocument;
 		const targetWindow = targetDoc?.defaultView;
 		if (!targetDoc || !targetWindow) return;
-		for (const highlight of this.hoverHighlights) {
-			for (const rect of Array.from(highlight.range.getClientRects())) {
-				if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) {
-					continue;
-				}
-				if (this.lastHoveredSubpath === highlight.subpath) return;
-				this.lastHoveredSubpath = highlight.subpath;
-				if (!event.doc) Object.defineProperty(event, "doc", { value: targetDoc });
-				if (!target.doc) Object.defineProperty(target, "doc", { value: targetDoc });
-				if (!target.win) Object.defineProperty(target, "win", { value: targetWindow });
-				const leaf = this.leaf;
-				const sourcePath = highlight.sourcePath;
-				const sourceFile = this.app.vault.getAbstractFileByPath(sourcePath);
-				if (!(sourceFile instanceof TFile)) {
-					new Notice("HTML++ could not find the backlink's source note.");
-					return;
-				}
-				const app = this.app;
-				const hoverParent: HoverParent = {
-					get hoverPopover() { return leaf.hoverPopover; },
-					set hoverPopover(popover) {
-						leaf.hoverPopover = popover;
-						if (!popover) return;
-						const content = popover.hoverEl.querySelector<HTMLElement>(":scope > div");
-						if (!content) {
-							new Notice("HTML++ could not label the backlink preview.");
-							return;
-						}
-						content.addClass("hpp-backlink-preview");
-						addPreviewHeader(content, sourcePath, () => openMarkdownReference(app, sourceFile, highlight.reference, highlight.occurrence, highlight.matchCount, content.ownerDocument.defaultView), highlight.reference);
-						markMarkdownReference(content, highlight.reference, highlight.occurrence, highlight.matchCount, false);
-					},
-				};
-				this.app.workspace.trigger("hover-link", {
-					event,
-					source: PAGE_PREVIEW_SOURCE,
-					hoverParent,
-					targetEl: target as HTMLElement,
-					linktext: highlight.sourcePath,
-					sourcePath: file.path,
-				});
+		for (const highlight of this.backlinksAtPoint(event)) {
+			if (this.lastHoveredSubpath === highlight.subpath) return;
+			this.lastHoveredSubpath = highlight.subpath;
+			if (!event.doc) Object.defineProperty(event, "doc", { value: targetDoc });
+			if (!target.doc) Object.defineProperty(target, "doc", { value: targetDoc });
+			if (!target.win) Object.defineProperty(target, "win", { value: targetWindow });
+			const leaf = this.leaf;
+			const sourcePath = highlight.sourcePath;
+			const sourceFile = this.app.vault.getAbstractFileByPath(sourcePath);
+			if (!(sourceFile instanceof TFile)) {
+				new Notice("HTML++ could not find the backlink's source note.");
 				return;
 			}
+			const app = this.app;
+			const hoverParent: HoverParent = {
+				get hoverPopover() { return leaf.hoverPopover; },
+				set hoverPopover(popover) {
+					leaf.hoverPopover = popover;
+					if (!popover) return;
+					const content = popover.hoverEl.querySelector<HTMLElement>(":scope > div");
+					if (!content) {
+						new Notice("HTML++ could not label the backlink preview.");
+						return;
+					}
+					content.addClass("hpp-backlink-preview");
+					addPreviewHeader(content, sourcePath, () => openMarkdownReference(app, sourceFile, highlight.reference, highlight.occurrence, highlight.matchCount, content.ownerDocument.defaultView), highlight.reference);
+					markMarkdownReference(content, highlight.reference, highlight.occurrence, highlight.matchCount, false);
+				},
+			};
+			this.app.workspace.trigger("hover-link", {
+				event,
+				source: PAGE_PREVIEW_SOURCE,
+				hoverParent,
+				targetEl: target as HTMLElement,
+				linktext: highlight.sourcePath,
+				sourcePath: file.path,
+			});
+			return;
 		}
 		this.lastHoveredSubpath = "";
 	}
@@ -1256,6 +1559,9 @@ export class HtmlPlusPlusView extends FileView {
 		this.selectedRange = null;
 		this.selectedQuote = null;
 		this.hoverHighlights = [];
+		this.selectorRecords = [];
+		this.selectorError = undefined;
+		this.refreshAnnotationSidebar();
 		this.lastHoveredSubpath = "";
 		this.searchableContentRequested = false;
 		this.frame?.removeAttribute("data-commons-searchable");

@@ -11,6 +11,7 @@ declare global {
 			flashPersistent(): void;
 			preview(root: HTMLElement, source: string, subpath: string): Promise<void>;
 			markdownPreview(root: HTMLElement): void;
+			sanitize(source: string): string | null;
 			copied: string;
 		};
 	}
@@ -22,9 +23,11 @@ const bundle = buildSync({
 			import { HtmlPlusPlusView } from "./src/view/html-view";
 			import { createDocumentTextIndex } from "./src/view/document-text";
 			import { addPreviewHeader, markMarkdownReference, renderHtmlHoverPreview } from "./src/view/hover-preview";
+			import { createSandboxedDocumentHtml } from "./src/view/sandbox";
 			const state = {
 				copied: "",
 				view: null,
+				sanitize(source) { return createSandboxedDocumentHtml(source, "example.html", DOMParser, () => null); },
 				mount(frame, toolbar, external = false) {
 					const view = new HtmlPlusPlusView(
 						{ app: { vault: { getName: () => "Test Vault" } } },
@@ -85,6 +88,28 @@ const bundle = buildSync({
 	write: false,
 }).outputFiles[0].text;
 
+test("preserves SingleFile's hidden removed-content styling in the read-only snapshot", async ({ page }) => {
+	const source = readFileSync("tests/fixtures/stock-singlefile/stock-resaved.html", "utf8");
+	await page.setContent('<iframe sandbox="allow-same-origin"></iframe>');
+	await page.addScriptTag({ content: bundle });
+	const rendered = await page.evaluate((html) => {
+		const doc = new DOMParser().parseFromString(html, "text/html");
+		const removed = doc.createElement("p");
+		removed.className = "single-file-removed";
+		removed.textContent = "Removed content";
+		doc.body.append(removed);
+		return window.htmlSelectionTest.sanitize(doc.documentElement.outerHTML);
+	}, source);
+	expect(rendered).not.toBeNull();
+	await page.locator("iframe").evaluate((frame, html) => {
+		(frame as HTMLIFrameElement).srcdoc = html!;
+	}, rendered);
+	const removed = page.frameLocator("iframe").locator(".single-file-removed");
+	await expect(removed).toHaveCount(1);
+	await expect(removed).toBeHidden();
+	await expect(removed).toHaveCSS("display", "none");
+});
+
 for (const external of [false, true]) {
 test(`selection in a script-disabled ${external ? "external" : "vault"} snapshot copies a quote link`, async ({ page }) => {
 	await page.setContent(`
@@ -140,7 +165,7 @@ test(`selection in a script-disabled ${external ? "external" : "vault"} snapshot
 }
 
 for (const width of [280, 760]) {
-	test(`HTML annotation preview shows the labeled target at ${width}px`, async ({ page }, testInfo) => {
+	test(`HTML annotation preview shows the labeled target at ${width}px`, async ({ page }) => {
 		await page.setViewportSize({ width, height: 600 });
 		await page.setContent('<div id="popover" class="hover-popover"><div class="file-embed mod-generic">file fallback</div></div>');
 		await page.addStyleTag({ content: ".hover-popover .file-embed { display: flex; align-items: center; }" });
@@ -201,10 +226,10 @@ for (const width of [280, 760]) {
 		expect(titleBounds).not.toBeNull();
 		expect(bounds!.y).toBeGreaterThanOrEqual(titleBounds!.y + titleBounds!.height);
 		expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width);
-		await page.screenshot({ path: testInfo.outputPath(`preview-${width}.png`) });
+		await expect(page).toHaveScreenshot(`preview-${width}.png`);
 	});
 
-	test(`Markdown backlink preview identifies the source link at ${width}px`, async ({ page }, testInfo) => {
+	test(`Markdown backlink preview identifies the source link at ${width}px`, async ({ page }) => {
 		await page.setViewportSize({ width, height: 600 });
 		await page.setContent(`<style>body { --interactive-accent: #7642b6; --text-muted: #666; --background-modifier-border: #ccc; --font-ui-small: 14px; --font-semibold: 600; --size-4-2: 8px; }</style>
 		<div class="hover-popover"><div id="preview" class="file-embed">
@@ -240,7 +265,7 @@ for (const width of [280, 760]) {
 		await expect(page.getByRole("button", { name: "Open link" })).toBeVisible();
 		const bounds = await page.locator(".hpp-preview-title").boundingBox();
 		expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width);
-		await page.screenshot({ path: testInfo.outputPath(`markdown-preview-${width}.png`) });
+		await expect(page).toHaveScreenshot(`markdown-preview-${width}.png`);
 	});
 }
 

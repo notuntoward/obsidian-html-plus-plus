@@ -56,6 +56,7 @@ export default defineConfig([
         '**/wdio.conf.*',
         '**/wdio.*.conf.*',
         '**/playwright.config.*',
+        'playwright.obsidian.config.ts',
         '**/{astro,babel,commitlint,docusaurus,esbuild,eslint,jest,oxlint,postcss,prettier,rolldown,rollup,stylelint,svelte,tailwind,tsdown,tsup,uno,webpack}.config.*',
         '**/{eslint,jest}.*.config.*',
         '**/jest.setup.*',

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { App, TFile, type HoverParent, type HoverPopover, type ViewStateResult, type WorkspaceLeaf } from "obsidian";
 import { buildAnnotationSubpath } from "commons/links";
-import { MockNotice } from "commons/testing/obsidian-mock";
+import { MockMenu, MockNotice } from "commons/testing/obsidian-mock";
 import { createTextQuoteSelector } from "commons/text-anchor";
 import * as workspace from "commons/workspace";
 import { HtmlPlusPlusView } from "../../src/view/html-view";
@@ -67,6 +67,105 @@ describe("HTML++ quote navigation", () => {
 
 		expect(resolveSubpathRange(index, "#heading")).toBeNull();
 		expect(resolveSubpathRange(index, "#q=missing&p=&s=")).toBeNull();
+	});
+
+	it("does not highlight a selection when the link template is invalid", async () => {
+		const view = new HtmlPlusPlusView(
+			new App().workspace.getLeaf("tab"),
+			{ settings: { linkTemplate: "{{unknown}}", debugLogging: false } },
+		);
+		const text = document.createTextNode("phrase");
+		const range = document.createRange();
+		range.selectNodeContents(text);
+		view.file = new TFile();
+		view.file.path = "page.html";
+		view["selectedRange"] = range;
+		view["selectedQuote"] = { exact: "phrase", prefix: "", suffix: "" };
+		const highlight = vi.fn();
+		view["setHighlight"] = highlight;
+		MockNotice.notices.length = 0;
+
+		await view["createSelectionLink"]("blue");
+
+		expect(highlight).not.toHaveBeenCalled();
+		expect(MockNotice.notices.map((notice: { message: string }) => notice.message))
+			.toEqual([expect.stringContaining("could not render the link template")]);
+	});
+
+	it("copies selected text read-only in editor mode using the configured default color", async () => {
+		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
+			settings: { linkTemplate: "{{link}}", debugLogging: false, defaultHighlightColor: "green" },
+		});
+		view["editorMode"] = true;
+		view["selectedRange"] = document.createRange();
+		view["selectedQuote"] = { exact: "phrase", prefix: "", suffix: "" };
+		const copy = vi.fn(view["createSelectionLink"]).mockImplementation(async () => {});
+		const save = vi.fn(view["addNativeSelectionHighlight"]).mockImplementation(async () => {});
+		view["createSelectionLink"] = copy;
+		view["addNativeSelectionHighlight"] = save;
+		await view.copySelectionLink();
+		expect(copy).toHaveBeenCalledWith("green");
+		expect(save).not.toHaveBeenCalled();
+	});
+
+	it("routes the color action according to edit mode and reports a missing selection", async () => {
+		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
+			settings: { linkTemplate: "{{link}}", debugLogging: false },
+		});
+		const copy = vi.fn(view["createSelectionLink"]).mockImplementation(async () => {});
+		const save = vi.fn(view["addNativeSelectionHighlight"]).mockImplementation(async () => {});
+		view["createSelectionLink"] = copy;
+		view["addNativeSelectionHighlight"] = save;
+		MockNotice.notices.length = 0;
+		await view.highlightSelection("pink");
+		expect(MockNotice.notices.map((notice: { message: string }) => notice.message))
+			.toContain("Select text in the HTML snapshot first.");
+		view["selectedRange"] = document.createRange();
+		view["selectedQuote"] = { exact: "phrase", prefix: "", suffix: "" };
+		await view.highlightSelection("pink");
+		view["editorMode"] = true;
+		await view.highlightSelection("blue");
+		expect(copy).toHaveBeenCalledWith("pink");
+		expect(save).toHaveBeenCalledWith("blue");
+	});
+
+	it("navigates active saved marks in document order and wraps without visiting orphans", () => {
+		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
+			settings: { linkTemplate: "{{link}}", debugLogging: false },
+		});
+		const root = document.createElement("div");
+		root.textContent = "first second third";
+		view["textIndex"] = createDocumentTextIndex(root);
+		view["frameReady"] = true;
+		view["selectorRecords"] = [
+			{ kind: "note", id: "2", status: "active", positionHint: 13, selector: { exact: "third", prefix: "", suffix: "" } },
+			{ kind: "highlight", id: "3", status: "orphan", positionHint: 6, selector: { exact: "second", prefix: "", suffix: "" } },
+			{ kind: "highlight", id: "1", status: "active", positionHint: 0, selector: { exact: "first", prefix: "", suffix: "" } },
+		];
+		const flash = vi.fn(view["scrollAndFlash"]).mockImplementation(() => {});
+		view["scrollAndFlash"] = flash;
+		view.navigateAnnotation("next");
+		view.navigateAnnotation("next");
+		view.navigateAnnotation("next");
+		view.navigateAnnotation("previous");
+		expect(flash.mock.calls.map(([range]) => range.toString()))
+			.toEqual(["first", "third", "first", "third"]);
+	});
+
+	it.each([
+		["plain", "[[page.html#hl=7&color=blue]]"],
+		["quote", '> "phrase"\n> [[page.html#hl=7&color=blue]]'],
+		["callout", "> [!HTML|blue] [[page.html#hl=7&color=blue|phrase]]"],
+	] as const)("renders the %s link preset", (preset, expected) => {
+		const view = new HtmlPlusPlusView(
+			new App().workspace.getLeaf("tab"),
+			{ settings: { linkTemplate: "custom", linkTemplatePreset: preset, debugLogging: false } },
+		);
+		view.file = new TFile();
+		view.file.path = "page.html";
+		view.file.basename = "page";
+
+		expect(view["renderAnnotationLink"]("#hl=7&color=blue", "phrase", "blue", "7")).toBe(expected);
 	});
 
 	it.each([
@@ -169,6 +268,111 @@ describe("HTML++ quote navigation", () => {
 			}),
 		]);
 		frame.remove();
+	});
+
+	it("lists active and orphan selectors in a pop-out and only jumps to resolved text", () => {
+		const view = new HtmlPlusPlusView(
+			new App().workspace.getLeaf("tab"),
+			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+		);
+		const popout = document.implementation.createHTMLDocument("pop-out");
+		view.contentEl = popout.createElement("div");
+		const frame = document.createElement("iframe");
+		document.body.append(frame);
+		const doc = frame.contentDocument!;
+		doc.body.innerHTML = '<span class="single-file-highlight single-file-highlight-blue" data-singlefile-highlight-id="1">active</span> candidate repeat repeat';
+		const note = doc.createElement("single-file-note");
+		note.dataset.noteId = "9";
+		note.attachShadow({ mode: "open" }).innerHTML = '<div class="note note-green"><textarea>My note</textarea></div>';
+		doc.body.append(note);
+		const render = vi.fn();
+		view["sidebar"] = { element: popout.createElement("aside"), render };
+		view["frame"] = frame;
+		view["textIndex"] = createDocumentTextIndex(doc.body);
+		view.file = new TFile();
+		view.file.path = "page.html";
+		view.file.basename = "page";
+		view["selectorRecords"] = [
+			{ kind: "highlight", id: "1", status: "active", positionHint: 0, selector: { exact: "active", prefix: "", suffix: "" } },
+			{ kind: "highlight", id: "2", status: "orphan", positionHint: 7, lastResolvedPosition: 7, selector: { exact: "candidate", prefix: "", suffix: "" } },
+			{ kind: "highlight", id: "3", status: "orphan", positionHint: 0, selector: { exact: "missing", prefix: "", suffix: "" } },
+			{ kind: "highlight", id: "4", status: "orphan", positionHint: 24, lastResolvedPosition: 24, selector: { exact: "repeat", prefix: "", suffix: "" } },
+			{ kind: "highlight", id: "5", status: "orphan", positionHint: 7, lastResolvedPosition: 7, selector: { exact: "candidaXe", prefix: "", suffix: "" } },
+			{ kind: "note", id: "9", status: "active", positionHint: 7, selector: { exact: "candidate", prefix: "", suffix: "" } },
+			{ kind: "highlight", id: "invalid-id", status: "active", positionHint: 0, selector: { exact: "active", prefix: "", suffix: "" } },
+		];
+		const jump = vi.fn();
+		view["scrollAndFlash"] = jump;
+
+		view["refreshAnnotationSidebar"]();
+
+		const [items] = render.mock.calls[0];
+		expect(items[0]).toMatchObject({ label: "active", color: "blue", orphan: false });
+		expect(items[0].dragLink()).toBe("[[page.html#hl=1]]");
+		items[0].jump();
+		expect(jump.mock.calls[0][0].toString()).toBe("active");
+		expect(items[1]).toMatchObject({ label: "candidate", orphan: true });
+		items[1].jump();
+		expect(jump.mock.calls[1][0].toString()).toBe("candidate");
+		expect(items[1].dragLink()).toContain("#q=candidate");
+		expect(items[2].jump).toBeUndefined();
+		expect(items[2].dragLink).toBeUndefined();
+		items[3].jump();
+		expect(jump.mock.calls[2][0].startOffset).toBe(18);
+		expect(items[3].dragLink).toBeUndefined();
+		items[4].jump();
+		expect(jump.mock.calls[3][0].toString()).toBe("candidate");
+		expect(items[4].dragLink).toBeUndefined();
+		expect(items[5]).toMatchObject({ label: "My note", detail: "Note 9", color: "green" });
+		expect(items[6].detail).toContain("link unavailable");
+		expect(items[6].dragLink).toBeUndefined();
+		expect(doc.querySelectorAll(".single-file-highlight")).toHaveLength(1);
+		frame.remove();
+	});
+
+	it("opens a double-clicked backlink and offers a choice for overlapping sources in a pop-out", () => {
+		const view = new HtmlPlusPlusView(
+			new App().workspace.getLeaf("tab"),
+			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+		);
+		const doc = document.implementation.createHTMLDocument("pop-out snapshot");
+		const text = doc.createTextNode("linked text");
+		doc.body.append(text);
+		const range = doc.createRange();
+		range.selectNodeContents(text);
+		Object.defineProperty(range, "getClientRects", { value: () => [{ left: 0, right: 10, top: 0, bottom: 10 }] });
+		const reference = {
+			link: "page.html#hl=1", original: "[[page.html#hl=1]]",
+			position: { start: { line: 4, col: 0, offset: 0 }, end: { line: 4, col: 18, offset: 18 } },
+		};
+		const first = { range, color: "blue" as const, subpath: "#hl=1", sourcePath: "first.md", reference, occurrence: 0, matchCount: 1 };
+		const second = { ...first, sourcePath: "second.md" };
+		const open = vi.fn();
+		view["openBacklink"] = open;
+		view["hoverHighlights"] = [first];
+		view["bindFrameEvents"](doc, window);
+		const click = () => doc.dispatchEvent(new MouseEvent("dblclick", { clientX: 5, clientY: 5, cancelable: true }));
+
+		expect(click()).toBe(false);
+		expect(open).toHaveBeenCalledWith(first);
+		view["hoverHighlights"] = [first, second];
+		MockMenu.last = null;
+		click();
+		const items = MockMenu.last?.items as Array<{ title: string; click: () => void }> | undefined;
+		expect(items?.map((item) => item.title)).toEqual(["first.md (line 5)", "second.md (line 5)"]);
+		items?.[1].click();
+		expect(open).toHaveBeenLastCalledWith(second);
+		const note = doc.createElement("single-file-note");
+		doc.body.append(note);
+		open.mockClear();
+		MockMenu.last = null;
+		note.dispatchEvent(new MouseEvent("dblclick", { clientX: 5, clientY: 5, bubbles: true }));
+		expect(open).not.toHaveBeenCalled();
+		expect(MockMenu.last).toBeNull();
+		view["clearFrameListeners"]();
+		open.mockClear();
+		click();
+		expect(open).not.toHaveBeenCalled();
 	});
 
 	it("previews the linking note when hovering a backlink highlight", () => {

@@ -9,6 +9,8 @@ declare global {
 			source: string;
 			mount(frame: HTMLIFrameElement, source: string): void;
 			addHighlight(): Promise<void>;
+			copySelection(): Promise<void>;
+			copySelectionCommand(): Promise<void>;
 			addNote(): Promise<void>;
 			recolorHighlight(color: string): Promise<void>;
 			removeHighlight(): Promise<void>;
@@ -31,9 +33,9 @@ const viewPath = path.resolve("src/view/html-view.ts");
 const viewSource = readFileSync(viewPath, "utf8");
 const gate = /const ANNOTATION_WRITES_READY: boolean = (?:true|false);/g;
 if (viewSource.match(gate)?.length !== 1) throw new Error("Editor safety gate was not found exactly once");
-const bundle = buildSync({
+const makeBundle = (writeEnabled: boolean): string => buildSync({
 	stdin: {
-		contents: `${viewSource.replace(gate, "const ANNOTATION_WRITES_READY: boolean = true;")}
+		contents: `${viewSource.replace(gate, `const ANNOTATION_WRITES_READY: boolean = ${writeEnabled};`)}
 			const state = {
 				source: "",
 				view: null,
@@ -99,6 +101,21 @@ const bundle = buildSync({
 					state.view.selectedRange = range;
 					await state.view.addNativeSelectionHighlight("blue");
 				},
+				async copySelection() {
+					const index = state.view.textIndex;
+					const start = index.text.indexOf("same text");
+					state.view.selectedRange = index.rangeFor(start, start + "same text".length);
+					state.view.selectedQuote = createTextQuoteSelector(index.text, start, start + "same text".length);
+					await state.view.createSelectionLink("green");
+				},
+				async copySelectionCommand() {
+					const index = state.view.textIndex;
+					const start = index.text.indexOf("same text");
+					state.view.selectedRange = index.rangeFor(start, start + "same text".length);
+					state.view.selectedQuote = createTextQuoteSelector(index.text, start, start + "same text".length);
+					state.view.plugin.settings.defaultHighlightColor = "blue";
+					await state.view.copySelectionLink();
+				},
 				async addNote() { await state.view.addEditorNote(); },
 				async recolorHighlight(color) { await state.view.changeNativeHighlight("1", color); },
 				async removeHighlight() { await state.view.removeNativeHighlight("1"); },
@@ -126,6 +143,60 @@ const bundle = buildSync({
 	format: "iife",
 	write: false,
 }).outputFiles[0].text;
+const bundle = makeBundle(true);
+const disabledBundle = makeBundle(false);
+
+test("selection links work without writes while annotation editing is disabled", async ({ page }) => {
+	await page.setContent('<iframe sandbox="allow-same-origin"></iframe>');
+	await page.evaluate(() => {
+		Reflect.set(HTMLElement.prototype, "hide", function (this: HTMLElement) { this.hidden = true; });
+		Reflect.set(HTMLElement.prototype, "show", function (this: HTMLElement) { this.hidden = false; });
+		Reflect.set(HTMLElement.prototype, "empty", function (this: HTMLElement) { this.replaceChildren(); });
+		Object.defineProperty(navigator, "clipboard", {
+			value: { writeText: async (value: string) => { document.body.dataset.copied = value; } },
+		});
+	});
+	await page.addScriptTag({ content: disabledBundle });
+	const source = "<html><head></head><body><p>same text</p><p>same <b>text</b></p></body></html>";
+	await page.locator("iframe").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
+	await page.frameLocator("iframe").locator("p").first().waitFor();
+	await page.locator("iframe").evaluate((frame, html) => {
+		window.htmlEditorFlow.mount(frame as HTMLIFrameElement, html);
+	}, source);
+	await page.evaluate(async () => {
+		await window.htmlEditorFlow.copySelection();
+		await window.htmlEditorFlow.addHighlight();
+		await window.htmlEditorFlow.addNote();
+	});
+	await expect(page.locator("body")).toHaveAttribute("data-copied", /#q=same\+text/);
+	expect(await page.evaluate(() => window.htmlEditorFlow.writes())).toBe(0);
+	expect(await page.evaluate(() => window.htmlEditorFlow.source)).toBe(source);
+	expect(await page.evaluate(() => window.htmlEditorFlow.notices()))
+		.toContain("Annotation editing is unavailable until safe SingleFile writes are verified.");
+});
+
+test("the copy-selection command remains read-only in annotation edit mode", async ({ page }) => {
+	await page.setContent('<iframe sandbox="allow-same-origin"></iframe>');
+	await page.evaluate(() => {
+		Reflect.set(HTMLElement.prototype, "hide", function (this: HTMLElement) { this.hidden = true; });
+		Reflect.set(HTMLElement.prototype, "show", function (this: HTMLElement) { this.hidden = false; });
+		Reflect.set(HTMLElement.prototype, "empty", function (this: HTMLElement) { this.replaceChildren(); });
+		Object.defineProperty(navigator, "clipboard", {
+			value: { writeText: async (value: string) => { document.body.dataset.copied = value; } },
+		});
+	});
+	await page.addScriptTag({ content: bundle });
+	const source = "<html><head></head><body><p>same text</p><p>same <b>text</b></p></body></html>";
+	await page.locator("iframe").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
+	await page.frameLocator("iframe").locator("p").first().waitFor();
+	await page.locator("iframe").evaluate((frame, html) => {
+		window.htmlEditorFlow.mount(frame as HTMLIFrameElement, html);
+	}, source);
+	await page.evaluate(() => window.htmlEditorFlow.copySelectionCommand());
+	await expect(page.locator("body")).toHaveAttribute("data-copied", /#q=same\+text.*color=blue/);
+	expect(await page.evaluate(() => window.htmlEditorFlow.writes())).toBe(0);
+	expect(await page.evaluate(() => window.htmlEditorFlow.source)).toBe(source);
+});
 
 test("the guarded editor path saves and reloads annotation actions", async ({ page }) => {
 	await page.setContent('<iframe sandbox="allow-same-origin"></iframe>');

@@ -21,7 +21,7 @@ const bundle = buildSync({
 }).outputFiles[0].text;
 
 for (const width of [280, 760]) {
-	test(`draft recovery fits at ${width}px`, async ({ page }, testInfo) => {
+	test(`draft recovery fits at ${width}px`, async ({ page }) => {
 		await page.setViewportSize({ width, height: 600 });
 		await page.setContent(`<style>
 			body { margin: 0; padding: 16px; font: 16px sans-serif; color: #222; background: #eee; }
@@ -47,6 +47,6 @@ for (const width of [280, 760]) {
 		const dialog = page.locator(".hpp-draft-recovery");
 		await expect(dialog.locator("textarea")).toHaveValue("Unsaved note text\nCopy this text before removing the draft.");
 		expect(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-		await page.screenshot({ path: testInfo.outputPath(`recovery-${width}.png`) });
+		await expect(page).toHaveScreenshot(`recovery-${width}.png`);
 	});
 }

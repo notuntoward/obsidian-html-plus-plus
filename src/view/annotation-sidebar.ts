@@ -1,0 +1,101 @@
+import { getHighlightColor, type HighlightColorName } from "commons/color";
+
+export interface AnnotationSidebarItem {
+	label: string;
+	detail: string;
+	color: HighlightColorName;
+	orphan?: boolean;
+	jump?: () => void;
+	openSource?: () => void;
+	dragLink?: () => string;
+}
+
+export interface AnnotationSidebar {
+	element: HTMLElement;
+	render(annotations: AnnotationSidebarItem[], backlinks: AnnotationSidebarItem[], error?: string): void;
+}
+
+export function createAnnotationSidebar(container: HTMLElement, onError: (error: unknown) => void): AnnotationSidebar {
+	const element = container.createEl("aside", {
+		cls: "hpp-annotation-sidebar",
+		attr: { "aria-label": "Annotations and backlinks" },
+	});
+	element.hide();
+	element.createEl("h2", { text: "Annotations and backlinks" });
+	const filter = element.createEl("input", {
+		cls: "hpp-annotation-filter",
+		attr: { type: "search", placeholder: "Filter annotations", "aria-label": "Filter annotations and backlinks" },
+	});
+	const results = element.createDiv({ cls: "hpp-annotation-results" });
+	let annotations: AnnotationSidebarItem[] = [];
+	let backlinks: AnnotationSidebarItem[] = [];
+	let error: string | undefined;
+
+	const render = (): void => {
+		results.empty();
+		if (error) results.createEl("p", { cls: "hpp-annotation-status", text: error });
+		const query = filter.value.trim().toLocaleLowerCase();
+		const matches = (item: AnnotationSidebarItem): boolean =>
+			`${item.label} ${item.detail} ${item.color} ${item.orphan ? "orphan" : ""}`.toLocaleLowerCase().includes(query);
+		let count = 0;
+		for (const [heading, items] of [["Annotations", annotations], ["Backlinks", backlinks]] as const) {
+			const filtered = items.filter(matches);
+			if (!filtered.length) continue;
+			count += filtered.length;
+			const section = results.createEl("section");
+			section.createEl("h3", { text: heading });
+			for (const item of filtered) {
+				const row = section.createDiv({ cls: "hpp-annotation-row" });
+				const theme = element.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
+				row.style.setProperty("--hpp-annotation-color", getHighlightColor(item.color, theme));
+				row.createSpan({
+					cls: "hpp-annotation-color",
+					attr: { role: "img", "aria-label": `${item.color} annotation` },
+				});
+				const button = row.createEl("button", {
+					cls: "hpp-annotation-jump",
+					attr: { type: "button", title: item.jump ? "Jump to annotation" : "No matching text found" },
+				});
+				button.disabled = !item.jump;
+				button.createSpan({ cls: "hpp-annotation-label", text: item.label });
+				button.createSpan({ cls: "hpp-annotation-detail", text: item.detail });
+				if (item.orphan) button.createSpan({ cls: "hpp-annotation-orphan", text: "Orphan" });
+				if (item.jump) button.addEventListener("click", item.jump);
+				if (item.dragLink) {
+					button.draggable = true;
+					button.addEventListener("dragstart", (event) => {
+						if (!event.dataTransfer || !item.dragLink) return;
+						try {
+							event.dataTransfer.setData("text/plain", item.dragLink());
+							event.dataTransfer.effectAllowed = "copy";
+						} catch (error) {
+							event.preventDefault();
+							onError(error);
+						}
+					});
+				}
+				if (item.openSource) {
+					const source = row.createEl("button", {
+						cls: "hpp-annotation-source",
+						text: "Open source",
+						attr: { type: "button", "aria-label": `Open source: ${item.detail}` },
+					});
+					source.addEventListener("click", item.openSource);
+				}
+			}
+		}
+		if (!count && !error) {
+			results.createEl("p", { cls: "hpp-annotation-status", text: query ? "No matching annotations or backlinks." : "No annotations or backlinks." });
+		}
+	};
+	filter.addEventListener("input", render);
+	return {
+		element,
+		render(nextAnnotations, nextBacklinks, nextError) {
+			annotations = nextAnnotations;
+			backlinks = nextBacklinks;
+			error = nextError;
+			render();
+		},
+	};
+}

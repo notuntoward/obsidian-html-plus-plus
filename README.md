@@ -8,6 +8,10 @@ HTML++ opens `.html` and `.htm` files in a native Obsidian view. It renders a sa
 - Selecting text exposes four highlight colors. Choosing one copies an Obsidian link with an exact quote and context anchor; the highlight is only shown in the current viewer and does not modify the HTML file.
 - For snapshots outside the vault, copied selection links use an HTML++ Obsidian URI and include the absolute file path. They require HTML++ to be enabled; Obsidian cannot update them when the external file moves or provide normal backlink previews for them.
 - Markdown links to an HTML snapshot show matching quote highlights when the snapshot is open. Backlinks are discovered from indexed Markdown links.
+- Use the view header's **Toggle annotations and backlinks** action or command to browse, filter, jump to, and drag links for annotations and backlinks. Missing native marks appear as orphans; a matching quote is only a candidate and never recreates a deleted mark. Ambiguous or unresolved candidates cannot be dragged.
+- In a Markdown editor, at `[[page.html#`, run **Insert annotation link** to choose active annotations cached from snapshots previously opened on this device. Double-clicking a backlink highlight opens its source; overlapping sources offer a choice.
+- The color-specific and default **Highlight selection**, **Copy link to selection**, and **Next/Previous saved annotation** commands can be assigned Obsidian hotkeys. These shortcuts currently do not fire while keyboard focus is inside the snapshot; click the view header first or use the command palette. Color commands follow the current edit mode; copying a selection always creates a read-only quote link. Navigation visits saved highlights and anchored notes in document order and wraps at either end.
+- Embed an annotation with `![[page.html#hl=...]]` or a quote link to display its text and an **Open annotation** button in reading and Live Preview modes.
 - Opening an annotation link briefly fades a translucent theme-accent highlight over its target; with reduced motion enabled, it stays steady until it clears.
 - Annotation previews identify their target and offer an open button that reuses an existing tab when possible, preferring the current window; a backlink preview also identifies the referring Markdown link.
 - The supported snapshot scope is plain UTF-8 HTML with embedded resources. Sibling-asset layouts and self-extracting archives are not supported.
@@ -15,13 +19,15 @@ HTML++ opens `.html` and `.htm` files in a native Obsidian view. It renders a sa
 
 ## Edit SingleFile annotations
 
-Annotation editing is temporarily unavailable while byte-preserving writes and SingleFile round-trip compatibility are verified. Existing annotations remain visible, and selection links remain temporary.
+Choose **Edit annotations** to enable writes to supported snapshots. Selecting text and choosing a color saves a SingleFile-compatible highlight and copies its annotation link. Right-click a highlight in edit mode to recolor it, add or edit an attached note, copy its link, or delete it. Outside edit mode, selection links remain temporary and do not modify the snapshot.
+
+In HTML++ settings, choose a default highlight color and a plain link, quote and link, HTML callout, or custom link template.
 
 The guarded editor keeps unsaved note text in vault-specific local storage so it can be recovered after a failed save or closing a view. Use **Recover unsaved note drafts** to copy it; remove a recovery copy only after it is no longer needed. If local storage fails, HTML++ warns and offers the current draft in a recovery dialog instead.
 
 In the HTML++ view, note panels follow the Obsidian theme without changing the saved snapshot.
 
-The **Undo last annotation write** command is also disabled until editing is enabled. Its undo history covers the last changed write in the current view and is cleared when the snapshot is reopened or externally reloaded; it refuses to overwrite a changed file.
+The **Undo last annotation write** command covers the last changed write in the current view. Its history is cleared when the snapshot is reopened or externally reloaded; it refuses to overwrite a changed file.
 
 ## Search
 

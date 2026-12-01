@@ -36,7 +36,7 @@ const bundle = buildSync({
 }).outputFiles[0].text;
 
 for (const [width, theme] of [[280, "dark"], [760, "light"]] as const) {
-	test(`standalone HTML find works in a sandboxed frame at ${width}px`, async ({ page }, testInfo) => {
+	test(`standalone HTML find works in a sandboxed frame at ${width}px`, async ({ page }) => {
 		await page.setViewportSize({ width, height: 480 });
 		await page.setContent(`
 			<style>
@@ -160,7 +160,7 @@ for (const [width, theme] of [[280, "dark"], [760, "light"]] as const) {
 		expect(layout.inputWidth).toBeGreaterThan(40);
 		expect(layout.overflow).toBe(0);
 		expect(layout.right).toBeLessThanOrEqual(layout.rootRight);
-		await page.screenshot({ path: testInfo.outputPath("html-find.png") });
+		await expect(page).toHaveScreenshot(`html-find-${width}.png`);
 
 		await page.getByRole("button", { name: "Close find" }).click();
 		await expect(input).not.toBeVisible();

@@ -9,7 +9,14 @@ After editing any source file under `src/`:
 2. Verify artifact: `npm run verify -- "<fingerprint>"` (checks that `main.js` contains the change).
    - **Never grep for function or variable names**: `esbuild` minifies identifiers. Always verify a unique string literal, UI text, or error message.
    - **Never use plain `grep` on `main.js`**: minified files have single lines exceeding 50KB, which causes standard grep line buffers to fail.
-3. Before declaring a task done, run the full validation: `npm run build` (lint + typecheck + bundle) and `npm run test:run`.
+3. Before declaring a task done, run the full validation once: `npm run build` (lint + typecheck + unit tests + bundle) and `npm run test:browser`. `npm run build` already runs the unit tests; do not rerun them separately.
+
+## Testing strategy (keep live checks rare)
+
+- Iterate with `npm run test:changed` and `npm run test:browser:changed`; run the full suites once at the end.
+- Accepted UI is guarded by committed Playwright screenshot baselines in `tests/playwright/__screenshots__/`. A layout or theme change fails the comparison; inspect the diff in `test-results/`, and after the user re-accepts the new look, refresh with `npm run test:browser:update`.
+- Stock SingleFile compatibility is guarded by real stock-saved fixtures in `tests/fixtures/stock-singlefile/`. Repeat the live Chrome/SingleFile/Zotero round trip only when stock SingleFile changes its format, then replace those fixtures.
+- Every bug found in a live check gets a unit or browser regression test. Do not repeat a live check already accepted in an earlier phase unless code it covers can't be tested headlessly and has changed.
 
 ## Tooling
 

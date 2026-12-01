@@ -24,6 +24,10 @@ export class Plugin extends MockPlugin {
 	hoverSources: string[] = [];
 	protocolHandlers: string[] = [];
 
+	registerEditorSuggest(): void {}
+	registerEditorExtension(): void {}
+	registerMarkdownPostProcessor(): void {}
+
 	registerView(type: string): void {
 		this.registeredViews.push(type);
 	}
@@ -39,6 +43,12 @@ export class Plugin extends MockPlugin {
 	registerObsidianProtocolHandler(action: string): void {
 		this.protocolHandlers.push(action);
 	}
+}
+
+export class EditorSuggest {
+	app: App;
+	context: import("obsidian").EditorSuggestContext | null = null;
+	constructor(app: App) { this.app = app; }
 }
 
 export class FileView {

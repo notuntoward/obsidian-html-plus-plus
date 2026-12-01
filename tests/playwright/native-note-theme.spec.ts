@@ -37,7 +37,7 @@ const bundle = buildSync({
 
 for (const theme of ["light", "dark"] as const) {
 	for (const width of [280, 760]) {
-		test(`native notes use the Obsidian ${theme} theme at ${width}px`, async ({ page }, testInfo) => {
+		test(`native notes use the Obsidian ${theme} theme at ${width}px`, async ({ page }) => {
 			await page.setViewportSize({ width, height: 480 });
 			const background = theme === "light" ? "#eee" : "#292929";
 			const text = theme === "light" ? "#222" : "#eee";
@@ -66,7 +66,7 @@ for (const theme of ["light", "dark"] as const) {
 			const box = await note.boundingBox();
 			expect(box).not.toBeNull();
 			expect(box!.x + box!.width).toBeLessThanOrEqual(width);
-			await page.screenshot({ path: testInfo.outputPath(`note-${theme}-${width}.png`) });
+			await expect(page).toHaveScreenshot(`note-${theme}-${width}.png`);
 			await page.evaluate(() => {
 				document.body.className = "theme-dark";
 				document.body.style.setProperty("--background-secondary", "#292929");

@@ -288,6 +288,23 @@ describe("source-positioned highlight edits", () => {
 		expect(patchDeleteNote(result, "4")).toBe(source);
 	});
 
+	it("anchors a new note to the first fragment of the requested highlight", () => {
+		const source = '<html data-single-file-note-refs="1"><head></head><body><template><span class="single-file-highlight" data-singlefile-highlight-id="7">hidden</span></template><span class="single-file-highlight single-file-highlight-blue" data-singlefile-highlight-id="7" data-single-file-note-refs="2">first</span><span class="single-file-highlight single-file-highlight-blue" data-singlefile-highlight-id="7">second</span></body></html>';
+		const result = patchNewNote(source, "7");
+		const doc = new DOMParser().parseFromString(result, "text/html");
+
+		expect(doc.documentElement.getAttribute("data-single-file-note-refs")).toBe("1");
+		expect(doc.querySelectorAll("[data-singlefile-highlight-id='7']")[0]
+			?.getAttribute("data-single-file-note-refs")).toBe("2 3");
+		expect(doc.querySelectorAll("[data-singlefile-highlight-id='7']")[1]
+			?.hasAttribute("data-single-file-note-refs")).toBe(false);
+		expect(doc.querySelector("single-file-note")?.getAttribute("data-note-id")).toBe("3");
+		expect(doc.querySelector<HTMLTemplateElement>('single-file-note[data-note-id="3"] template')
+			?.content.querySelector("blockquote")?.getAttribute("cite"))
+			.toContain('[data-single-file-note-refs~="3"]');
+		expect(() => patchNewNote(source, "8")).toThrow("selected highlight was not found");
+	});
+
 	it("preserves a comma-containing reference when creating a note", () => {
 		const source = '<html data-single-file-note-refs="1,2"><head></head><body></body></html>';
 		const result = patchNewNote(source);

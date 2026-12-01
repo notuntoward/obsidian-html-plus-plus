@@ -71,7 +71,7 @@ const viewBundle = buildSync({
 }).outputFiles[0].text;
 
 for (const width of [280, 760]) {
-	test(`source patches render a highlight and a note at ${width}px`, async ({ page }, testInfo) => {
+	test(`source patches render a highlight and a note at ${width}px`, async ({ page }) => {
 		await page.setViewportSize({ width, height: 480 });
 		await page.setContent(`<style>
 			:root { --background-primary: white; --background-secondary: #eee; --background-modifier-border: #888; --radius-m: 4px; --shadow-s: 0 1px 3px #0003; --size-2-1: 4px; --size-4-2: 8px; --layer-popover: 20; }
@@ -123,7 +123,7 @@ for (const width of [280, 760]) {
 		expect(note).not.toBeNull();
 		expect(note!.y).toBeGreaterThanOrEqual(bar!.y + bar!.height);
 		expect(note!.x + note!.width).toBeLessThanOrEqual(width);
-		await page.screenshot({ path: testInfo.outputPath("annotation-editor.png") });
+		await expect(page).toHaveScreenshot(`annotation-editor-${width}.png`);
 		await frame.locator('[data-singlefile-highlight-id="1"]').first().click();
 		await frame.locator("single-file-note textarea").fill("changed");
 		await frame.getByRole("button", { name: "Close", exact: true }).click();

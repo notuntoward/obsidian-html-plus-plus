@@ -1,5 +1,200 @@
 # HTML++ handoff
 
+## 2026-12-01 — Next session: finish P3 acceptance
+
+Start here. Work in `C:\Users\scott\repos\obsidian-html-plus-plus` on branch
+`commons-adoption`. Phase 5 work and the new test setup are uncommitted on top
+of `99a6d7d`; preserve them and commit only when the user asks. The user
+approved all 22 screenshot baselines and requested P3; do not repeat accepted
+visual checks unless affected behavior changes.
+
+Testing has changed; do not repeat live UI checks the user already accepted:
+
+- Iterate with `npm run test:changed` / `npm run test:browser:changed`; run
+  `npm run build` (includes unit tests) and `npm run test:browser` once at the
+  end. 22 Playwright screenshot baselines and real stock SingleFile fixtures
+  guard accepted UI and compatibility (see "Testing strategy" in `AGENTS.md`).
+- EXPERIMENTAL `npm run test:obsidian` (about 5 s) runs the built plugin in a
+  separate, throwaway Obsidian with a temporary vault, on a hidden Windows
+  desktop, never touching the user's Main vault or `Obsidian.com`. Read
+  `tests/obsidian-app/README.md` before using or extending it, including the
+  agent/user handoff workflow. It is firewalled: do not copy it or its
+  instructions into `AGENTS.md`, other plugins, the template, commons or the
+  global rules until the user accepts it (candidate for commons Phase 5,
+  "Real-Obsidian smoke test"). It is outside `build`, so commons consumer
+  checks never start Obsidian. `HPP_REPORT_MAIN_CHANGES=1` adds an opt-in,
+  report-only check that Main was not modified.
+- Last results: `npm run build` passed (161 unit tests), `npm run test:browser`
+  passed 38 tests, and `npm run test:obsidian` passed 10 tests. The browser
+  result predates only documentation and Obsidian-only test edits. The
+  annotation picker opens in a separate Obsidian modal window, so its live test
+  searches all Playwright pages rather than only the main window. Root
+  `main.js` was built at 2026-12-01 19:02 UTC and verified with
+  `No saved annotations to navigate.` (SHA-256 `6cdb29847564`).
+
+P3 covers named light/dark colors and a default, assignable
+highlight/copy/navigation hotkeys, and read-only handling of SingleFile
+removed-content regions. The §8.6 backlink-promotion command is separate and
+has not been requested. Phase 5 remains open until P3 and the remaining
+acceptance checks are complete.
+
+### P3 implementation and remaining acceptance
+
+- The four existing palette colors have assignable commands and a configurable
+  default. Outside edit mode they create temporary quote links; in edit mode
+  they save highlights. Copy link to selection is always read-only. Next and
+  previous navigate saved highlights and anchored notes in document order,
+  skip orphans, and wrap.
+- A disposable Obsidian probe found that after the first-run Settings window
+  is closed, an assigned shortcut works from the view header. When the snapshot
+  iframe has keyboard focus, its document receives the key events but the
+  containing document and Obsidian keymap do not, even though the HTML++ leaf
+  is active and the command is available. The first-run Settings window had
+  previously retained focus and confounded the tests; close it in the
+  disposable instance before testing. The header shortcut tests cover
+  navigation and selection retention; the latter stubs the copy operation,
+  so it does not prove real clipboard behavior.
+- The stock SingleFile fixture's CSS hides a synthetic `.single-file-removed`
+  element in the viewer. No fixture with an actual removed element has been
+  verified against a stock SingleFile save, so that compatibility is not yet
+  established.
+- No changes were made to commons or the Main vault in the P3 work.
+
+### Next actions
+
+1. Resolve the iframe shortcut gap. Check supported Obsidian and browser
+   mechanisms before changing code; do not blindly forward synthetic events or
+   use undocumented keymap APIs, which could interfere with editing and native
+   shortcuts. The user specifically cautioned about focus, tabs, tab groups and
+   pop-outs; use commons for the window/leaf parts it owns. Add regression
+   coverage for the chosen solution, including a real keypress in the
+   disposable Obsidian instance and relevant pop-out/second-document cases.
+2. Verify real clipboard behavior for the copy shortcut when practical; the
+   browser test establishes the read-only, zero-write behavior, not physical
+   shortcut dispatch or the real system clipboard. If testing cannot safely
+   cover a case, state the remaining manual check.
+3. Determine whether a genuine stock SingleFile removed-element save can be
+   obtained and checked without changing the user's vault. The existing
+   synthetic CSS test does not establish that round trip. Avoid adding
+   removed-content behavior unless the evidence shows it is needed.
+4. After relevant changes, run the applicable checks and verify the built root
+   artifact. Keep [README.md](../README.md) and this handoff accurate about
+   unresolved limitations; do not claim P3 complete while iframe shortcuts
+   remain broken.
+
+## 2026-11-30 — Phase 5 in progress
+
+Annotation embeds now show the quote, its highlight color and an open button
+in reading mode and Live Preview. Reading mode uses the public Markdown
+post-processor; Live Preview observes the native embed within each editor.
+Unrelated embeds remain untouched. Snapshot text is projected without resource
+attributes before DOM parsing, and missing targets show an error. Real Obsidian
+confirmed both modes and opening the target on a disposable snapshot; recoloring
+its native highlight to pink also persisted. A later selection test copied a
+read-only link without changing the snapshot, then saved a green native
+highlight (`#hl=2`) and copied its link in editor mode. In a real pop-out, the
+sidebar showed both highlights and the backlink, filtering worked, and the
+embed rendered in Live Preview and reading mode and reopened the snapshot.
+Opening the embed's backlink source selected the Markdown reference but
+intermittently reported that the flash failed because the CodeMirror content
+element had zero width while the pop-out was opening. The flash now retries on
+the owning window for up to one second while the width is zero, stopping if the
+view or reference changes. Main-window and pop-out regression tests failed
+before the fix and pass afterward. A fresh pop-out selected the reference
+without an error, but the brief flash was not visually confirmed; check it
+manually before accepting the workflow. The approved HTML and Markdown fixtures
+and the accidental extra Markdown file were moved to trash and verified absent.
+The test pop-out was closed. Playwright wrote to the default `test-results/`
+directory and may have replaced previously untracked results; it was left
+untouched.
+
+The P2 annotation sidebar lists cached native highlights, notes and resolved
+backlinks with color indicators, text filtering, jumps and draggable links.
+Orphans remain visible and are never recreated; ambiguous or fuzzy candidate
+locations do not produce draggable links. Backlink double-click opens its
+source, or offers a menu for overlapping sources. The Markdown annotation-link
+workflow uses the explicit **Insert annotation link** command rather than an
+inline `EditorSuggest`, which conflicts with Obsidian's built-in wikilink
+suggester on the same `[[page.html#` trigger. The command opens the shared
+`ItemSuggestModal`, filters active cached selector records, and inserts the
+selected annotation subpath. `npm run test:obsidian` verifies the command in a
+disposable vault, as well as sidebar filtering and jumps, backlink opening,
+and drag-to-insert; all seven tests pass without touching Main. The browser
+tests also exercise the sidebar in light/dark themes at narrow and normal
+widths.
+
+The write-disabled path is now covered by a browser test that forces the gate
+off, copies a selection link, attempts edits and verifies zero writes.
+New sidebar/backlink pop-out tests fail against the pre-change view and pass
+with the current changes. The current `npm run build` and `npm run test:run`
+passed with 153 unit tests, and `npm run test:browser` passed 36 tests. The
+production bundle at the repository root was rebuilt and verified with the
+`HTML++ annotation unavailable:` fingerprint and a line-length-safe check for
+the bounded zero-width retry.
+After removing temporary flash diagnostics, the clean bundle was rebuilt,
+verified free of the diagnostic marker and reloaded in the Main vault.
+Obsidian's error buffer repeatedly reported `ResizeObserver loop completed
+with undelivered notifications` after reload; its source is not established.
+
+The existing selection links and backlink refresh remain read-only outside
+the editor. In editor mode, creating a highlight now also copies its native
+`#hl=` link. A highlight's context menu offers recolor, add/edit attached
+note, copy link, and delete. New attached notes use the native SingleFile
+reference on the first highlight fragment; actions on another fragment find
+the same note. Link-template presets are available alongside the custom
+template. The build passed with 143 unit tests, the browser suite passed 26
+tests, and the root `main.js` was rebuilt and verified. In Obsidian, a
+user-approved synthetic snapshot confirmed that the context menu adds a note
+to the first fragment, recognizes it from another fragment, and reports a
+copied link. The saved source had the matching native note reference. The
+disposable file was moved to the trash. Zotero displayed a synthetic fixture
+through a temporary linked attachment, which was moved to Zotero Trash and
+confirmed absent from Scratch. Chrome's stock SingleFile editor stalled while
+initializing on the synthetic fixture; an Edge attempt did not reach the
+editor. Both temporary browser windows were closed. A stock SingleFile
+edit/save/reopen check then succeeded on a stock-based synthetic fixture: the
+current HTML++ source patcher recolored highlight 1 pink, the stock SingleFile
+editor added an empty note and saved it, and the saved markup retained the pink
+highlight and both notes. HTML++ reopened the stock save and displayed the pink
+highlight and both notes. A second check used the live HTML++ editor to recolor
+the same stock-based fixture pink; stock SingleFile added an empty note and
+saved it, and HTML++ displayed both notes and the pink highlight after the
+stock-saved file replaced the disposable fixture. Zotero then displayed that
+same stock-saved file, including the pink highlight and both notes, through
+another approved temporary linked attachment. The attachment was moved to
+Zotero Trash and verified absent from Scratch. A usable stock-based synthetic
+fixture remains in the earlier session's files under
+`77e935e0-d1e7-4331-a9dc-546dab5608af` as
+`phase4-stock-based-roundtrip.html`. The newer session copies were removed, the
+approved temporary vault file was moved to trash, and no
+`Scratch/htmlpp-phase5-` fixtures remained in the vault.
+
+The vault audit found that Obsidian's workspace state changed during the live
+check and still contains a reference to the disposable file. The previous
+workspace contents were not captured, so the file was not reverted; concurrent
+changes cannot be ruled out.
+
+Phase 5 is not complete. Live re-testing after every change was replaced with
+cheaper automated guards (see "Testing strategy" in `AGENTS.md`): 20
+Playwright screenshot baselines cover the sidebar, embeds, notes and previews
+at both widths and themes, and `tests/view/stock-singlefile-roundtrip.test.ts`
+checks real stock SingleFile saves. EXPERIMENTAL `npm run test:obsidian`
+(about 5 seconds) runs the plugin in a separate throwaway Obsidian instance
+with a temporary vault and user-data folder, never the user's vault or
+`Obsidian.com`. Its instructions and the user-handoff workflow live only in
+`tests/obsidian-app/README.md`, deliberately not in `AGENTS.md`, until the user
+accepts the setup. It is opt-in and outside
+`build`, so commons consumer checks do not launch Obsidian. On this machine
+Windows refused file symlinks, so plugin files are hard-linked. The
+user should review the baseline images once in
+`tests/playwright/__screenshots__/`; that review accepts the embed/sidebar
+theme appearance. The pop-out embed-backlink flash is not re-checked live: its
+bounded retry is covered by pop-out regression tests in
+`tests/view/hover-preview.test.ts`, and a live pop-out already selected the
+reference correctly. Revisit it only if the user notices a missing flash.
+Obtain approval for specific disposable vault files before further live
+writes; leave existing vault files and settings untouched.
+
 ## 2026-11-30 — Phase 4 closed; next session starts Phase 5
 
 Phase 4 (safe SingleFile-native annotations and write-back) is closed and

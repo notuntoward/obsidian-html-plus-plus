@@ -115,6 +115,63 @@ describe("HTML snapshot hover preview", () => {
 		findEditor.mockRestore();
 	});
 
+	it.each(["main", "pop-out"])("waits for the Markdown editor to acquire a width in the %s document", async (location) => {
+		const frame = location === "pop-out" ? document.createElement("iframe") : null;
+		if (frame) document.body.append(frame);
+		const doc = frame?.contentDocument ?? document;
+		const win = doc.defaultView!;
+		const content = doc.createElement("div");
+		content.innerHTML = '<div class="cm-content"></div>';
+		doc.body.append(content);
+		const editorContent = content.querySelector<HTMLElement>(".cm-content")!;
+		let width = 0;
+		editorContent.getBoundingClientRect = vi.fn(() => ({ width }) as DOMRect);
+		const app = new App();
+		const file = new TFile();
+		const reference: LinkCache = {
+			link: "page.html#hl=1", original: "[[page.html#hl=1]]",
+			position: { start: { line: 0, col: 0, offset: 0 }, end: { line: 0, col: 18, offset: 18 } },
+		};
+		vi.mocked(openFileInLeaf).mockClear();
+		await openMarkdownReference(app, file, reference, 0, 1, win);
+		const leaf = app.workspace.getLeaf("tab");
+		const view = Object.create(MarkdownView.prototype) as MarkdownView;
+		Object.defineProperties(view, {
+			getMode: { value: () => "source" },
+			contentEl: { value: content },
+		});
+		Object.defineProperty(leaf, "view", { value: view });
+		const editor = {
+			getRange: vi.fn(() => reference.original),
+			setSelection: vi.fn(),
+			scrollIntoView: vi.fn(),
+			posToOffset: vi.fn(() => 0),
+		} as unknown as Editor;
+		const coords = { top: 10, bottom: 30, left: 20, right: 40 };
+		const cm = {
+			contentDOM: editorContent,
+			coordsAtPos: vi.fn(() => coords),
+			requestMeasure: vi.fn((request: { read: (view: EditorView) => typeof coords; write: (value: typeof coords) => void }) => {
+				request.write(request.read(cm));
+			}),
+		} as unknown as EditorView;
+		const findEditor = vi.spyOn(EditorView, "findFromDOM").mockReturnValue(cm);
+		const overlay = doc.createElement("div");
+		vi.mocked(flashEditorLine).mockImplementation(() => width ? overlay : null);
+		MockNotice.notices.length = 0;
+
+		await vi.mocked(openFileInLeaf).mock.calls[0][2]!.onReady!(leaf, editor);
+		await vi.waitFor(() => expect(cm.requestMeasure).toHaveBeenCalled());
+		width = 500;
+		await vi.waitFor(() => expect(overlay.classList.contains("hpp-markdown-flash")).toBe(true));
+		expect(MockNotice.notices).toHaveLength(0);
+
+		vi.mocked(flashEditorLine).mockReset().mockImplementation(() => document.createElement("div"));
+		findEditor.mockRestore();
+		content.remove();
+		frame?.remove();
+	});
+
 	it.each(["main", "pop-out"])("replaces the native file fallback in the %s document", async (location) => {
 		const app = new App();
 		const plugin = new TestPlugin(app, manifest);
