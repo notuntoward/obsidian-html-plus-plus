@@ -13,7 +13,7 @@ export function targetHighlightColor(host: HTMLElement): string {
 	return accent && win?.CSS?.supports("color", accent) ? accent : "#8b5cf6";
 }
 
-export function setDocumentHighlight(doc: Document | null | undefined, name: string, ranges: Range[]): boolean {
+export function setDocumentHighlight(doc: Document | null | undefined, name: string, ranges: Range[], priority = 0): boolean {
 	const win = doc?.defaultView;
 	if (!win || !win.CSS?.highlights || !win.Highlight) return false;
 	const registry = win.CSS.highlights as HighlightRegistry & {
@@ -22,7 +22,11 @@ export function setDocumentHighlight(doc: Document | null | undefined, name: str
 	};
 	if (typeof registry.set !== "function" || typeof registry.delete !== "function") return false;
 	if (ranges.length === 0) registry.delete(name);
-	else registry.set(name, new win.Highlight(...ranges));
+	else {
+		const highlight = new win.Highlight(...ranges);
+		highlight.priority = priority;
+		registry.set(name, highlight);
+	}
 	return true;
 }
 

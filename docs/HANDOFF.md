@@ -1,12 +1,134 @@
 # HTML++ handoff
 
-## 2026-12-01 — Next session: finish P3 acceptance
+## Next session — Phase 6, starting with basic Find
 
-Start here. Work in `C:\Users\scott\repos\obsidian-html-plus-plus` on branch
-`commons-adoption`. Phase 5 work and the new test setup are uncommitted on top
-of `99a6d7d`; preserve them and commit only when the user asks. The user
-approved all 22 screenshot baselines and requested P3; do not repeat accepted
-visual checks unless affected behavior changes.
+Phase 5 is accepted. The user confirmed the final pop-out double-click check:
+the Markdown reference flashes without the selection palette appearing.
+Do not repeat accepted Phase 5 checks unless affected behavior changes.
+
+Work in the original `C:\Users\scott\repos\obsidian-html-plus-plus` checkout
+on `commons-adoption`. The current README, handoff, source and test changes
+are uncommitted; preserve them and commit only when requested. The last build
+passed with 164 unit tests and the browser suite passed 42 tests. The verified
+root `main.js` has SHA-256
+`ca8892086913e6b6d3689521a958b90c35ae724461a24669f2ef5472e065b6b4`.
+These results predate only documentation changes; reuse them until relevant
+runtime or test inputs change.
+
+The user reports bugs in the existing rudimentary **Find in HTML view**
+function and wants Phase 6 to start by verifying it. The bugs are not yet
+specified or diagnosed. First inspect the existing standalone Find
+implementation, tests and prior handoff evidence; reproduce actual failures,
+including the relevant main-window and pop-out paths, and fix them with
+focused regression coverage. Ask for the specific failing behavior only if
+the evidence and a bounded reproduction cannot identify it. Keep this basic
+Find separate from the optional Incremental Search adapter.
+
+Then follow Phase 6 in [RECOVERY_PLAN.md](./RECOVERY_PLAN.md): check the
+original Incremental Search checkout and its applicable instructions, verify
+its backend selection and command routing against the marked HTML++ frame,
+and validate open-document search, read-only behavior, and pop-outs without
+changing existing Markdown/PDF search. Reuse commons for its owned areas and
+make cross-repository changes only when the verified integration requires
+them. Do not start Phase 7 capture or the unrequested backlink-promotion
+command as part of this phase.
+
+Never search for vaults or change vault links or settings. The experimental
+`test:obsidian` harness currently inspects the user's Main vault link by
+default; do not run it under the vault-independent rule unless that inspection
+is first made avoidable. Do not reload the user's Main instance.
+
+## 2026-12-01 — Selection palette on backlink double-click
+
+The user reported that the palette still appeared and supplied a screenshot.
+It was the selection palette, not the saved-highlight actions addressed below.
+The double-click selects a word, and the second mouse-up queues a selection
+update that reopens the palette. A handled backlink double-click now cancels
+that queued update, records the current selection, and hides both palettes.
+An actual browser double-click regression reproduces the reported palette,
+checks that the selected word remains available, and verifies that a normal
+double-click without a backlink still opens the palette. A second-document
+test covers cancellation in a pop-out. Both failed before this fix and passed
+after it. The user confirmed the final check in Obsidian.
+
+`npm run build` passed with 164 unit tests; `npm run test:browser` passed
+42 tests. The verified root `main.js` was built after
+2026-12-01T20:30:34.638Z and has SHA-256
+`ca8892086913e6b6d3689521a958b90c35ae724461a24669f2ef5472e065b6b4`.
+
+## 2026-12-01 — Backlink double-click and annotation actions
+
+The user confirmed the Markdown reference flashes in a pop-out, but reported
+that double-clicking its HTML highlight also opened the annotation color
+toolbar. Each click opens that toolbar in edit mode; a handled backlink
+double-click now hides it before opening the source or showing the source
+chooser. Single clicks and double-clicks without a backlink still open the
+annotation controls. A real browser double-click regression and a second-document
+unit test failed before this change and pass with it. The user reported that
+the palette still appeared; see the selection palette fix above.
+
+`npm run build` passed with 164 unit tests; `npm run test:browser` passed
+41 tests. The verified root `main.js` was built after
+2026-12-01T20:25:44.417Z and has SHA-256
+`42577015f73a85162900bc75144bc858c6c6910eebb597066d11dcde514787d3`.
+
+## 2026-12-01 — HTML link flash regression
+
+The user reported that opening an HTML highlight link from Markdown scrolls to
+the target but no longer visibly flashes it. A browser regression reproduced
+one concrete cause: if a backlink highlight is registered after navigation, it
+can paint over the temporary flash. The flash now uses a higher CSS Highlight
+priority than ordinary selection and backlink highlights. A screenshot
+comparison exercises `#hl=` navigation with that ordering and verifies the
+flash is visible and then clears. This test failed before the fix and passed
+after it. The user still saw no flash after that fix.
+
+A read-only live probe established that the affected link is a `#q=` quote
+link; a subsequent programmatic re-navigation confirmed that the updated flash
+was registered. Smooth scrolling and the fade nevertheless started
+simultaneously. A browser regression modeled the observed
+viewport and scroll distance: the flash's opacity had already fallen to about
+0.11 by the time the target was centered. Navigation now keeps smooth
+scrolling and starts the flash after scrolling settles. The regression checks
+both its opacity and rendered pixels; a pop-out-document test also checks that
+closing a view cancels pending flashes. Both were verified against the old
+timing and pass with the fix. The user confirmed the flash now works in
+Obsidian; the disposable Obsidian suite was not rerun for this change.
+
+Checks at that point: `npm run build` passed with 164 unit tests, and
+`npm run test:browser` passed 40 tests. The production artifact
+`C:\Users\scott\repos\obsidian-html-plus-plus\main.js` was built after
+2026-12-01T20:06:47.605Z and verified for the scroll-listener/centered-scroll
+fingerprint. Its SHA-256 is
+`aa76e428ac509d81dfa4f4dbfc10f1c904058965a20fe5e9e802e96c8b4251d7`.
+The user reloaded HTML++ and confirmed that the same Markdown-to-HTML link now
+flashes.
+
+## 2026-12-01 — Phase 5 accepted
+
+The original specification's P1 items are implemented: selection and
+templated links, link navigation and flash, and highlight context actions.
+The supported plain-HTML write workflow has passed a stock SingleFile and
+Zotero round trip. P2 sidebar, embed and picker behavior has browser and
+disposable-Obsidian coverage; the user approved the visual baselines. P3
+clipboard and hotkeys were confirmed by the user. The `.single-file-removed`
+test remains synthetic, but the user confirmed deleted content stays hidden.
+
+The user confirmed the separate pop-out Markdown reference flash and the
+subsequent double-click palette fix. Phase 5 is accepted. The disposable
+Obsidian harness currently inspects the user's
+Main vault link by default, so do not run it under the vault-independent
+rule without first making that inspection avoidable.
+
+## 2026-12-01 — P3 acceptance history
+
+Historical context. Work in `C:\Users\scott\repos\obsidian-html-plus-plus` on branch
+`commons-adoption`. P3 and Phase 5 work were committed at `a356c82`; subsequent
+flash and shortcut work remains uncommitted. Preserve it and commit only when
+the user asks. The user
+approved all 22 screenshot baselines and requested P3. P3's live acceptance is
+complete; do not repeat accepted visual or clipboard checks unless affected
+behavior changes.
 
 Testing has changed; do not repeat live UI checks the user already accepted:
 
@@ -24,63 +146,57 @@ Testing has changed; do not repeat live UI checks the user already accepted:
   "Real-Obsidian smoke test"). It is outside `build`, so commons consumer
   checks never start Obsidian. `HPP_REPORT_MAIN_CHANGES=1` adds an opt-in,
   report-only check that Main was not modified.
-- Last results: `npm run build` passed (161 unit tests), `npm run test:browser`
-  passed 38 tests, and `npm run test:obsidian` passed 10 tests. The browser
-  result predates only documentation and Obsidian-only test edits. The
-  annotation picker opens in a separate Obsidian modal window, so its live test
-  searches all Playwright pages rather than only the main window. Root
-  `main.js` was built at 2026-12-01 19:02 UTC and verified with
-  `No saved annotations to navigate.` (SHA-256 `6cdb29847564`).
+- Earlier P3 results: `npm run build` passed (163 unit tests),
+  `npm run test:browser` passed 38 tests, and `npm run test:obsidian` passed
+  12 tests. The disposable Obsidian result predates the flash-priority fix.
+  The annotation picker opens in a separate Obsidian modal window, so its live
+  test searches all Playwright pages rather than only the main window.
 
 P3 covers named light/dark colors and a default, assignable
 highlight/copy/navigation hotkeys, and read-only handling of SingleFile
 removed-content regions. The §8.6 backlink-promotion command is separate and
-has not been requested. Phase 5 remains open until P3 and the remaining
-acceptance checks are complete.
+has not been requested. P3 is complete: the user confirmed deleted/removed
+elements stay hidden in the HTML++ view, real clipboard paste preserves working
+selection links in notes, and assigned hotkeys work in both the Main window and
+pop-outs. README now reflects the iframe hotkey fix and the plain-HTML
+stock-SingleFile/Zotero compatibility scope.
 
 ### P3 implementation and remaining acceptance
 
+- A cross-document keydown bridge now forwards assigned hotkeys from the
+  snapshot iframe to the containing Obsidian window, while skipping composing
+  and editable controls. Disposable-Obsidian tests now cover navigation and
+  copy hotkeys while the iframe is focused; the copy test reads the real
+  clipboard and confirms the selection quote and link text.
+- Unit coverage now verifies the bridge's modifier preservation, pop-out
+  second-document behavior, and editable-control exclusion.
 - The four existing palette colors have assignable commands and a configurable
   default. Outside edit mode they create temporary quote links; in edit mode
   they save highlights. Copy link to selection is always read-only. Next and
   previous navigate saved highlights and anchored notes in document order,
   skip orphans, and wrap.
-- A disposable Obsidian probe found that after the first-run Settings window
-  is closed, an assigned shortcut works from the view header. When the snapshot
-  iframe has keyboard focus, its document receives the key events but the
-  containing document and Obsidian keymap do not, even though the HTML++ leaf
-  is active and the command is available. The first-run Settings window had
-  previously retained focus and confounded the tests; close it in the
-  disposable instance before testing. The header shortcut tests cover
-  navigation and selection retention; the latter stubs the copy operation,
-  so it does not prove real clipboard behavior.
 - The stock SingleFile fixture's CSS hides a synthetic `.single-file-removed`
-  element in the viewer. No fixture with an actual removed element has been
-  verified against a stock SingleFile save, so that compatibility is not yet
-  established.
+  element in the viewer. The user also confirmed in Main that deleting elements
+  in a stock SingleFile save leaves them hidden in the HTML++ view. Because no
+  dedicated stock-save fixture was created for the removed element, keep the
+  synthetic browser regression and the existing read-only hidden-element behavior.
 - No changes were made to commons or the Main vault in the P3 work.
 
 ### Next actions
 
-1. Resolve the iframe shortcut gap. Check supported Obsidian and browser
-   mechanisms before changing code; do not blindly forward synthetic events or
-   use undocumented keymap APIs, which could interfere with editing and native
-   shortcuts. The user specifically cautioned about focus, tabs, tab groups and
-   pop-outs; use commons for the window/leaf parts it owns. Add regression
-   coverage for the chosen solution, including a real keypress in the
-   disposable Obsidian instance and relevant pop-out/second-document cases.
-2. Verify real clipboard behavior for the copy shortcut when practical; the
-   browser test establishes the read-only, zero-write behavior, not physical
-   shortcut dispatch or the real system clipboard. If testing cannot safely
-   cover a case, state the remaining manual check.
-3. Determine whether a genuine stock SingleFile removed-element save can be
-   obtained and checked without changing the user's vault. The existing
-   synthetic CSS test does not establish that round trip. Avoid adding
-   removed-content behavior unless the evidence shows it is needed.
-4. After relevant changes, run the applicable checks and verify the built root
-   artifact. Keep [README.md](../README.md) and this handoff accurate about
-   unresolved limitations; do not claim P3 complete while iframe shortcuts
-   remain broken.
+1. Complete. The iframe shortcut gap is closed with the browser keydown bridge;
+   it uses the containing document/window and preserves Obsidian hotkey rebinding.
+   Disposable-Obsidian tests cover navigation and copy while the iframe is
+   focused, plus a second-document unit case and editable-control exclusion.
+2. Complete for the practical automated case. The disposable-Obsidian copy
+   hotkey test now reads the real clipboard. Browser coverage also establishes
+   read-only, zero-write behavior.
+3. Complete. The user confirmed in Main that deleted stock-SingleFile elements
+   remain hidden in HTML++, and no code change is warranted for removed regions.
+   The actual markup used by the user's deleted elements is unknown; the
+   synthetic `.single-file-removed` CSS guard is separate evidence.
+4. P3 and Phase 5 are closed. The pop-out Markdown backlink flash and
+   double-click palette fix were confirmed; do not repeat accepted checks.
 
 ## 2026-11-30 — Phase 5 in progress
 

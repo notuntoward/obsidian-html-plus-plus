@@ -25,6 +25,9 @@ declare global {
 			pauseNextWrite(): void;
 			waitUntilWritePaused(): Promise<void>;
 			resumeWrite(): void;
+			setBacklink(): void;
+			hideAnnotationActions(): void;
+			openedBacklinks(): number;
 		};
 	}
 }
@@ -42,6 +45,7 @@ const makeBundle = (writeEnabled: boolean): string => buildSync({
 				storage: new Map(),
 				pause: false,
 				writeCount: 0,
+				backlinkCount: 0,
 				ready: Promise.resolve(),
 				resume: () => {},
 				pauseNextWrite() {
@@ -50,6 +54,15 @@ const makeBundle = (writeEnabled: boolean): string => buildSync({
 				},
 				waitUntilWritePaused() { return state.ready; },
 				resumeWrite() { state.resume(); },
+				setBacklink() {
+					const doc = state.view.frame.contentDocument;
+					const range = doc.createRange();
+					range.selectNodeContents(doc.querySelector('[data-singlefile-highlight-id="1"]'));
+					state.view.hoverHighlights = [{ range }];
+					state.view.openBacklink = () => { state.backlinkCount++; };
+				},
+				hideAnnotationActions() { state.view.annotationToolbar.hide(); },
+				openedBacklinks() { return state.backlinkCount; },
 				mount(frame, source) {
 					state.source = source;
 					const file = { path: "test.html", basename: "test", stat: { size: source.length } };
@@ -145,6 +158,44 @@ const makeBundle = (writeEnabled: boolean): string => buildSync({
 }).outputFiles[0].text;
 const bundle = makeBundle(true);
 const disabledBundle = makeBundle(false);
+
+test("double-clicking a linked highlight opens its backlink without leaving annotation actions open", async ({ page }) => {
+	await page.setContent('<iframe sandbox="allow-same-origin"></iframe>');
+	await page.evaluate(() => {
+		Reflect.set(HTMLElement.prototype, "hide", function (this: HTMLElement) { this.hidden = true; });
+		Reflect.set(HTMLElement.prototype, "show", function (this: HTMLElement) { this.hidden = false; });
+		Reflect.set(HTMLElement.prototype, "empty", function (this: HTMLElement) { this.replaceChildren(); });
+		Reflect.set(HTMLElement.prototype, "createEl", function (this: HTMLElement, tag: string, options: {
+			text?: string;
+			attr?: Record<string, string>;
+		} = {}) {
+			const element = this.ownerDocument.createElement(tag);
+			element.textContent = options.text ?? "";
+			for (const [key, value] of Object.entries(options.attr ?? {})) element.setAttribute(key, value);
+			this.append(element);
+			return element;
+		});
+	});
+	await page.addScriptTag({ content: bundle });
+	const source = '<p><span class="single-file-highlight" data-singlefile-highlight-id="1">linked text</span> <span class="single-file-highlight" data-singlefile-highlight-id="2">unlinked text</span></p>';
+	await page.locator("iframe").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
+	const linked = page.frameLocator("iframe").locator('[data-singlefile-highlight-id="1"]');
+	await linked.waitFor();
+	await page.locator("iframe").evaluate((frame, html) => window.htmlEditorFlow.mount(frame as HTMLIFrameElement, html), source);
+	await page.evaluate(() => window.htmlEditorFlow.setBacklink());
+
+	const actions = page.getByRole("button", { name: "Change highlight to blue" });
+	await linked.click();
+	await expect(actions).toBeVisible();
+	await page.evaluate(() => window.htmlEditorFlow.hideAnnotationActions());
+	await linked.dblclick();
+	expect(await page.evaluate(() => window.htmlEditorFlow.openedBacklinks())).toBe(1);
+	await expect(actions).toBeHidden();
+
+	await page.frameLocator("iframe").locator('[data-singlefile-highlight-id="2"]').dblclick();
+	await expect(actions).toBeVisible();
+	expect(await page.evaluate(() => window.htmlEditorFlow.openedBacklinks())).toBe(1);
+});
 
 test("selection links work without writes while annotation editing is disabled", async ({ page }) => {
 	await page.setContent('<iframe sandbox="allow-same-origin"></iframe>');

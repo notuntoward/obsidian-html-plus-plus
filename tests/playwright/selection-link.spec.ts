@@ -9,6 +9,11 @@ declare global {
 			mount(frame: HTMLIFrameElement, toolbar: HTMLElement, external?: boolean): void;
 			flash(): void;
 			flashPersistent(): void;
+			navigate(subpath: string): void;
+			setBacklink(enabled: boolean): void;
+			setNavigableBacklink(): void;
+			openedBacklinks(): number;
+			selectedQuote(): string | undefined;
 			preview(root: HTMLElement, source: string, subpath: string): Promise<void>;
 			markdownPreview(root: HTMLElement): void;
 			sanitize(source: string): string | null;
@@ -27,6 +32,7 @@ const bundle = buildSync({
 			const state = {
 				copied: "",
 				view: null,
+				backlinkCount: 0,
 				sanitize(source) { return createSandboxedDocumentHtml(source, "example.html", DOMParser, () => null); },
 				mount(frame, toolbar, external = false) {
 					const view = new HtmlPlusPlusView(
@@ -59,6 +65,26 @@ const bundle = buildSync({
 					const range = doc.createRange();
 					range.selectNode(doc.querySelector(".single-file-highlight"));
 					state.view.scrollAndFlash(range, "blue");
+				},
+				setBacklink(enabled) {
+					const doc = state.view.frame.contentDocument;
+					const range = doc.createRange();
+					range.selectNode(doc.querySelector(".single-file-highlight, p"));
+					state.view.setHighlight("hpp-backlink-blue", enabled ? [range] : []);
+				},
+				setNavigableBacklink() {
+					const doc = state.view.frame.contentDocument;
+					const range = doc.createRange();
+					range.selectNodeContents(doc.querySelector("#linked"));
+					state.view.hoverHighlights = [{ range }];
+					state.view.openBacklink = () => { state.backlinkCount++; };
+				},
+				openedBacklinks() { return state.backlinkCount; },
+				selectedQuote() { return state.view.selectedQuote?.exact; },
+				navigate(subpath) {
+					state.view.frameReady = true;
+					state.view.pendingSubpath = subpath;
+					state.view.navigateToPendingSubpath();
 				},
 				async preview(root, source, subpath) {
 					const popover = { hoverEl: root };
@@ -108,6 +134,34 @@ test("preserves SingleFile's hidden removed-content styling in the read-only sna
 	await expect(removed).toHaveCount(1);
 	await expect(removed).toBeHidden();
 	await expect(removed).toHaveCSS("display", "none");
+});
+
+test("backlink double-click keeps the selection palette hidden without losing the selected word", async ({ page }) => {
+	await page.setContent('<div id="view"><iframe sandbox="allow-same-origin"></iframe><div id="toolbar" style="display:none"><button>Green</button></div></div>');
+	await page.evaluate(() => {
+		Reflect.set(HTMLElement.prototype, "hide", function (this: HTMLElement) { this.style.display = "none"; });
+		Reflect.set(HTMLElement.prototype, "show", function (this: HTMLElement) { this.style.display = ""; });
+	});
+	await page.addScriptTag({ content: bundle });
+	await page.locator("iframe").evaluate((frame: HTMLIFrameElement) => {
+		frame.srcdoc = '<p><span id="linked">favored</span> <span id="unlinked">ordinary</span></p>';
+	});
+	const linked = page.frameLocator("iframe").locator("#linked");
+	await linked.waitFor();
+	await page.evaluate(() => {
+		const frame = document.querySelector<HTMLIFrameElement>("iframe")!;
+		window.htmlSelectionTest.mount(frame, document.querySelector<HTMLElement>("#toolbar")!);
+		window.htmlSelectionTest.setNavigableBacklink();
+	});
+	await linked.dblclick();
+	await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 50)));
+	expect(await page.evaluate(() => window.htmlSelectionTest.openedBacklinks())).toBe(1);
+	expect(await page.evaluate(() => window.htmlSelectionTest.selectedQuote()?.trim())).toBe("favored");
+	await expect(page.locator("#toolbar")).toBeHidden();
+
+	await page.frameLocator("iframe").locator("#unlinked").dblclick();
+	await expect(page.locator("#toolbar")).toBeVisible();
+	expect(await page.evaluate(() => window.htmlSelectionTest.selectedQuote()?.trim())).toBe("ordinary");
 });
 
 for (const external of [false, true]) {
@@ -364,6 +418,13 @@ test("a persistent highlight visibly flashes and scrolls the actual target into 
 	await target.scrollIntoViewIfNeeded();
 	const before = await target.screenshot();
 	await page.evaluate(() => window.htmlSelectionTest.flashPersistent());
+	await expect.poll(() => page.locator("iframe").evaluate((frame: HTMLIFrameElement) => {
+		let found = false;
+		frame.contentDocument!.defaultView!.CSS.highlights.forEach((_highlight, name) => {
+			if (name === "hpp-flash-blue") found = true;
+		});
+		return found;
+	})).toBe(true);
 	const during = await target.screenshot();
 	expect(during.equals(before)).toBe(false);
 	await expect.poll(async () => (await target.screenshot()).equals(before), { timeout: 3000 }).toBe(true);
@@ -373,4 +434,87 @@ test("a persistent highlight visibly flashes and scrolls the actual target into 
 		const rect = el.getBoundingClientRect();
 		return Math.abs((rect.top + rect.bottom) / 2 - el.ownerDocument.defaultView!.innerHeight / 2);
 	})).toBeLessThan(10);
+});
+
+test("a linked highlight remains visibly flashing when backlinks resolve later", async ({ page }) => {
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await page.setContent('<iframe sandbox="allow-same-origin" style="width:600px;height:300px"></iframe><div id="toolbar"><button>Green</button></div>');
+	await page.addScriptTag({ content: bundle });
+	await page.locator("iframe").evaluate((frame: HTMLIFrameElement) => {
+		frame.srcdoc = '<span class="single-file-highlight single-file-highlight-blue" data-singlefile-highlight-id="1">persistent target</span>';
+	});
+
+	const target = page.frameLocator("iframe").locator(".single-file-highlight");
+	await target.waitFor();
+	await page.evaluate(() => {
+		const frame = document.querySelector<HTMLIFrameElement>("iframe")!;
+		window.htmlSelectionTest.mount(frame, document.querySelector<HTMLElement>("#toolbar")!);
+		window.htmlSelectionTest.setBacklink(true);
+	});
+	const before = await target.screenshot();
+	await page.evaluate(() => {
+		window.htmlSelectionTest.setBacklink(false);
+		window.htmlSelectionTest.navigate("#hl=1");
+	});
+	await expect.poll(() => page.locator("iframe").evaluate((frame: HTMLIFrameElement) => {
+		let found = false;
+		frame.contentDocument!.defaultView!.CSS.highlights.forEach((_highlight, name) => {
+			if (name === "hpp-flash-blue") found = true;
+		});
+		return found;
+	})).toBe(true);
+	await page.evaluate(() => window.htmlSelectionTest.setBacklink(true));
+	const during = await target.screenshot();
+	expect(during.equals(before), "The flash must remain visible over a late backlink highlight").toBe(false);
+	await expect.poll(async () => (await target.screenshot()).equals(before), { timeout: 3000 }).toBe(true);
+});
+
+test("a quote link remains visibly flashing when its distant target is centered", async ({ page }) => {
+	await page.setViewportSize({ width: 800, height: 900 });
+	await page.setContent('<iframe sandbox="allow-same-origin" style="width:600px;height:765px"></iframe><div id="toolbar"><button>Green</button></div>');
+	await page.addScriptTag({ content: bundle });
+	await page.locator("iframe").evaluate((frame: HTMLIFrameElement) => {
+		frame.srcdoc = '<div style="height:1405px"></div><p>persistent target</p><div style="height:1405px"></div>';
+	});
+	const target = page.frameLocator("iframe").locator("p");
+	await target.waitFor();
+	await page.evaluate(() => {
+		const frame = document.querySelector<HTMLIFrameElement>("iframe")!;
+		window.htmlSelectionTest.mount(frame, document.querySelector<HTMLElement>("#toolbar")!);
+		window.htmlSelectionTest.setBacklink(true);
+	});
+	await target.scrollIntoViewIfNeeded();
+	const before = await target.screenshot();
+	const result = await page.evaluate(async () => {
+		const frame = document.querySelector<HTMLIFrameElement>("iframe")!;
+		const doc = frame.contentDocument!;
+		const target = doc.querySelector("p")!;
+		const win = doc.defaultView!;
+		const isFlashing = () => {
+			let found = false;
+			win.CSS.highlights.forEach((_highlight, name) => {
+				if (name === "hpp-flash-blue") found = true;
+			});
+			return found;
+		};
+		win.scrollTo({ top: 0, behavior: "instant" });
+		window.htmlSelectionTest.navigate("#q=persistent%20target&p=&s=&color=blue");
+		const start = performance.now();
+		while (performance.now() - start < 2000) {
+			const rect = target.getBoundingClientRect();
+			if (Math.abs((rect.top + rect.bottom) / 2 - win.innerHeight / 2) < 12) {
+				for (let waited = 0; waited < 300 && !isFlashing(); waited += 10) {
+					await new Promise((resolve) => setTimeout(resolve, 10));
+				}
+				const registered = isFlashing();
+				const color = win.getComputedStyle(target, "::highlight(hpp-flash-blue)").backgroundColor;
+				return { registered, alpha: Number(/(?:\/|,) ([\d.]+)\)$/.exec(color)?.[1] ?? 0) };
+			}
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		}
+		return { registered: false, alpha: 0 };
+	});
+	expect(result.registered).toBe(true);
+	expect(result.alpha, "The target must still be visibly flashing after scrolling finishes").toBeGreaterThan(0.3);
+	expect((await target.screenshot()).equals(before), "The flash must change the rendered quote").toBe(false);
 });

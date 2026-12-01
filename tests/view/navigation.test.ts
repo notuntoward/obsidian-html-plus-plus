@@ -4,11 +4,46 @@ import { buildAnnotationSubpath } from "commons/links";
 import { MockMenu, MockNotice } from "commons/testing/obsidian-mock";
 import { createTextQuoteSelector } from "commons/text-anchor";
 import * as workspace from "commons/workspace";
-import { HtmlPlusPlusView } from "../../src/view/html-view";
+import { forwardIframeKeydown, HtmlPlusPlusView } from "../../src/view/html-view";
 import { createDocumentTextIndex } from "../../src/view/document-text";
 import { resolveSubpathRange, targetHighlightColor } from "../../src/view/navigation";
 
 describe("HTML++ quote navigation", () => {
+	it("forwards iframe keydown modifiers into a second containing document", () => {
+		const popout = document.implementation.createHTMLDocument("pop-out");
+		Object.defineProperty(popout, "defaultView", { value: { KeyboardEvent } });
+		let forwarded: KeyboardEvent | undefined;
+		popout.body.addEventListener("keydown", (event) => {
+			forwarded = event as KeyboardEvent;
+		});
+		const frame = document.implementation.createHTMLDocument("snapshot");
+		const event = new KeyboardEvent("keydown", {
+			key: "9",
+			code: "Digit9",
+			ctrlKey: true,
+			altKey: true,
+			bubbles: true,
+		});
+		frame.body.dispatchEvent(event);
+
+		expect(forwardIframeKeydown(popout, event)).toBe(true);
+		expect(forwarded?.key).toBe("9");
+		expect(forwarded?.ctrlKey).toBe(true);
+		expect(forwarded?.altKey).toBe(true);
+	});
+
+	it("does not forward keydown events from iframe editing controls", () => {
+		const popout = document.implementation.createHTMLDocument("pop-out");
+		Object.defineProperty(popout, "defaultView", { value: { KeyboardEvent } });
+		const frame = document.implementation.createHTMLDocument("snapshot");
+		const textarea = frame.createElement("textarea");
+		frame.body.append(textarea);
+		const event = new KeyboardEvent("keydown", { key: "b", ctrlKey: true, bubbles: true });
+		textarea.dispatchEvent(event);
+
+		expect(forwardIframeKeydown(popout, event)).toBe(false);
+	});
+
 	it("resolves the flash accent from the host's pop-out window", () => {
 		const popout = document.implementation.createHTMLDocument("pop-out");
 		const host = popout.createElement("div");
@@ -223,6 +258,44 @@ describe("HTML++ quote navigation", () => {
 		expect(clearTimeout).toHaveBeenCalledWith(42);
 	});
 
+	it("starts a pop-out flash after scrolling settles and cancels pending flashes on close", () => {
+		vi.useFakeTimers();
+		try {
+			const popout = document.implementation.createHTMLDocument("pop-out");
+			Object.defineProperty(popout, "defaultView", { value: window });
+			const frameDoc = document.implementation.createHTMLDocument("snapshot");
+			const target = frameDoc.createElement("p");
+			target.textContent = "target";
+			target.scrollIntoView = vi.fn();
+			frameDoc.body.append(target);
+			const frame = document.createElement("iframe");
+			Object.defineProperty(frame, "contentDocument", { value: frameDoc });
+			const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
+				settings: { linkTemplate: "{{link}}", debugLogging: false },
+			});
+			view.contentEl = popout.createElement("div");
+			view["frame"] = frame;
+			view["installFrameStyles"] = vi.fn();
+			const setHighlight = vi.fn(() => true);
+			view["setHighlight"] = setHighlight;
+			const range = frameDoc.createRange();
+			range.selectNodeContents(target);
+
+			view["scrollAndFlash"](range, "blue");
+			expect(setHighlight).not.toHaveBeenCalledWith("hpp-flash-blue", [range], 1);
+			vi.advanceTimersByTime(100);
+			expect(setHighlight).toHaveBeenCalledWith("hpp-flash-blue", [range], 1);
+
+			view["scrollAndFlash"](range, "blue");
+			setHighlight.mockClear();
+			view["clearFrameListeners"]();
+			vi.advanceTimersByTime(1000);
+			expect(setHighlight).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("tracks the Markdown sources of resolved backlink highlights", () => {
 		const view = new HtmlPlusPlusView(
 			new App().workspace.getLeaf("tab"),
@@ -349,15 +422,29 @@ describe("HTML++ quote navigation", () => {
 		const second = { ...first, sourcePath: "second.md" };
 		const open = vi.fn();
 		view["openBacklink"] = open;
+		const toolbar = doc.createElement("div");
+		toolbar.hide = vi.fn();
+		view["annotationToolbar"] = toolbar;
+		const selectionToolbar = doc.createElement("div");
+		selectionToolbar.hide = vi.fn();
+		view["toolbar"] = selectionToolbar;
+		const cancelSelection = vi.fn();
+		view["cancelSelectionTimer"] = cancelSelection;
+		view["updateSelectionToolbar"] = vi.fn();
 		view["hoverHighlights"] = [first];
 		view["bindFrameEvents"](doc, window);
 		const click = () => doc.dispatchEvent(new MouseEvent("dblclick", { clientX: 5, clientY: 5, cancelable: true }));
 
 		expect(click()).toBe(false);
+		expect(toolbar.hide).toHaveBeenCalledTimes(1);
+		expect(cancelSelection).toHaveBeenCalledOnce();
+		expect(view["updateSelectionToolbar"]).toHaveBeenCalledWith(doc, window);
+		expect(selectionToolbar.hide).toHaveBeenCalledOnce();
 		expect(open).toHaveBeenCalledWith(first);
 		view["hoverHighlights"] = [first, second];
 		MockMenu.last = null;
 		click();
+		expect(toolbar.hide).toHaveBeenCalledTimes(2);
 		const items = MockMenu.last?.items as Array<{ title: string; click: () => void }> | undefined;
 		expect(items?.map((item) => item.title)).toEqual(["first.md (line 5)", "second.md (line 5)"]);
 		items?.[1].click();

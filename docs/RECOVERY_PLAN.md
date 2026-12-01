@@ -258,7 +258,7 @@ HTML++, and Zotero opened the result. The production write gate is enabled;
 self-extracting archives remain read-only. Accepted residual risk: a UTF-8 BOM
 added by another program between HTML++'s binary read and its write could be
 dropped, because that final comparison is made on decoded strings. See
-[HANDOFF.md](./HANDOFF.md). Phase 4 is closed; Phase 5 is the next stage.
+[HANDOFF.md](./HANDOFF.md). Phase 4 is closed.
 
 ### Phase 5 — Annotation workflow and PDF++-style backlinks
 
@@ -280,10 +280,17 @@ persists compatible marks; every additional UI item in scope has its own
 acceptance check. Do not label the phase complete while requested P1 behavior
 is missing.
 
+**Status:** accepted by the user for the implemented P1–P3 scope. The
+separate backlink-promotion command was not requested. See
+[HANDOFF.md](./HANDOFF.md) for acceptance evidence and format limitations.
+
 ### Phase 6 — Incremental Search adapter (separate from basic Find)
 
 **Do**
 
+- Start by verifying and fixing the existing standalone Find in HTML view:
+  the user reports bugs, but has not yet specified them. Reproduce failures
+  and add focused regression coverage before changing the optional adapter.
 - Verify the current adapter against Incremental Search's actual backend
   selection and command routing. Reuse its policy and current-match behavior;
   do not create a parallel rich search UI in HTML++.

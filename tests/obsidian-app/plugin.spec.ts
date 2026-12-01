@@ -135,6 +135,22 @@ test("dispatches an assigned annotation hotkey from the view header", async () =
 	})).toBe(true);
 });
 
+test("dispatches an assigned annotation hotkey while the snapshot iframe has focus", async () => {
+	await openSnapshot();
+	await run.page.evaluate((id) => {
+		const app = (window as any).app;
+		app.setting.close();
+		app.hotkeyManager.setHotkeys(`${id}:next-annotation`, [{ modifiers: ["Ctrl", "Alt"], key: "7" }]);
+	}, PLUGIN_ID);
+	const frame = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe");
+	await frame.locator("body").click();
+	await run.page.keyboard.press("Control+Alt+7");
+	await expect.poll(() => frame.locator("body").evaluate((body) => {
+		const css = body.ownerDocument.defaultView?.CSS as (typeof CSS & { highlights?: { has(name: string): boolean } }) | undefined;
+		return css?.highlights?.has("hpp-flash-yellow") ?? false;
+	})).toBe(true);
+});
+
 test("keeps a snapshot selection available to a copy hotkey from the view header", async () => {
 	await openSnapshot();
 	await run.page.evaluate((id) => {
@@ -169,6 +185,37 @@ test("keeps a snapshot selection available to a copy hotkey from the view header
 		delete (window as any).app.workspace.activeLeaf.view.createSelectionLink;
 		delete (window as any).copiedSelection;
 	});
+});
+
+test("dispatches an assigned copy hotkey while the snapshot iframe has focus", async () => {
+	await openSnapshot();
+	await run.page.evaluate((id) => {
+		const app = (window as any).app;
+		app.setting.close();
+		app.hotkeyManager.setHotkeys(`${id}:copy-selection-link`, [{ modifiers: ["Ctrl", "Alt"], key: "6" }]);
+		const view = app.workspace.activeLeaf.view;
+		const doc = view.frame.contentDocument as Document;
+		const text = doc.querySelector('[data-singlefile-highlight-id="1"]')?.firstChild;
+		if (!text || text.nodeType !== Node.TEXT_NODE) throw new Error("The snapshot text is unavailable.");
+		const range = doc.createRange();
+		range.setStart(text, 0);
+		range.setEnd(text, text.textContent!.length);
+		const selection = doc.defaultView?.getSelection();
+		if (!selection) throw new Error("The snapshot selection is unavailable.");
+		selection.removeAllRanges();
+		selection.addRange(range);
+		doc.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+	}, PLUGIN_ID);
+	const frame = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe");
+	await frame.locator("body").click();
+	await run.page.keyboard.press("Control+Alt+6");
+	await expect.poll(() => run.page.evaluate(async () => {
+		try {
+			return await navigator.clipboard.readText();
+		} catch {
+			return "";
+		}
+	})).toContain("This domain");
 });
 
 test("filters and jumps to annotations, then opens a backlink on double-click", async () => {

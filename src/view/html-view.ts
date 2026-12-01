@@ -50,6 +50,7 @@ const VIEW_TYPE = "html-plus-plus";
 const PAGE_PREVIEW_SOURCE = "html-plus-plus";
 const DEFAULT_COLOR: HighlightColorName = "yellow";
 const FLASH_DURATION = 750;
+const SCROLL_SETTLE_MS = 100;
 const NOTE_SAVE_DEBOUNCE_MS = 750;
 const ANNOTATION_WRITES_READY: boolean = true;
 const EDITOR_UNAVAILABLE = "Annotation editing is unavailable until safe SingleFile writes are verified.";
@@ -99,6 +100,32 @@ function escapeWikiText(text: string): string {
 	return text.replace(/\\/g, "\\\\").replace(/[[\]|]/g, "\\$&");
 }
 
+export function forwardIframeKeydown(ownerDocument: Document, event: KeyboardEvent): boolean {
+	if (event.isComposing) return false;
+	const target = event.target as Element | null;
+	if (target?.closest?.("input, textarea, select, [contenteditable]:not([contenteditable='false'])")) return false;
+	const ownerWindow = ownerDocument.defaultView;
+	if (!ownerWindow) return false;
+	const ownerTarget = ownerDocument.activeElement ?? ownerDocument.body ?? ownerDocument.documentElement;
+	const KeyboardEventConstructor = ownerWindow.KeyboardEvent;
+	const forwarded = new KeyboardEventConstructor("keydown", {
+		key: event.key,
+		code: event.code,
+		location: event.location,
+		ctrlKey: event.ctrlKey,
+		shiftKey: event.shiftKey,
+		altKey: event.altKey,
+		metaKey: event.metaKey,
+		repeat: event.repeat,
+		bubbles: true,
+		cancelable: true,
+		composed: true,
+	});
+	const delivered = ownerTarget.dispatchEvent(forwarded);
+	if (forwarded.defaultPrevented) event.preventDefault();
+	return delivered;
+}
+
 export class HtmlPlusPlusView extends FileView {
 	readonly plugin: HtmlViewPlugin;
 	private frame: HTMLIFrameElement | null = null;
@@ -114,6 +141,7 @@ export class HtmlPlusPlusView extends FileView {
 	private frameCleanups: Array<() => void> = [];
 	private cancelSelectionTimer: (() => void) | null = null;
 	private cancelFlashTimer: (() => void) | null = null;
+	private cancelPendingFlash: (() => void) | null = null;
 	private flashAnimation: Animation | null = null;
 	private selectedRange: Range | null = null;
 	private selectedQuote: ReturnType<typeof createTextQuoteSelector> | null = null;
@@ -1146,6 +1174,9 @@ export class HtmlPlusPlusView extends FileView {
 			new Notice("HTML++ could not access the snapshot's containing window.");
 			return;
 		}
+		const onKeydown = (event: KeyboardEvent): void => {
+			forwardIframeKeydown(this.containerEl.ownerDocument, event);
+		};
 		const updateSelection = (): void => {
 			this.cancelSelectionTimer?.();
 			this.cancelSelectionTimer = setTimeoutIn(timerWindow, () => {
@@ -1154,16 +1185,18 @@ export class HtmlPlusPlusView extends FileView {
 			}, 0);
 		};
 		const onPointerMove = (event: PointerEvent): void => this.handleHover(event);
-		const onDoubleClick = (event: MouseEvent): void => this.handleBacklinkDoubleClick(event);
+		const onDoubleClick = (event: MouseEvent): void => this.handleBacklinkDoubleClick(event, doc, win);
 		const onPointerLeave = (): void => {
 			this.lastHoveredSubpath = "";
 		};
+		doc.addEventListener("keydown", onKeydown);
 		doc.addEventListener("mouseup", updateSelection);
 		doc.addEventListener("keyup", updateSelection);
 		doc.addEventListener("pointermove", onPointerMove);
 		doc.addEventListener("dblclick", onDoubleClick);
 		doc.addEventListener("pointerleave", onPointerLeave);
 		this.frameCleanups.push(
+			() => doc.removeEventListener("keydown", onKeydown),
 			() => doc.removeEventListener("mouseup", updateSelection),
 			() => doc.removeEventListener("keyup", updateSelection),
 			() => doc.removeEventListener("pointermove", onPointerMove),
@@ -1278,8 +1311,8 @@ export class HtmlPlusPlusView extends FileView {
 		});
 	}
 
-	private setHighlight(name: string, ranges: Range[]): boolean {
-		return setDocumentHighlight(this.frame?.contentDocument, name, ranges);
+	private setHighlight(name: string, ranges: Range[], priority = 0): boolean {
+		return setDocumentHighlight(this.frame?.contentDocument, name, ranges, priority);
 	}
 
 	private navigateToPendingSubpath(): void {
@@ -1302,39 +1335,59 @@ export class HtmlPlusPlusView extends FileView {
 		const start = range.startContainer;
 		const node = start.nodeType === Node.ELEMENT_NODE ? start.childNodes[range.startOffset] ?? start : start;
 		const target = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
-		target?.scrollIntoView({ block: "center", behavior: "smooth" });
 		const timerWindow = ownerWindow(this.contentEl);
-		if (!timerWindow) {
+		const doc = this.frame?.contentDocument;
+		if (!timerWindow || !doc) {
 			new Notice("HTML++ could not access the snapshot's containing window.");
 			return;
 		}
+		this.cancelPendingFlash?.();
+		this.cancelPendingFlash = null;
 		this.cancelFlashTimer?.();
 		this.cancelFlashTimer = null;
 		this.flashAnimation?.cancel();
 		this.flashAnimation = null;
-		const doc = this.frame?.contentDocument;
-		if (doc) this.installFrameStyles(doc);
-		const highlightName = `hpp-flash-${color}`;
 		for (const entry of HIGHLIGHT_PALETTE) {
 			this.setHighlight(`hpp-flash-${entry.name}`, []);
 		}
-		if (!this.setHighlight(highlightName, [range])) {
-			new Notice("This window does not support text highlights; the linked quote was found but cannot be flashed.");
-			return;
-		}
-		const root = doc?.documentElement;
-		if (root && typeof root.animate === "function" && !timerWindow.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-			this.flashAnimation = root.animate(
-				[{ "--hpp-navigation-flash-opacity": "0.55" }, { "--hpp-navigation-flash-opacity": "0" }],
-				{ duration: FLASH_DURATION, easing: "ease-out", fill: "forwards" },
-			);
-		}
-		this.cancelFlashTimer = setTimeoutIn(timerWindow, () => {
-			this.cancelFlashTimer = null;
-			this.setHighlight(highlightName, []);
-			this.flashAnimation?.cancel();
-			this.flashAnimation = null;
-		}, FLASH_DURATION);
+		let cancelSettle: (() => void) | null = null;
+		const cleanup = (): void => {
+			doc.removeEventListener("scroll", onScroll, true);
+			cancelSettle?.();
+			cancelSettle = null;
+			this.cancelPendingFlash = null;
+		};
+		const flash = (): void => {
+			cleanup();
+			if (this.frame?.contentDocument !== doc || !range.startContainer.isConnected) return;
+			this.installFrameStyles(doc);
+			const highlightName = `hpp-flash-${color}`;
+			if (!this.setHighlight(highlightName, [range], 1)) {
+				new Notice("This window does not support text highlights; the linked quote was found but cannot be flashed.");
+				return;
+			}
+			const root = doc.documentElement;
+			if (typeof root.animate === "function" && !timerWindow.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+				this.flashAnimation = root.animate(
+					[{ "--hpp-navigation-flash-opacity": "0.55" }, { "--hpp-navigation-flash-opacity": "0" }],
+					{ duration: FLASH_DURATION, easing: "ease-out", fill: "forwards" },
+				);
+			}
+			this.cancelFlashTimer = setTimeoutIn(timerWindow, () => {
+				this.cancelFlashTimer = null;
+				this.setHighlight(highlightName, []);
+				this.flashAnimation?.cancel();
+				this.flashAnimation = null;
+			}, FLASH_DURATION);
+		};
+		const onScroll = (): void => {
+			cancelSettle?.();
+			cancelSettle = setTimeoutIn(timerWindow, flash, SCROLL_SETTLE_MS);
+		};
+		this.cancelPendingFlash = cleanup;
+		doc.addEventListener("scroll", onScroll, true);
+		onScroll();
+		target?.scrollIntoView({ block: "center", behavior: "smooth" });
 	}
 
 	private refreshBacklinks(): void {
@@ -1458,13 +1511,18 @@ export class HtmlPlusPlusView extends FileView {
 				event.clientY >= rect.top && event.clientY <= rect.bottom));
 	}
 
-	private handleBacklinkDoubleClick(event: MouseEvent): void {
+	private handleBacklinkDoubleClick(event: MouseEvent, doc: Document, win: Window): void {
 		const target = event.target as Node | null;
 		if (target?.nodeType === Node.ELEMENT_NODE &&
 			(target as Element).closest("single-file-note, [data-hpp-ui]")) return;
 		const matches = this.backlinksAtPoint(event);
 		if (!matches.length) return;
 		event.preventDefault();
+		this.cancelSelectionTimer?.();
+		this.cancelSelectionTimer = null;
+		this.updateSelectionToolbar(doc, win);
+		this.toolbar?.hide();
+		this.annotationToolbar?.hide();
 		if (matches.length === 1) {
 			this.openBacklink(matches[0]);
 			return;
@@ -1529,6 +1587,8 @@ export class HtmlPlusPlusView extends FileView {
 	}
 
 	private clearFrameListeners(): void {
+		this.cancelPendingFlash?.();
+		this.cancelPendingFlash = null;
 		for (const cancel of this.noteSaveTimers.values()) cancel();
 		this.noteSaveTimers.clear();
 		this.cancelSelectionTimer?.();

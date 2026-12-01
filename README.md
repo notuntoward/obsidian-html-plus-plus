@@ -10,7 +10,7 @@ HTML++ opens `.html` and `.htm` files in a native Obsidian view. It renders a sa
 - Markdown links to an HTML snapshot show matching quote highlights when the snapshot is open. Backlinks are discovered from indexed Markdown links.
 - Use the view header's **Toggle annotations and backlinks** action or command to browse, filter, jump to, and drag links for annotations and backlinks. Missing native marks appear as orphans; a matching quote is only a candidate and never recreates a deleted mark. Ambiguous or unresolved candidates cannot be dragged.
 - In a Markdown editor, at `[[page.html#`, run **Insert annotation link** to choose active annotations cached from snapshots previously opened on this device. Double-clicking a backlink highlight opens its source; overlapping sources offer a choice.
-- The color-specific and default **Highlight selection**, **Copy link to selection**, and **Next/Previous saved annotation** commands can be assigned Obsidian hotkeys. These shortcuts currently do not fire while keyboard focus is inside the snapshot; click the view header first or use the command palette. Color commands follow the current edit mode; copying a selection always creates a read-only quote link. Navigation visits saved highlights and anchored notes in document order and wraps at either end.
+- The color-specific and default **Highlight selection**, **Copy link to selection**, and **Next/Previous saved annotation** commands can be assigned Obsidian hotkeys. Assigned shortcuts work from the view header and while keyboard focus is inside the snapshot, including in pop-out windows. Color commands follow the current edit mode; copying a selection always creates a read-only quote link. Navigation visits saved highlights and anchored notes in document order and wraps at either end.
 - Embed an annotation with `![[page.html#hl=...]]` or a quote link to display its text and an **Open annotation** button in reading and Live Preview modes.
 - Opening an annotation link briefly fades a translucent theme-accent highlight over its target; with reduced motion enabled, it stays steady until it clears.
 - Annotation previews identify their target and offer an open button that reuses an existing tab when possible, preferring the current window; a backlink preview also identifies the referring Markdown link.
@@ -37,7 +37,7 @@ Existing file switchers can still find HTML files by filename. For example, Quic
 
 Without Incremental Search, use the **Find in HTML view** command for basic literal search in the open snapshot. It uses the browser's native find in the sandboxed frame and does not provide wildcard matching or a vault-wide index.
 
-SingleFile edit/save compatibility remains unverified. See [docs/PLAN.md](docs/PLAN.md) and [docs/singlefile-format.md](docs/singlefile-format.md) for the evidence and remaining checks.
+Plain UTF-8 HTML snapshots with embedded resources have passed stock-SingleFile and Zotero round-trip checks. Sibling-asset layouts and self-extracting archives remain unsupported. See [docs/PLAN.md](docs/PLAN.md) and [docs/singlefile-format.md](docs/singlefile-format.md) for the compatibility evidence and limits.
 
 ## Capture pages
 
