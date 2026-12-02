@@ -13,6 +13,30 @@ function setEmptyViewRegistry(app: App): void {
 }
 
 describe("HTML++ plugin", () => {
+	it("reports opening and companion-note failures without losing the saved capture", async () => {
+		const app = new App();
+		const captured = { path: "page.html", basename: "page" } as TFile;
+		const create = vi.fn().mockResolvedValueOnce(captured).mockRejectedValueOnce(new Error("note failed"));
+		Object.defineProperty(app, "vault", { value: { adapter: { exists: async () => false }, create } });
+		const getLeaf = vi.spyOn(app.workspace, "getLeaf").mockImplementation(() => { throw new Error("tab failed"); });
+		MockNotice.notices.length = 0;
+		const plugin = new HtmlPlusPlusPlugin(app, {
+			id: "html-plus-plus", name: "HTML++", author: "test", version: "1.0.0",
+			minAppVersion: "1.14.0", description: "Test plugin",
+		});
+		plugin.settings.companionNote = true;
+
+		await plugin["captureUrl"]({ url: "https://example.com/", folder: "", filename: "page.html", content: "<html></html>" });
+
+		expect(plugin["lastCapturedFile"]).toBe(captured);
+		expect(getLeaf).toHaveBeenCalledWith("tab");
+		expect(MockNotice.notices.map((notice: { message: string }) => notice.message)).toEqual([
+			"Captured page: page.html",
+			"Page saved, but HTML++ could not create the companion note: Error: note failed",
+			"Page saved, but HTML++ could not open it: Error: tab failed",
+		]);
+	});
+
 	it("creates companion content before writing frontmatter, without overwriting it", async () => {
 		const app = new App();
 		const captured = { path: "captures/page.html", basename: "page" } as TFile;
@@ -250,6 +274,9 @@ describe("HTML++ plugin", () => {
 		const captureGroup = defs[1] as SettingDefinitionGroup;
 		expect(captureGroup.heading).toBe("Page capture");
 		expect(plugin.settings).toEqual(DEFAULT_SETTINGS);
+		expect(plugin.settings.autoPrepareCapture).toBe(false);
+		await tab.setControlValue("autoPrepareCapture", true);
+		expect(plugin.settings.autoPrepareCapture).toBe(true);
 
 		await tab.setControlValue("linkTemplate", "{{link}}");
 		expect(plugin.settings.linkTemplate).toBe("{{link}}");

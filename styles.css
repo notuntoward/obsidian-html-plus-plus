@@ -1,3 +1,63 @@
+.hpp-capture-status {
+	align-items: center;
+	color: var(--text-normal);
+	display: flex;
+	font-size: var(--font-ui-small);
+	font-weight: 500;
+	gap: var(--size-4-2);
+	line-height: 1.5;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.hpp-capture-status[hidden] {
+	display: none;
+}
+
+.hpp-capture-status-icon {
+	display: flex;
+	flex: 0 0 auto;
+}
+
+.hpp-capture-status-icon svg {
+	height: 1.1em;
+	width: 1.1em;
+}
+
+.hpp-capture-status[data-state="loading"] svg {
+	animation: hpp-capture-spin 1s linear infinite;
+}
+
+@keyframes hpp-capture-spin {
+	to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.hpp-capture-status[data-state="loading"] svg {
+		animation: none;
+	}
+}
+
+.hpp-capture-hint-line {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 0 var(--size-4-3);
+	margin-top: var(--size-4-4);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	line-height: 1.5;
+}
+
+.hpp-capture-hint {
+	white-space: nowrap;
+}
+
+.hpp-capture-hint-key {
+	color: var(--text-normal);
+	font-weight: var(--font-semibold);
+}
+
 .hpp-view {
 	container-type: inline-size;
 	display: flex;
@@ -373,4 +433,12 @@
 .hpp-draft-recovery button {
 	max-width: 100%;
 	white-space: normal;
+}
+.hpp-capture-webview {
+	position: fixed;
+	left: -20000px;
+	top: 0;
+	width: 1280px;
+	height: 800px;
+	pointer-events: none;
 }

@@ -1,6 +1,109 @@
 # HTML++ handoff
 
-## Next session — start Phase 7 (optional snapshot capture)
+## Next session — Phase 7b: complete capture compatibility
+
+Phase 7 is **not complete**. On 2026-12-02 the user confirmed Zotero can read
+an HTML++ capture; whether that check used a linked attachment was not stated.
+The stock SingleFile editor round trip on a newly captured file remains
+unverified. A Chrome UI attempt could not verify the new tab's identity and was
+stopped without editing or saving. Do not treat older stock-based fixture checks
+as proof for the new capture path.
+
+This checkout depends on `file:../obsidian-commons`, including the shared URL
+normalizer used by capture. The local `file:` dependency must be replaced with
+a released commons version before release or tagging.
+
+Two controlled disposable-Obsidian captures exposed concrete quality gaps:
+a cross-origin SVG served without CORS was replaced by `data:,`, and the
+cross-origin frame's content was absent. The opt-in cases in
+`tests/obsidian-app/plugin.spec.ts` reproduce these with
+`HPP_VERIFY_UNSUPPORTED_CAPTURE=1`; each currently fails at its content
+assertion. `removeFrames: true` removes even same-origin frames, while the
+capture fetch runs in the page and is subject to CORS. The HTML++ viewer also
+blocks nested frames. Upstream documents that cross-origin frames require its
+frame scripts in each frame, and restricted resources require an appropriate
+fetch implementation. Do not disable web security or give arbitrary page
+scripts access to privileged requests as a shortcut.
+
+Phase 7b is the user's requested intermediate phase: design and validate a
+secure, built-in integration for these gaps, then repeat the SingleFile editor
+and Zotero linked-attachment checks and the Phase 7 exit gate. Run each
+reproduction with `HPP_VERIFY_UNSUPPORTED_CAPTURE=1 npm run test:obsidian --
+--grep "preserves cross-origin-image in a saved capture"` or the corresponding
+`embedded-frame` test. Their current string assertions establish the losses;
+adapt them for valid embedded encodings while verifying actual offline rendering
+and the sandbox, not merely saved bytes. Do not silently broaden page privileges.
+Phase 8's narrow Saver
+check and release readiness follow only after that gate. Actual release assets
+and corresponding source still need verification before publication. User
+requested animation support in a later stage; do not make it a Phase 7b
+requirement or enable untrusted scripts.
+
+## Phase 7 — core prototype (2026-12-01, in progress)
+
+- Plotly animation article: both supplied snapshots contain static Plotly SVGs
+  but no animation frames. HTML++ restores missing SVG viewBoxes and constrains
+  fixed-width chart containers for display and new captures; it also resolves
+  in-page links within the snapshot instead of navigating its srcdoc to a blank
+  page. Offline checks showed all six plots fit at 600px and 1000px in both
+  supplied snapshots, and the section link worked. A fresh capture had 18 of 18
+  Plotly SVGs with viewBoxes. The live page exposes frame data, but capturing
+  and safely replaying it is not implemented; page scripts remain blocked.
+  The section link also passed in disposable Obsidian with the supplied snapshot;
+  the reported blank frame was caused by the live plugin still running the older
+  build. Reloading it restored the updated handler and an accessible frame.
+- HTTP(S) links open from the snapshot's containing window rather than
+  navigating its sandboxed frame. Disposable Obsidian checks cover Plotly's
+  Getting Started link without launching an external browser; real browser
+  opening and pop-out interaction still need a manual check.
+- BBC snapshot image regression: the viewer removes BBC's unavailable-image
+  overlays only when an embedded sibling image exists, without modifying an
+  existing snapshot; new captures remove just those overlay tags from the output.
+  Capture uses an off-screen desktop-size viewport for responsive images. The
+  previous capture displayed all 28 saved images offline after the viewer fix;
+  a fresh disposable capture contained 28 embedded images and no overlays.
+  Its first three image files matched the Zotero example's 1,376-pixel width.
+  Other resources and sites are not yet guaranteed equivalent to Zotero.
+- Snapshot Ctrl+C / Cmd+C stays in the iframe instead of being forwarded as an
+  Obsidian hotkey, so a conflicting editor shortcut cannot consume native copy.
+  An opt-in disposable-Obsidian test replaces the system clipboard to verify it.
+- The scriptless view suppresses standalone `noscript` JavaScript warnings
+  without modifying snapshots or removing fallback content; the supplied Strength
+  In Numbers snapshot was checked in disposable Obsidian. CSS animations remain
+  supported, but page scripts are still blocked. The active NYT iframe was
+  cross-origin; its content warning and authenticated capture remain unverified.
+- The capture command is named Save web page as HTML; its URL field uses the
+  shared Steady Links normalizer to accept `www.` URLs without a scheme.
+- Page preparation defaults to an explicit Prepare or Save action; a declarative
+  setting enables automatic preparation. The default capture folder setting and
+  capture dialog share the same folder suggester.
+- The capture dialog shows a loading indicator and a ready/error symbol, and
+  Enter accepts the form, waiting for preparation if necessary. Folder
+  suggestions receive Enter/Escape first. Successful captures open in a new
+  tab; opening and companion-note errors are reported separately from saving.
+- Capture saving now uses Obsidian's `vault.create` and its returned `TFile`,
+  rather than writing outside the vault API and immediately looking up a file
+  that the vault watcher might not yet have registered. A disposable Obsidian
+  regression checks the success notice, companion note, delayed lookup and
+  collision preservation.
+- The capture dialog now prepares the SingleFile HTML in memory before saving,
+  derives an editable filename from page metadata/title (hostname fallback),
+  and discards it on cancellation or URL changes. HTTP errors are reported
+  rather than saved. A disposable Obsidian probe of the user-supplied NYT URL
+  produced the expected title without the earlier separate-request 403 and
+  saved HTML in a throwaway vault; it did not verify complete article content
+  or authenticated browser sessions.
+- Replaced the `single-file-cli` runtime path with a disposable Electron
+  webview and an upstream `single-file-core` capture script embedded in
+  `main.js`, so stock Community Plugin installation needs no sidecar or setup.
+- The focused real-Obsidian capture case passes: it writes an `.html` file in
+  the throwaway vault after confirmation and preserves an existing collision.
+- Ordinary browser output and the HTML++ view are covered by the live check.
+  The user confirmed Zotero can read a capture. Stock SingleFile editor and
+  linked-attachment round trips remain unverified; frame and cross-origin
+  resource limitations are documented above.
+- Desktop/mobile support is not equivalent: the prototype is desktop-only and
+  requires no separate browser or CLI. Mobile remains unavailable.
 
 Phase 6a was accepted by the user on 2026-12-01 after the follow-up rounds
 below; its HTML++, Incremental Search and commons work is committed and pushed

@@ -9,6 +9,36 @@ import { createDocumentTextIndex } from "../../src/view/document-text";
 import { resolveSubpathRange, targetHighlightColor } from "../../src/view/navigation";
 
 describe("HTML++ quote navigation", () => {
+	it("opens snapshot web links in the containing pop-out window", () => {
+		const popout = document.implementation.createHTMLDocument("pop-out");
+		const open = vi.fn();
+		Object.defineProperty(popout, "defaultView", { value: { open } });
+		Object.defineProperty(popout, "activeElement", { value: popout.body });
+		vi.stubGlobal("activeDocument", popout);
+		vi.stubGlobal("activeWindow", popout.defaultView);
+		const frame = document.createElement("iframe");
+		document.body.append(frame);
+		const doc = frame.contentDocument!;
+		const win = doc.defaultView!;
+		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
+			settings: { linkTemplate: "{{link}}", debugLogging: false },
+		});
+		view.contentEl = popout.createElement("div");
+		const link = doc.createElement("a");
+		link.href = "https://example.test/guide";
+		doc.body.append(link);
+		try {
+			view["bindFrameEvents"](doc, win);
+			const click = new win.MouseEvent("click", { bubbles: true, cancelable: true });
+			expect(link.dispatchEvent(click)).toBe(false);
+			expect(open).toHaveBeenCalledWith("https://example.test/guide", "_blank", "noopener,noreferrer");
+		} finally {
+			view["clearFrameListeners"]();
+			vi.unstubAllGlobals();
+			frame.remove();
+		}
+	});
+
 	it("prepares and removes Obsidian focus helpers in a snapshot inside a pop-out", () => {
 		const popout = document.implementation.createHTMLDocument("pop-out");
 		const frame = document.createElement("iframe");
@@ -73,6 +103,44 @@ describe("HTML++ quote navigation", () => {
 		expect(forwarded?.key).toBe("9");
 		expect(forwarded?.ctrlKey).toBe(true);
 		expect(forwarded?.altKey).toBe(true);
+	});
+
+	it.each(["ctrlKey", "metaKey"] as const)("preserves native %s+C copying in a pop-out", (modifier) => {
+		const popout = document.implementation.createHTMLDocument("pop-out");
+		Object.defineProperty(popout, "defaultView", { value: { KeyboardEvent } });
+		Object.defineProperty(popout, "activeElement", { value: popout.body });
+		vi.stubGlobal("activeDocument", popout);
+		vi.stubGlobal("activeWindow", popout.defaultView);
+		try {
+			const forwarded = vi.fn((event: Event) => event.preventDefault());
+			popout.body.addEventListener("keydown", forwarded);
+			const frame = document.implementation.createHTMLDocument("snapshot");
+			const event = new KeyboardEvent("keydown", {
+				key: "c", [modifier]: true, bubbles: true, cancelable: true,
+			});
+			frame.body.dispatchEvent(event);
+
+			expect(forwardIframeKeydown(popout, event)).toBe(false);
+			expect(forwarded).not.toHaveBeenCalled();
+			expect(event.defaultPrevented).toBe(false);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it("still forwards modified copy-key shortcuts", () => {
+		const popout = document.implementation.createHTMLDocument("pop-out");
+		Object.defineProperty(popout, "defaultView", { value: { KeyboardEvent } });
+		const forwarded = vi.fn();
+		popout.body.addEventListener("keydown", forwarded);
+		const frame = document.implementation.createHTMLDocument("snapshot");
+		const event = new KeyboardEvent("keydown", {
+			key: "C", ctrlKey: true, shiftKey: true, bubbles: true,
+		});
+		frame.body.dispatchEvent(event);
+
+		expect(forwardIframeKeydown(popout, event)).toBe(true);
+		expect(forwarded).toHaveBeenCalledOnce();
 	});
 
 	it("does not forward keydown events from iframe editing controls", () => {

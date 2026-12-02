@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createSandboxedDocumentHtml } from "../../src/view/sandbox";
+import { removeObscuringImagePlaceholders } from "../../src/capture-image-placeholders";
 
 describe("HTML++ sandbox document preparation", () => {
 	it("blocks scripts and remote resources while resolving local sibling assets", () => {
@@ -33,5 +34,66 @@ describe("HTML++ sandbox document preparation", () => {
 
 		expect(new DOMParser().parseFromString(html ?? "", "text/html").querySelector('meta[http-equiv="refresh"]'))
 			.toBeNull();
+	});
+
+	it("makes dimensioned Plotly SVGs scalable without changing existing viewBoxes", () => {
+		const source = `<html><body>
+			<div style="width: 800px"><div class="plotly-graph-div">
+				<svg class="main-svg" width="800" height="400"></svg>
+				<svg class="main-svg" width="800" height="400" viewBox="1 2 3 4"></svg>
+				<svg class="main-svg" width="100%" height="400"></svg>
+			</div></div>
+			<svg class="main-svg" width="800" height="400"></svg>
+		</body></html>`;
+		const html = createSandboxedDocumentHtml(source, "page.html", window.DOMParser, () => null);
+		const parsed = new DOMParser().parseFromString(html ?? "", "text/html");
+		const svgs = parsed.querySelectorAll("svg");
+		expect(Array.from(svgs, (svg) => svg.getAttribute("viewBox"))).toEqual([
+			"0 0 800 400", "1 2 3 4", null, null,
+		]);
+		expect(parsed.querySelector<HTMLElement>(".plotly-graph-div")?.parentElement?.hasAttribute("data-hpp-responsive-plot"))
+			.toBe(true);
+		expect(parsed.querySelector("style[data-hpp-responsive-plot-style]")?.textContent)
+			.toContain("max-width: 100%");
+	});
+
+	it("suppresses standalone JavaScript warnings without removing fallback content", () => {
+		const source = `<html><body>
+			<noscript><style>#nojs-banner { position: fixed }</style><div id="nojs-banner">This site requires JavaScript to run correctly. Please <a href="https://example.com">turn on JavaScript</a> or unblock scripts</div></noscript>
+			<noscript><p>Please enable JavaScript to view this page.</p></noscript>
+			<noscript><p>This site requires JavaScript to run correctly. Please turn on JavaScript or unblock scripts</p><p>Article fallback content.</p></noscript>
+			<noscript><p>Please enable JavaScript to view this page.</p><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAUEBA=="></noscript>
+			<p>Article content.</p>
+		</body></html>`;
+		const html = createSandboxedDocumentHtml(source, "page.html", window.DOMParser, () => null);
+		const parsed = new DOMParser().parseFromString(html ?? "", "text/html");
+
+		expect(parsed.querySelector("#nojs-banner")).toBeNull();
+		expect(parsed.querySelectorAll("noscript")).toHaveLength(2);
+		expect(parsed.body.textContent).toContain("Article fallback content.");
+		expect(parsed.querySelector("noscript img")).not.toBeNull();
+		expect(parsed.body.textContent).toContain("Article content.");
+		expect(parsed.querySelector<HTMLMetaElement>('meta[http-equiv="Content-Security-Policy"]')?.content)
+			.toContain("script-src 'none'");
+	});
+
+	it("removes an unavailable-image overlay only when an embedded sibling exists", () => {
+		const html = createSandboxedDocumentHtml(`<html><body>
+			<div><img id="overlay" class="hide-when-no-script" aria-label="image unavailable"><img srcset="data:image/webp;base64,AAAA 1x"></div>
+			<div><img id="keep" class="hide-when-no-script" aria-label="image unavailable"><img src="https://example.com/image.jpg"></div>
+			<div><img id="keep-placeholder" class="hide-when-no-script" aria-label="image unavailable" src="data:image/svg+xml,placeholder"><img class="hide-when-no-script" aria-label="image unavailable" src="data:image/svg+xml,placeholder"></div>
+		</body></html>`, "page.html", window.DOMParser, () => null);
+		const parsed = new DOMParser().parseFromString(html ?? "", "text/html");
+		expect(parsed.querySelector("#overlay")).toBeNull();
+		expect(parsed.querySelector("#keep")).not.toBeNull();
+		expect(parsed.querySelector("#keep-placeholder")).not.toBeNull();
+	});
+
+	it("removes only the overlay bytes from captured HTML", () => {
+		const overlay = '<img class="hide-when-no-script" aria-label="image unavailable">';
+		const source = `<!-- Saved header -->\n<html><body>🎨<div>${overlay}<img src="data:image/webp;base64,AAAA"></div><p>unchanged</p></body></html>`;
+		expect(removeObscuringImagePlaceholders(source)).toBe(source.replace(overlay, ""));
+		expect(removeObscuringImagePlaceholders("<html><body>unchanged</body></html>"))
+			.toBe("<html><body>unchanged</body></html>");
 	});
 });

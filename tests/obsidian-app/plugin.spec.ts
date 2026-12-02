@@ -1,6 +1,7 @@
 // EXPERIMENTAL real-Obsidian checks; run with `npm run test:obsidian`.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
 import * as path from "node:path";
 import { chromium, expect, test } from "@playwright/test";
 import { launchObsidian, PLUGIN_ID, type ObsidianRun } from "./harness";
@@ -8,20 +9,93 @@ import { launchObsidian, PLUGIN_ID, type ObsidianRun } from "./harness";
 const REPO = path.resolve(__dirname, "..", "..");
 const COMMANDS = [
 	"recover-note-drafts", "find-in-html", "insert-annotation-link", "toggle-annotation-sidebar", "edit-html-annotations",
-	"undo-annotation-write", "save-page", "cancel-save-page", "reveal-last-capture",
+	"undo-annotation-write", "save-web-page-as-html", "cancel-save-page", "reveal-last-capture",
 	"highlight-selection-yellow", "highlight-selection-pink", "highlight-selection-blue", "highlight-selection-green",
 	"highlight-selection-default", "copy-selection-link", "next-annotation", "previous-annotation",
 ];
 
 let run: ObsidianRun;
+let captureServer: Server;
+let resourceServer: Server;
+let captureOrigin: string;
+let resourceOrigin: string;
+let pageLoads = 0;
 
 test.describe.configure({ mode: "serial" });
 test.beforeAll(async () => {
+	captureServer = createServer((request, response) => {
+		if (request.url === "/cross-origin-image") {
+			response.writeHead(200, { "content-type": "text/html" });
+			response.end(`<html><head><title>Cross origin image</title></head><body><img alt="Cross origin image" src="${resourceOrigin}/image.svg"></body></html>`);
+			return;
+		}
+		if (request.url === "/embedded-frame") {
+			response.writeHead(200, { "content-type": "text/html" });
+			response.end(`<html><head><title>Embedded frame</title></head><body><iframe title="Embedded article" src="${resourceOrigin}/frame" width="600" height="300"></iframe></body></html>`);
+			return;
+		}
+		if (request.url === "/plotly-svg") {
+			response.writeHead(200, { "content-type": "text/html" });
+			response.end('<html><head><title>Plot fixture</title><style>.main-svg{width:100%;height:auto}.plotly-graph-div{width:100%}</style></head><body><div style="width:800px"><div class="plotly-graph-div"><div class="svg-container" style="width:800px"><svg class="main-svg" width="800" height="400"><circle cx="760" cy="200" r="10"/></svg></div></div></div></body></html>');
+			return;
+		}
+		if (request.url === "/responsive-image") {
+			response.writeHead(200, { "content-type": "text/html" });
+			response.end('<html><head><title>Responsive image fixture</title></head><body><div style="position:relative"><img class="hide-when-no-script" aria-label="image unavailable" style="position:absolute" src="/small.svg"><picture><source media="(min-width: 1200px)" srcset="/large.svg"><img src="/small.svg"></picture></div></body></html>');
+			return;
+		}
+		if (request.url === "/large.svg" || request.url === "/small.svg") {
+			response.writeHead(200, { "content-type": "image/svg+xml" });
+			const width = request.url === "/large.svg" ? 1280 : 320;
+			response.end(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="100"><rect width="${width}" height="100" fill="green"/></svg>`);
+			return;
+		}
+		if (request.url === "/blocked") {
+			response.writeHead(403, { "content-type": "text/html" });
+			response.end("<title>Access denied</title>");
+			return;
+		}
+		if (request.url === "/slow") {
+			setTimeout(() => {
+				response.writeHead(200, { "content-type": "text/html" });
+				response.end("<html><head><title>Slow page</title></head><body>Capture fixture</body></html>");
+			}, 2500);
+			return;
+		}
+		if (request.url === "/page") pageLoads += 1;
+		response.writeHead(200, { "content-type": "text/html" });
+		response.end('<html><head><title>Browser title</title><meta property="og:title" content="Example Domain"></head><body>Capture fixture</body></html>');
+	});
+	await new Promise<void>((resolve, reject) => {
+		captureServer.once("error", reject);
+		captureServer.listen(0, "127.0.0.1", resolve);
+	});
+	const address = captureServer.address();
+	if (!address || typeof address === "string") throw new Error("Capture fixture server has no port.");
+	captureOrigin = `http://127.0.0.1:${address.port}`;
+	resourceServer = createServer((request, response) => {
+		if (request.url === "/image.svg") {
+			response.writeHead(200, { "content-type": "image/svg+xml" });
+			response.end('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><rect width="120" height="60" fill="blue"/></svg>');
+			return;
+		}
+		response.writeHead(200, { "content-type": "text/html" });
+		response.end("<html><body>Frame content from other origin</body></html>");
+	});
+	await new Promise<void>((resolve, reject) => {
+		resourceServer.once("error", reject);
+		resourceServer.listen(0, "127.0.0.1", resolve);
+	});
+	const resourceAddress = resourceServer.address();
+	if (!resourceAddress || typeof resourceAddress === "string") throw new Error("Resource fixture server has no port.");
+	resourceOrigin = `http://127.0.0.1:${resourceAddress.port}`;
 	run = await launchObsidian();
 	console.log(`[obsidian-app] plugin files linked by ${run.linkMode}`);
 });
 test.afterAll(async () => {
 	await run?.close();
+	await new Promise<void>((resolve, reject) => captureServer.close((error) => error ? reject(error) : resolve()));
+	await new Promise<void>((resolve, reject) => resourceServer.close((error) => error ? reject(error) : resolve()));
 });
 
 test("loads this checkout's build and registers its commands", async () => {
@@ -49,6 +123,538 @@ test("opens a stock SingleFile snapshot in the HTML++ view", async () => {
 	const view = run.page.locator(".workspace-leaf.mod-active .hpp-view");
 	await expect(view).toBeVisible();
 	await expect(view.frameLocator("iframe").locator(".single-file-highlight").first()).toBeVisible();
+});
+
+test("keeps section links in the snapshot in real Obsidian", async () => {
+	await run.page.evaluate(async () => {
+		const app = (window as any).app;
+		const file = await app.vault.create("Section links.html",
+			'<html><body><nav><a href="#section%20two"><span>Jump to section</span></a></nav><div style="height:1200px"></div><h2 id="section two">Target section</h2></body></html>');
+		await app.workspace.getLeaf(true).openFile(file);
+	});
+	const frame = run.page.frameLocator(".workspace-leaf.mod-active .hpp-view iframe");
+	await frame.getByText("Jump to section").click();
+	await expect(frame.getByRole("heading", { name: "Target section" })).toBeInViewport();
+	await expect(frame.getByRole("heading", { name: "Target section" })).toBeVisible();
+});
+
+test("opens web links without navigating the snapshot in real Obsidian", async () => {
+	await run.page.evaluate(async () => {
+		const app = (window as any).app;
+		const file = await app.vault.create("Web links.html",
+			'<html><body><a href="https://example.test/guide">Getting started</a><p>Snapshot content</p></body></html>');
+		await app.workspace.getLeaf(true).openFile(file);
+		(window as any).__hppOriginalOpen = window.open;
+		(window as any).__hppOpenedLinks = [];
+		window.open = ((url: string | URL | undefined, target?: string, features?: string) => {
+			(window as any).__hppOpenedLinks.push({ url, target, features });
+			return null;
+		}) as typeof window.open;
+	});
+	try {
+		const frame = run.page.frameLocator(".workspace-leaf.mod-active .hpp-view iframe");
+		await frame.getByText("Getting started").click();
+		expect(await run.page.evaluate(() => (window as any).__hppOpenedLinks)).toEqual([
+			{ url: "https://example.test/guide", target: "_blank", features: "noopener,noreferrer" },
+		]);
+		await expect(frame.getByText("Snapshot content")).toBeVisible();
+	} finally {
+		await run.page.evaluate(() => {
+			window.open = (window as any).__hppOriginalOpen;
+			Reflect.deleteProperty(window, "__hppOriginalOpen");
+			Reflect.deleteProperty(window, "__hppOpenedLinks");
+		});
+	}
+});
+
+test("probes section navigation in an explicitly supplied snapshot", async () => {
+	test.skip(!process.env.HPP_SNAPSHOT_PROBE_PATH, "Set HPP_SNAPSHOT_PROBE_PATH to check an explicitly supplied Plotly snapshot.");
+	await run.page.setViewportSize({ width: 1600, height: 900 });
+	const source = readFileSync(process.env.HPP_SNAPSHOT_PROBE_PATH!, "utf8");
+	await run.page.evaluate(async (html) => {
+		const app = (window as any).app;
+		const file = await app.vault.create("Navigation probe.html", html);
+		await app.workspace.getLeaf(true).openFile(file);
+	}, source);
+	const frame = run.page.frameLocator(".workspace-leaf.mod-active .hpp-view iframe");
+	const link = frame.locator('nav.--sidebar-body a[href="#animated-figures-in-dash"]');
+	await expect(link).toBeVisible();
+	await link.click();
+	await expect(frame.locator("#animated-figures-in-dash")).toBeInViewport();
+	await expect(frame.locator(".plotly-graph-div")).toHaveCount(6);
+	await run.page.evaluate(() => {
+		(window as any).__hppOriginalOpen = window.open;
+		(window as any).__hppOpenedLinks = [];
+		window.open = ((url: string | URL | undefined) => {
+			(window as any).__hppOpenedLinks.push(url);
+			return null;
+		}) as typeof window.open;
+	});
+	try {
+		await frame.locator("summary").filter({ hasText: "Quick Reference" }).click();
+		await frame.getByRole("link", { name: "Getting Started", exact: true }).click();
+		expect(await run.page.evaluate(() => (window as any).__hppOpenedLinks))
+			.toEqual(["https://plotly.com/python/getting-started"]);
+		await expect(frame.locator(".plotly-graph-div")).toHaveCount(6);
+	} finally {
+		await run.page.evaluate(() => {
+			window.open = (window as any).__hppOriginalOpen;
+			Reflect.deleteProperty(window, "__hppOriginalOpen");
+			Reflect.deleteProperty(window, "__hppOpenedLinks");
+		});
+	}
+});
+
+test("capture settings persist and configure preparation and the default folder", async () => {
+	await run.page.evaluate(async (id) => {
+		const app = (window as any).app;
+		await app.vault.createFolder("Settings captures");
+		app.setting.open();
+		app.setting.openTabById(id);
+	}, PLUGIN_ID);
+	let settingsPage = run.page;
+	await expect.poll(async () => {
+		for (const page of run.page.context().pages()) {
+			if (await page.getByLabel("Capture folder", { exact: true }).count()) {
+				settingsPage = page;
+				return true;
+			}
+		}
+		return false;
+	}).toBe(true);
+	const folder = settingsPage.getByLabel("Capture folder", { exact: true });
+	await expect(folder).toHaveValue("HTML++ Captures");
+	await folder.fill("Settings cap");
+	const suggestion = settingsPage.locator(".suggestion-item").filter({ hasText: "Settings captures" });
+	await expect(suggestion).toBeVisible();
+	await suggestion.click();
+	await expect.poll(() => run.page.evaluate((id) => (window as any).app.plugins.plugins[id].settings.captureFolder, PLUGIN_ID))
+		.toBe("Settings captures");
+	await folder.fill("Settings cap");
+	await expect(suggestion).toBeVisible();
+	await suggestion.click();
+	await expect(folder).toHaveValue("Settings captures");
+	await expect.poll(() => run.page.evaluate((id) => (window as any).app.plugins.plugins[id].settings.captureFolder, PLUGIN_ID))
+		.toBe("Settings captures");
+	const toggle = settingsPage.locator(".setting-item").filter({ hasText: "Prepare pages automatically" }).locator(".checkbox-container");
+	await toggle.click();
+	await expect.poll(() => run.page.evaluate(async (id) => (await (window as any).app.plugins.plugins[id].loadData()).autoPrepareCapture, PLUGIN_ID))
+		.toBe(true);
+	expect(await run.page.evaluate(async (id) => (await (window as any).app.plugins.plugins[id].loadData()).captureFolder, PLUGIN_ID))
+		.toBe("Settings captures");
+	await run.page.evaluate((id) => {
+		const app = (window as any).app;
+		app.setting.close();
+		Object.defineProperty(navigator.clipboard, "readText", { configurable: true, value: async () => "" });
+		app.commands.executeCommandById(`${id}:save-web-page-as-html`);
+	}, PLUGIN_ID);
+	let modalPage = run.page;
+	await expect.poll(async () => {
+		for (const page of run.page.context().pages()) {
+			if (await page.getByLabel("Page URL").count()) {
+				modalPage = page;
+				return true;
+			}
+		}
+		return false;
+	}).toBe(true);
+	await expect(modalPage.getByLabel("Destination folder")).toHaveValue("Settings captures");
+	await modalPage.getByLabel("Page URL").fill(`${captureOrigin}/settings`);
+	await expect(modalPage.getByLabel("Filename")).toHaveValue("Example Domain.html", { timeout: 20_000 });
+	await modalPage.getByRole("button", { name: "Cancel" }).click();
+	await run.page.evaluate(async (id) => {
+		const plugin = (window as any).app.plugins.plugins[id];
+		plugin.settings.captureFolder = "HTML++ Captures";
+		plugin.settings.autoPrepareCapture = false;
+		await plugin.saveSettings();
+		Reflect.deleteProperty(navigator.clipboard, "readText");
+	}, PLUGIN_ID);
+});
+
+test("capture command separates source, suggested destination, and editable filename", async () => {
+	test.setTimeout(90_000);
+	await run.page.evaluate(async (id) => {
+		const app = (window as any).app;
+		await app.vault.createFolder("Articles");
+		await app.vault.create("Articles/Example Domain.html", "existing content");
+		app.plugins.plugins[id].settings.companionNote = true;
+		Object.defineProperty(navigator.clipboard, "readText", {
+			configurable: true,
+			value: async () => "> quoted note",
+		});
+		app.commands.executeCommandById(`${id}:save-web-page-as-html`);
+	}, PLUGIN_ID);
+	let modalPage = run.page;
+	await expect.poll(async () => {
+		for (const page of run.page.context().pages()) {
+			if (await page.getByLabel("Page URL").count()) {
+				modalPage = page;
+				return true;
+			}
+		}
+		return false;
+	}).toBe(true);
+	const url = modalPage.getByLabel("Page URL");
+	const folder = modalPage.getByLabel("Destination folder");
+	const filename = modalPage.getByLabel("Filename");
+	await expect(url).toBeVisible();
+	await expect(url).toHaveValue("");
+	await expect(folder).toHaveValue("HTML++ Captures");
+	await url.fill(`${captureOrigin}/page`);
+	await modalPage.getByRole("button", { name: "Prepare" }).click();
+	await expect(filename).toHaveValue("Example Domain.html", { timeout: 20_000 });
+	await expect(modalPage.locator('.hpp-capture-status[data-state="ready"] svg')).toBeVisible();
+	expect(pageLoads).toBe(1);
+	expect(await run.page.evaluate(async () => (window as any).app.vault.adapter.exists("Articles/Example Domain-2.html"))).toBe(false);
+	await folder.fill("Art");
+	const suggestion = modalPage.locator(".suggestion-item").filter({ hasText: "Articles" });
+	await expect(suggestion).toBeVisible();
+	await folder.press("Escape");
+	await expect(url).toBeVisible();
+	await expect(suggestion).not.toBeVisible();
+	await folder.fill("Ar");
+	await folder.fill("Art");
+	await expect(suggestion).toBeVisible();
+	await folder.press("Enter");
+	await expect(folder).toHaveValue("Articles");
+	await expect(url).toBeVisible();
+	const beforeTabs = await run.page.evaluate(() => (window as any).app.workspace.getLeavesOfType("html-plus-plus").length);
+	await run.page.evaluate(() => {
+		const vault = (window as any).app.vault;
+		const lookup = vault.getAbstractFileByPath;
+		const create = vault.create;
+		let creating = false;
+		Reflect.set(window, "__hppRestoreLookup", () => {
+			vault.getAbstractFileByPath = lookup;
+			vault.create = create;
+		});
+		vault.create = async function (...args: unknown[]) {
+			creating = true;
+			try {
+				return await create.apply(this, args);
+			} finally {
+				creating = false;
+				vault.getAbstractFileByPath = lookup;
+				vault.create = create;
+			}
+		};
+		vault.getAbstractFileByPath = function (path: string) {
+			return !creating && path === "Articles/Example Domain-2.html" ? null : lookup.call(this, path);
+		};
+	});
+	await folder.press("Enter");
+	await expect.poll(() => run.page.evaluate(async () => {
+		const app = (window as any).app;
+		return await app.vault.adapter.exists("Articles/Example Domain-2.html");
+	}), { timeout: 30_000 }).toBe(true);
+	expect(await run.page.evaluate(async () => {
+		const app = (window as any).app;
+		return await app.vault.adapter.read("Articles/Example Domain.html");
+	})).toBe("existing content");
+	expect(await run.page.evaluate(async () => (window as any).app.vault.adapter.read("Articles/Example Domain-2.html"))).toContain("Capture fixture");
+	await expect.poll(
+		() => run.page.evaluate((id) => (window as any).app.plugins.plugins[id].lastCapturedFile?.path ?? null, PLUGIN_ID),
+		{ message: "Capture must register the saved file with Obsidian", timeout: 5000 },
+	).toBe("Articles/Example Domain-2.html");
+	await expect.poll(() => run.page.evaluate(() => (window as any).app.workspace.getActiveFile()?.path ?? null)).toBe("Articles/Example Domain-2.html");
+	await expect.poll(() => run.page.evaluate(() => (window as any).app.workspace.getLeavesOfType("html-plus-plus").length)).toBe(beforeTabs + 1);
+	await expect.poll(() => run.page.evaluate(async () => (window as any).app.vault.adapter.exists("Articles/Example Domain-2.md"))).toBe(true);
+	await expect.poll(async () => {
+		for (const page of run.page.context().pages()) {
+			if (await page.getByText("Captured page: Articles/Example Domain-2.html").count()) return true;
+		}
+		return false;
+	}).toBe(true);
+	expect(pageLoads).toBe(1);
+	await run.page.evaluate((id) => {
+		Reflect.deleteProperty(navigator.clipboard, "readText");
+		(window as any).app.plugins.plugins[id].settings.companionNote = false;
+		(window as any).__hppRestoreLookup();
+		Reflect.deleteProperty(window, "__hppRestoreLookup");
+	}, PLUGIN_ID);
+});
+
+test("choosing a folder cancels an Enter-queued save", async () => {
+	await run.page.evaluate(async (id) => {
+		const app = (window as any).app;
+		if (!app.vault.getAbstractFileByPath("Articles")) await app.vault.createFolder("Articles");
+		Object.defineProperty(navigator.clipboard, "readText", { configurable: true, value: async () => "" });
+		app.commands.executeCommandById(`${id}:save-web-page-as-html`);
+	}, PLUGIN_ID);
+	let modalPage = run.page;
+	await expect.poll(async () => {
+		for (const page of run.page.context().pages()) {
+			if (await page.getByLabel("Page URL").count()) {
+				modalPage = page;
+				return true;
+			}
+		}
+		return false;
+	}).toBe(true);
+	const folder = modalPage.getByLabel("Destination folder");
+	const url = modalPage.getByLabel("Page URL");
+	await folder.fill("Art");
+	await url.fill(`${captureOrigin}/slow`);
+	await url.press("Enter");
+	await expect(modalPage.getByRole("status")).toContainText("Will save when ready");
+	await folder.focus();
+	const suggestion = modalPage.locator(".suggestion-item").filter({ hasText: "Articles" });
+	await expect(suggestion).toBeVisible();
+	await suggestion.click();
+	await expect(modalPage.getByRole("status")).not.toContainText("Will save when ready");
+	await expect(modalPage.getByRole("status")).toHaveText("Page ready to save.", { timeout: 15_000 });
+	await expect(url).toBeVisible();
+	expect(await run.page.evaluate(async () => (window as any).app.vault.adapter.exists("Articles/Slow page.html"))).toBe(false);
+	await modalPage.getByRole("button", { name: "Cancel" }).click();
+	await run.page.evaluate(() => { Reflect.deleteProperty(navigator.clipboard, "readText"); });
+});
+
+test("does not overwrite a file created after capture name selection", async () => {
+	const result = await run.page.evaluate(async (id) => {
+		const app = (window as any).app;
+		const vault = app.vault;
+		const originalCreate = vault.create;
+		const path = "Capture race.html";
+		vault.create = async function (name: string, data: string, options: unknown) {
+			if (name === path) {
+				(window as any).require("fs").writeFileSync(vault.adapter.getFullPath(path), "existing content", { flag: "wx" });
+			}
+			return originalCreate.call(this, name, data, options);
+		};
+		try {
+			await app.plugins.plugins[id].captureUrl({ url: "https://example.com/", folder: "", filename: path, content: "new content" });
+			return {
+				content: (window as any).require("fs").readFileSync(vault.adapter.getFullPath(path), "utf8"),
+				lastPath: app.plugins.plugins[id].lastCapturedFile?.path ?? null,
+			};
+		} finally {
+			vault.create = originalCreate;
+		}
+	}, PLUGIN_ID);
+	expect(result.content).toBe("existing content");
+	expect(result.lastPath).not.toBe("Capture race.html");
+	await expect.poll(async () => {
+		for (const page of run.page.context().pages()) {
+			if (await page.getByText("HTML++ could not capture the page:", { exact: false }).count()) return true;
+		}
+		return false;
+	}).toBe(true);
+});
+
+test("reports HTTP errors without saving the error page", async () => {
+	await run.page.evaluate((id) => (window as any).app.commands.executeCommandById(`${id}:save-web-page-as-html`), PLUGIN_ID);
+	let modalPage = run.page;
+	await expect.poll(async () => {
+		for (const page of run.page.context().pages()) {
+			if (await page.getByLabel("Page URL").count()) {
+				modalPage = page;
+				return true;
+			}
+		}
+		return false;
+	}).toBe(true);
+	await modalPage.getByLabel("Page URL").fill(`${captureOrigin}/blocked`);
+	await modalPage.getByRole("button", { name: "Prepare" }).click();
+	await expect(modalPage.getByRole("status")).toContainText("HTTP 403", { timeout: 20_000 });
+	await expect(modalPage.locator('.hpp-capture-status[data-state="error"] svg')).toBeVisible();
+	await expect(modalPage.getByRole("button", { name: "Retry" })).toBeVisible();
+	await modalPage.getByLabel("Page URL").press("Escape");
+	await expect(modalPage.getByLabel("Page URL")).not.toBeVisible();
+	expect(await run.page.evaluate(async () => (window as any).app.vault.adapter.exists("HTML++ Captures/Access denied.html"))).toBe(false);
+});
+
+test("opens a saved capture in a new tab from a pop-out", async () => {
+	await run.page.evaluate(async () => {
+		const app = (window as any).app;
+		const leaf = app.workspace.getLeaf("window");
+		await leaf.openFile(app.vault.getAbstractFileByPath("Snapshot.html"));
+		app.workspace.setActiveLeaf(leaf, { focus: true });
+	});
+	let popout: typeof run.page | undefined;
+	await expect.poll(async () => {
+		for (const page of run.page.context().pages()) {
+			if (page !== run.page && await page.locator(".hpp-view iframe").count()) {
+				popout = page;
+				return true;
+			}
+		}
+		return false;
+	}).toBe(true);
+	if (!popout) throw new Error("The pop-out window did not open.");
+	await popout.bringToFront();
+	await popout.locator(".view-header-title-container").click();
+	await popout.evaluate(async (id) => {
+		await (window as any).app.plugins.plugins[id].captureUrl({
+			url: "https://example.com/", folder: "", filename: "Popout capture.html",
+			content: "<html><body>Popout capture</body></html>",
+		}, window);
+	}, PLUGIN_ID);
+	await expect(popout.frameLocator(".workspace-leaf.mod-active .hpp-view iframe").locator("body"))
+		.toContainText("Popout capture");
+	await popout.evaluate(() => (window as any).close());
+});
+
+test("captures the desktop-sized responsive image", async () => {
+	test.setTimeout(90_000);
+	await run.page.evaluate((id) => {
+		Object.defineProperty(navigator.clipboard, "readText", { configurable: true, value: async () => "" });
+		(window as any).app.commands.executeCommandById(`${id}:save-web-page-as-html`);
+	}, PLUGIN_ID);
+	let modalPage = run.page;
+	await expect.poll(async () => {
+		for (const page of run.page.context().pages()) {
+			if (await page.getByLabel("Page URL").count()) {
+				modalPage = page;
+				return true;
+			}
+		}
+		return false;
+	}).toBe(true);
+	await modalPage.getByLabel("Page URL").fill(`${captureOrigin}/responsive-image`);
+	await modalPage.getByRole("button", { name: "Prepare" }).click();
+	await expect(modalPage.getByLabel("Filename")).toHaveValue("Responsive image fixture.html", { timeout: 30_000 });
+	await modalPage.getByRole("button", { name: "Save", exact: true }).click();
+	const frame = run.page.frameLocator(".workspace-leaf.mod-active .hpp-view iframe");
+	const image = frame.locator("picture img");
+	await expect(image).toBeVisible();
+	await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1280);
+	const savedOverlay = await run.page.evaluate(async (id) => {
+		const app = (window as any).app;
+		const html = await app.vault.cachedRead(app.plugins.plugins[id].lastCapturedFile);
+		return !!new DOMParser().parseFromString(html, "text/html").querySelector('img[aria-label="image unavailable"]');
+	}, PLUGIN_ID);
+	expect(savedOverlay).toBe(false);
+	await run.page.evaluate(() => { Reflect.deleteProperty(navigator.clipboard, "readText"); });
+});
+
+for (const fixture of [
+	{ path: "cross-origin-image", title: "Cross origin image", expected: "data:image/svg+xml" },
+	{ path: "embedded-frame", title: "Embedded frame", expected: "Frame content from other origin" },
+]) {
+	test(`preserves ${fixture.path} in a saved capture`, async () => {
+		test.skip(process.env.HPP_VERIFY_UNSUPPORTED_CAPTURE !== "1",
+			"Known unsupported capture case; set HPP_VERIFY_UNSUPPORTED_CAPTURE=1 to reproduce the loss.");
+		test.setTimeout(90_000);
+		await run.page.evaluate((id) => {
+			Object.defineProperty(navigator.clipboard, "readText", { configurable: true, value: async () => "" });
+			(window as any).app.commands.executeCommandById(`${id}:save-web-page-as-html`);
+		}, PLUGIN_ID);
+		let modalPage = run.page;
+		try {
+			await expect.poll(async () => {
+				for (const page of run.page.context().pages()) {
+					if (await page.getByLabel("Page URL").count()) {
+						modalPage = page;
+						return true;
+					}
+				}
+				return false;
+			}).toBe(true);
+			await modalPage.getByLabel("Page URL").fill(`${captureOrigin}/${fixture.path}`);
+			await modalPage.getByRole("button", { name: "Prepare" }).click();
+			await expect(modalPage.getByLabel("Filename")).toHaveValue(`${fixture.title}.html`, { timeout: 30_000 });
+			await modalPage.getByRole("button", { name: "Save", exact: true }).click();
+			await expect.poll(() => run.page.evaluate((id) =>
+				(window as any).app.plugins.plugins[id].lastCapturedFile?.basename, PLUGIN_ID),
+			{ timeout: 30_000 }).toBe(fixture.title);
+			const html = await run.page.evaluate(async (id) => {
+				const app = (window as any).app;
+				return await app.vault.cachedRead(app.plugins.plugins[id].lastCapturedFile);
+			}, PLUGIN_ID);
+			expect(html).toContain(fixture.expected);
+		} finally {
+			await run.page.evaluate(() => { Reflect.deleteProperty(navigator.clipboard, "readText"); });
+		}
+	});
+}
+
+test("saves responsive Plotly SVG metadata", async () => {
+	test.setTimeout(90_000);
+	await run.page.evaluate((id) => {
+		Object.defineProperty(navigator.clipboard, "readText", { configurable: true, value: async () => "" });
+		(window as any).app.commands.executeCommandById(`${id}:save-web-page-as-html`);
+	}, PLUGIN_ID);
+	let modalPage = run.page;
+	await expect.poll(async () => {
+		for (const page of run.page.context().pages()) {
+			if (await page.getByLabel("Page URL").count()) {
+				modalPage = page;
+				return true;
+			}
+		}
+		return false;
+	}).toBe(true);
+	await modalPage.getByLabel("Page URL").fill(`${captureOrigin}/plotly-svg`);
+	await modalPage.getByRole("button", { name: "Prepare" }).click();
+	await expect(modalPage.getByLabel("Filename")).toHaveValue("Plot fixture.html", { timeout: 30_000 });
+	await modalPage.getByRole("button", { name: "Save", exact: true }).click();
+	await expect.poll(() => run.page.evaluate(async (id) => {
+		const app = (window as any).app;
+		const file = app.plugins.plugins[id].lastCapturedFile;
+		if (!file) return null;
+		const doc = new DOMParser().parseFromString(await app.vault.cachedRead(file), "text/html");
+		return {
+			viewBox: doc.querySelector(".plotly-graph-div svg.main-svg")?.getAttribute("viewBox"),
+			wrapper: doc.querySelector<HTMLElement>(".plotly-graph-div")?.parentElement?.hasAttribute("data-hpp-responsive-plot"),
+			inner: doc.querySelector(".plotly-graph-div .svg-container")?.hasAttribute("data-hpp-responsive-plot"),
+			style: doc.querySelector("style[data-hpp-responsive-plot-style]")?.textContent?.includes("max-width"),
+		};
+	}, PLUGIN_ID)).toEqual({ viewBox: "0 0 800 400", wrapper: true, inner: true, style: true });
+	await run.page.evaluate(() => { Reflect.deleteProperty(navigator.clipboard, "readText"); });
+});
+
+test("probes an explicitly requested capture URL in a disposable vault", async () => {
+	test.skip(!process.env.HPP_CAPTURE_PROBE_URL, "Set HPP_CAPTURE_PROBE_URL for an optional live capture probe.");
+	test.setTimeout(90_000);
+	await run.page.evaluate((id) => {
+		Object.defineProperty(navigator.clipboard, "readText", { configurable: true, value: async () => "" });
+		(window as any).app.commands.executeCommandById(`${id}:save-web-page-as-html`);
+	}, PLUGIN_ID);
+	let modalPage = run.page;
+	await expect.poll(async () => {
+		for (const page of run.page.context().pages()) {
+			if (await page.getByLabel("Page URL").count()) {
+				modalPage = page;
+				return true;
+			}
+		}
+		return false;
+	}).toBe(true);
+	await modalPage.getByLabel("Page URL").fill(process.env.HPP_CAPTURE_PROBE_URL!);
+	await modalPage.getByRole("button", { name: "Prepare" }).click();
+	const status = modalPage.getByRole("status");
+	await expect(status).toContainText(/Page ready to save|No page title found|Could not prepare page/, { timeout: 75_000 });
+	const statusText = await status.textContent();
+	const filename = await modalPage.getByLabel("Filename").inputValue();
+	console.log("[capture probe]", statusText, "filename:", filename);
+	if (statusText?.includes("Could not prepare page")) {
+		await modalPage.getByRole("button", { name: "Cancel" }).click();
+	} else {
+		await modalPage.getByRole("button", { name: "Save", exact: true }).click();
+		const path = `HTML++ Captures/${filename}`;
+		await expect.poll(
+			() => run.page.evaluate((id) => (window as any).app.plugins.plugins[id].lastCapturedFile?.path ?? null, PLUGIN_ID),
+			{ timeout: 30_000 },
+		).toBe(path);
+		const saved = await run.page.evaluate(async (capturePath) => {
+			const html = await (window as any).app.vault.adapter.read(capturePath);
+			const doc = new DOMParser().parseFromString(html, "text/html");
+			const images = Array.from(doc.querySelectorAll("img"));
+			const plotlySvgs = Array.from(doc.querySelectorAll(".plotly-graph-div svg.main-svg"));
+			return {
+				length: html.length, hasHtml: /<html\b/i.test(html), hasBody: /<body\b/i.test(html),
+				images: images.length,
+				embeddedImages: images.filter((image) => /^data:image\//i.test(image.getAttribute("src") || image.getAttribute("srcset") || "")).length,
+				unavailableOverlays: doc.querySelectorAll('img.hide-when-no-script[aria-label="image unavailable"]').length,
+				plotlySvgs: plotlySvgs.length,
+				responsivePlotlySvgs: plotlySvgs.filter((svg) => svg.hasAttribute("viewBox")).length,
+				constrainedPlotlyContainers: doc.querySelectorAll(".plotly-graph-div .svg-container[data-hpp-responsive-plot]").length,
+			};
+		}, path);
+		console.log("[capture probe saved]", saved);
+		expect(saved.hasHtml && saved.hasBody).toBe(true);
+	}
+	await run.page.evaluate(() => { Reflect.deleteProperty(navigator.clipboard, "readText"); });
 });
 
 test("opens, searches, and closes standalone Find in the main window", async () => {
@@ -354,6 +960,48 @@ test("keeps a snapshot selection available to a copy hotkey from the view header
 		delete (window as any).app.workspace.activeLeaf.view.createSelectionLink;
 		delete (window as any).copiedSelection;
 	});
+});
+
+test("copies selected snapshot text despite a conflicting Ctrl+C command", async () => {
+	test.skip(process.env.HPP_TEST_CLIPBOARD !== "1" || process.platform !== "win32",
+		"Set HPP_TEST_CLIPBOARD=1 on Windows to allow replacing the system clipboard.");
+	await openSnapshot();
+	await run.page.evaluate(() => {
+		const app = (window as any).app;
+		app.setting.close();
+		app.plugins.plugins["html-plus-plus"].addCommand({
+			id: "copy-probe", name: "Copy probe",
+			checkCallback: (checking: boolean) => { if (!checking) Reflect.set(window, "copyProbeFired", true); return true; },
+		});
+		app.hotkeyManager.setHotkeys("html-plus-plus:copy-probe", [{ modifiers: ["Ctrl"], key: "C" }]);
+		(window as any).require("electron").clipboard.writeText("HTML++ clipboard test sentinel");
+	});
+	await run.page.bringToFront();
+	const frame = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe");
+	await frame.getByText("documentation", { exact: true }).dblclick();
+	const selection = await frame.locator("body").evaluate((body) => body.ownerDocument.getSelection()?.toString());
+	if (!selection?.trim()) throw new Error("Mouse selection is empty.");
+	await run.page.keyboard.press("Control+C");
+	await expect.poll(() => run.page.evaluate(() => (window as any).require("electron").clipboard.readText()))
+		.toBe(selection);
+	expect(await run.page.evaluate(() => Reflect.get(window, "copyProbeFired"))).toBeUndefined();
+});
+
+test("hides standalone JavaScript warnings without changing the saved snapshot", async () => {
+	const source = '<html><body><p>Saved article content</p><noscript><style>#nojs-banner { position: fixed }</style><div id="nojs-banner">This site requires JavaScript to run correctly. Please <a href="https://example.com">turn on JavaScript</a> or unblock scripts</div></noscript></body></html>';
+	await run.page.evaluate(async (html) => {
+		const app = (window as any).app;
+		const file = await app.vault.create("Warning-probe.html", html);
+		await app.workspace.getLeaf(true).openFile(file);
+	}, source);
+	const frame = run.page.frameLocator(".workspace-leaf.mod-active .hpp-view iframe");
+	await expect(frame.getByText("Saved article content")).toBeVisible();
+	await expect(frame.locator("#nojs-banner")).toHaveCount(0);
+	const saved = await run.page.evaluate(async () => {
+		const app = (window as any).app;
+		return await app.vault.cachedRead(app.vault.getAbstractFileByPath("Warning-probe.html"));
+	});
+	expect(saved).toBe(source);
 });
 
 test("dispatches an assigned copy hotkey while the snapshot iframe has focus", async () => {

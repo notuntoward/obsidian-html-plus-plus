@@ -39,6 +39,7 @@ const bundle = buildSync({
 						{ app: { vault: { getName: () => "Test Vault" } } },
 						{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
 					);
+					view.app.workspace = { getActiveViewOfType: () => view };
 					view.frame = frame;
 					view.containerEl = frame.parentElement;
 					view.file = { path: external ? "file:C:/Examples/example.html" : "example.html", basename: "example" };
@@ -113,6 +114,120 @@ const bundle = buildSync({
 	format: "iife",
 	write: false,
 }).outputFiles[0].text;
+
+test("keeps in-page sidebar links inside the snapshot", async ({ page }) => {
+	await page.setContent('<div><iframe sandbox="allow-same-origin" style="width:500px;height:300px"></iframe><div id="toolbar"><button>Green</button></div></div>');
+	await page.addScriptTag({ content: bundle });
+	await page.locator("iframe").evaluate((frame: HTMLIFrameElement) => {
+		frame.srcdoc = '<nav><a href="#section%20two"><span>Jump</span></a></nav><div style="height:1000px"></div><h2 id="section two">Target</h2>';
+	});
+	const frame = page.frameLocator("iframe");
+	await frame.locator("h2").waitFor();
+	await page.evaluate(() => {
+		window.htmlSelectionTest.mount(document.querySelector("iframe")!, document.querySelector("#toolbar")!);
+	});
+	await frame.getByText("Jump").click();
+	await expect(frame.locator("h2")).toBeInViewport();
+	await expect(frame.locator("h2")).toHaveText("Target");
+});
+
+test("opens web links without navigating the snapshot", async ({ page }) => {
+	await page.route("https://example.test/**", (route) => route.abort());
+	await page.setContent('<div><iframe sandbox="allow-same-origin"></iframe><div id="toolbar"><button>Green</button></div></div>');
+	await page.addScriptTag({ content: bundle });
+	await page.locator("iframe").evaluate((frame: HTMLIFrameElement) => {
+		frame.srcdoc = '<a href="https://example.test/guide"><span>Getting started</span></a><p>Snapshot content</p>';
+	});
+	const frame = page.frameLocator("iframe");
+	await frame.getByText("Getting started").waitFor();
+	await page.evaluate(() => {
+		Reflect.set(window, "openedLinks", []);
+		Reflect.set(window, "open", (url: string, target: string, features: string) => {
+			(Reflect.get(window, "openedLinks") as Array<{ url: string; target: string; features: string }>).push({ url, target, features });
+			return null;
+		});
+		window.htmlSelectionTest.mount(document.querySelector("iframe")!, document.querySelector("#toolbar")!);
+	});
+	await frame.getByText("Getting started").click();
+	expect(await page.evaluate(() => Reflect.get(window, "openedLinks"))).toEqual([
+		{ url: "https://example.test/guide", target: "_blank", features: "noopener,noreferrer" },
+	]);
+	await expect(frame.getByText("Snapshot content")).toBeVisible();
+});
+
+for (const width of [320, 760]) {
+	test(`fits saved Plotly graphics at ${width}px`, async ({ page }) => {
+		await page.setContent(`<iframe sandbox="allow-same-origin" style="width:${width}px;height:500px"></iframe>`);
+		await page.addScriptTag({ content: bundle });
+		const rendered = await page.evaluate(() => window.htmlSelectionTest.sanitize(`
+			<html><head><style>.plotly-graph-div { width:100%;overflow:hidden }
+			svg.main-svg { width:100%;height:auto }</style></head><body>
+			<div style="width:800px"><div class="plotly-graph-div"><div class="svg-container" style="width:800px"><svg class="main-svg" width="800" height="400">
+				<circle id="far-edge" cx="760" cy="200" r="10"></circle>
+			</svg></div></div></div></body></html>
+		`));
+		await page.locator("iframe").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html!; }, rendered);
+		const svg = page.frameLocator("iframe").locator("svg.main-svg");
+		await expect(svg).toHaveAttribute("viewBox", "0 0 800 400");
+		expect(await svg.evaluate((element) => {
+			const bounds = element.getBoundingClientRect();
+			const point = element.querySelector("#far-edge")!.getBoundingClientRect();
+			return point.right <= bounds.right && point.left >= bounds.left;
+		})).toBe(true);
+	});
+}
+
+test("hides standalone no-JavaScript warnings while preserving scriptless animation", async ({ page }) => {
+	await page.setContent('<iframe sandbox="allow-same-origin"></iframe>');
+	await page.addScriptTag({ content: bundle });
+	const rendered = await page.evaluate(() => window.htmlSelectionTest.sanitize(`
+		<html><head><style>
+			@keyframes graph-motion { from { opacity: .2 } to { opacity: 1 } }
+			#graph { animation: graph-motion 1s linear infinite; }
+		</style></head><body>
+			<p id="graph">Animated graph</p>
+			<noscript><style>#nojs-banner { position: fixed }</style><div id="nojs-banner">This site requires JavaScript to run correctly. Please <a href="https://example.com">turn on JavaScript</a> or unblock scripts</div></noscript>
+			<noscript><p>Article fallback content.</p></noscript>
+			<script>window.pageScriptRan = true</script>
+		</body></html>
+	`));
+	expect(rendered).not.toBeNull();
+	await page.locator("iframe").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html!; }, rendered);
+	const frame = page.frameLocator("iframe");
+	await expect(frame.locator("#nojs-banner")).toHaveCount(0);
+	await expect(frame.locator("noscript")).toHaveCount(1);
+	expect(await frame.locator("noscript").evaluate((element) => element.innerHTML)).toContain("Article fallback content.");
+	const graph = frame.locator("#graph");
+	await expect.poll(() => graph.evaluate((element) => {
+		const animation = element.getAnimations()[0];
+		return typeof animation?.currentTime === "number" ? animation.currentTime : 0;
+	})).toBeGreaterThan(0);
+	expect(await graph.evaluate((element) => Reflect.get(element.ownerDocument.defaultView!, "pageScriptRan"))).toBeUndefined();
+});
+
+test("reveals embedded images obscured by unavailable-image placeholders", async ({ page }) => {
+	await page.setContent('<iframe sandbox="allow-same-origin" style="width:400px;height:300px"></iframe>');
+	await page.addScriptTag({ content: bundle });
+	const rendered = await page.evaluate(() => window.htmlSelectionTest.sanitize(`
+		<html><body><div style="position:relative">
+			<img class="hide-when-no-script" aria-label="image unavailable" style="position:absolute;width:100px;height:100px;background:red"
+				src='data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"></svg>'>
+			<img id="saved-image" width="100" height="100"
+				src='data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="green"/></svg>'>
+		</div>
+		<div><img id="missing-image" class="hide-when-no-script" aria-label="image unavailable" src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'/>"><img src=""></div>
+		</body></html>
+	`));
+	await page.locator("iframe").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html!; }, rendered);
+	const frame = page.frameLocator("iframe");
+	const image = frame.locator("#saved-image");
+	await expect(image).toBeVisible();
+	await expect.poll(() => image.evaluate((element) => {
+		const rect = element.getBoundingClientRect();
+		return element.ownerDocument.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2) === element;
+	})).toBe(true);
+	await expect(frame.locator("#missing-image")).toHaveCount(1);
+});
 
 test("preserves SingleFile's hidden removed-content styling in the read-only snapshot", async ({ page }) => {
 	const source = readFileSync("tests/fixtures/stock-singlefile/stock-resaved.html", "utf8");

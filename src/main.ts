@@ -10,16 +10,18 @@ import {
 } from "obsidian";
 import { readClipboardIn } from "commons/windows";
 import { HIGHLIGHT_PALETTE, type HighlightColorName } from "commons/color";
-import { getRegisteredViewType } from "commons/workspace";
+import { getRegisteredViewType, openFileInLeaf } from "commons/workspace";
 import {
-	buildSafeFilename,
 	CaptureUrlModal,
+	createCaptureFolderPicker,
+	type CaptureRequest,
+	type CaptureSession,
 	type CaptureWindow,
 	getAvailableCapturePath,
 	getFullCapturePath,
 	getActiveWebviewUrl,
+	prepareCapture,
 	revealInFileManager,
-	runCapture,
 } from "./capture";
 import { HtmlPlusPlusView, LINK_TEMPLATE_PRESETS, type LinkTemplatePreset } from "./view/html-view";
 import { openExternalAnnotation } from "./view/external-link";
@@ -37,6 +39,7 @@ export interface HtmlPlusPlusSettings {
 	defaultHighlightColor: HighlightColorName;
 	debugLogging: boolean;
 	captureFolder: string;
+	autoPrepareCapture: boolean;
 	companionNote: boolean;
 }
 
@@ -47,15 +50,17 @@ export const DEFAULT_SETTINGS: HtmlPlusPlusSettings = {
 	defaultHighlightColor: "yellow",
 	debugLogging: false,
 	captureFolder: "HTML++ Captures",
+	autoPrepareCapture: false,
 	companionNote: false,
 };
 
 export default class HtmlPlusPlusPlugin extends Plugin {
 	settings: HtmlPlusPlusSettings = { ...DEFAULT_SETTINGS };
-	private captureSession: { cancel: () => Promise<void> } | null = null;
+	private captureSession: CaptureSession | null = null;
 	private lastCapturedFile: TFile | null = null;
 
 	async onload(): Promise<void> {
+		this.register(() => { if (this.captureSession) void this.captureSession.cancel(); });
 		await this.loadSettings();
 		try {
 			if (readNoteDrafts(this.app).length) {
@@ -168,11 +173,11 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			},
 		});
 		this.addCommand({
-			id: "save-page",
-			name: "Save page with SingleFile",
+			id: "save-web-page-as-html",
+			name: "Save web page as HTML",
 			checkCallback: (checking) => {
 				if (!Platform.isDesktopApp) return false;
-				if (!checking) void this.savePage();
+				if (!checking) void this.saveWebPageAsHtml();
 				return true;
 			},
 		});
@@ -214,7 +219,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		await this.saveData(this.settings);
 	}
 
-	private async savePage(): Promise<void> {
+	private async saveWebPageAsHtml(): Promise<void> {
 		if (!Platform.isDesktopApp) {
 			new Notice("HTML++ page capture is available in the desktop app only.");
 			return;
@@ -229,18 +234,28 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			clipboardUrl = "";
 		}
 
-		const url = await new Promise<string | null>((resolve) => {
-			new CaptureUrlModal(this.app, activeUrl, clipboardUrl, resolve).open();
+		const request = await new Promise<CaptureRequest | null>((resolve) => {
+			new CaptureUrlModal(this.app, activeUrl, clipboardUrl, this.settings.captureFolder, this.settings.autoPrepareCapture, (url) => {
+				if (this.captureSession) void this.captureSession.cancel();
+				const session = prepareCapture(win, url);
+				this.captureSession = session;
+				void session.result.then(
+					() => { if (this.captureSession === session) this.captureSession = null; },
+					() => { if (this.captureSession === session) this.captureSession = null; },
+				);
+				return session;
+			}, resolve).open();
 		});
-		if (!url) return;
+		if (!request) return;
 
-		await this.captureUrl(url);
+		await this.captureUrl(request, win);
 	}
 
-	private async captureUrl(url: string): Promise<void> {
+	private async captureUrl(request: CaptureRequest, preferredWindow?: Window): Promise<void> {
 		let parsedUrl: URL;
+		let file: TFile;
 		try {
-			parsedUrl = new URL(url);
+			parsedUrl = new URL(request.url);
 		} catch {
 			new Notice("Enter a valid http:// or https:// page URL.");
 			return;
@@ -250,51 +265,31 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			return;
 		}
 
-		const win = activeWindow as CaptureWindow;
-		const folder = this.settings.captureFolder.trim().replace(/^\/+|\/+$/g, "");
-		if (!folder) {
-			new Notice("Configure a capture folder in HTML++ settings.");
-			return;
-		}
-		if (!(await this.app.vault.adapter.exists(folder))) {
-			await this.app.vault.adapter.mkdir(folder);
-		}
-
-		const filename = buildSafeFilename(parsedUrl);
-		const capturePath = await getAvailableCapturePath(this.app, folder, filename);
-		const fullFolderPath = getFullCapturePath(this.app, folder);
-		const outputFilename = capturePath.slice(capturePath.lastIndexOf("/") + 1);
-
-		new Notice("Capturing page with SingleFile...");
 		try {
-			this.captureSession = await runCapture(
-				win,
-				parsedUrl.toString(),
-				fullFolderPath,
-				outputFilename,
-				(session) => {
-					this.captureSession = session;
-				},
-			);
+			const folder = request.folder;
+			if (folder && !(await this.app.vault.adapter.exists(folder))) {
+				await this.app.vault.createFolder(folder);
+			}
+			const capturePath = await getAvailableCapturePath(this.app, folder, request.filename);
+			file = await this.app.vault.create(capturePath, request.content);
 		} catch (error) {
-			this.captureSession = null;
-			const message = String(error);
-			new Notice("HTML++ could not capture the page: " + message);
-			return;
-		}
-
-		this.captureSession = null;
-		const file = this.app.vault.getAbstractFileByPath(capturePath);
-		if (!(file instanceof TFile)) {
-			new Notice("SingleFile finished, but HTML++ could not open the captured file.");
+			new Notice("HTML++ could not capture the page: " + String(error));
 			return;
 		}
 		this.lastCapturedFile = file;
-
+		new Notice(`Captured page: ${file.path}`);
 		if (this.settings.companionNote) {
-			await this.createCompanionNote(file, parsedUrl);
+			try {
+				await this.createCompanionNote(file, parsedUrl);
+			} catch (error) {
+				new Notice("Page saved, but HTML++ could not create the companion note: " + String(error));
+			}
 		}
-		new Notice(`Captured page: ${capturePath}`);
+		try {
+			await openFileInLeaf(this.app, file, { newLeaf: "tab", reuseExisting: false, preferredWindow });
+		} catch (error) {
+			new Notice("Page saved, but HTML++ could not open it: " + String(error));
+		}
 	}
 
 	private async createCompanionNote(file: TFile, url: URL): Promise<void> {
@@ -404,8 +399,23 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 				items: [
 					{
 						name: "Capture folder",
-						desc: "Vault folder where HTML++ saves SingleFile captures.",
-						control: { type: "text", key: "captureFolder" },
+						desc: "Default vault folder for saved captures. Leave empty for the vault root.",
+						render: (setting) => {
+							const picker = createCaptureFolderPicker(
+								this.app, setting.controlEl, this.plugin.settings.captureFolder, "Capture folder",
+								(value) => {
+									void this.setControlValue("captureFolder", value).catch((error: unknown) => {
+										new Notice("HTML++ could not save the capture folder setting: " + String(error));
+									});
+								},
+							);
+							return () => picker.destroy();
+						},
+					},
+					{
+						name: "Prepare pages automatically",
+						desc: "Start loading a valid URL in the capture dialog without selecting Prepare. Websites may be contacted immediately.",
+						control: { type: "toggle", key: "autoPrepareCapture" },
 					},
 					{
 						name: "Create companion Markdown note",

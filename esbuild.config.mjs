@@ -10,6 +10,20 @@ if you want to view the source, please visit the github repository of this plugi
 
 const prod = process.argv[2] === "production";
 
+const captureBuild = await esbuild.build({
+	entryPoints: ["src/single-file-capture-entry.ts"],
+	bundle: true,
+	format: "iife",
+	globalName: "HTMLPlusPlusCapture",
+	target: "es2018",
+	logLevel: "info",
+	sourcemap: false,
+	treeShaking: true,
+	write: false,
+	minify: prod,
+});
+const captureBundle = captureBuild.outputFiles[0].text;
+
 const context = await esbuild.context({
 	banner: {
 		js: banner,
@@ -40,6 +54,9 @@ const context = await esbuild.context({
 	treeShaking: true,
 	outfile: "main.js",
 	minify: prod,
+	define: {
+		__HPP_CAPTURE_BUNDLE__: JSON.stringify(captureBundle),
+	},
 });
 
 if (prod) {

@@ -5,6 +5,7 @@ HTML++ opens `.html` and `.htm` files in a native Obsidian view. It renders a sa
 ## Current scope
 
 - HTML and embedded CSS are rendered in an iframe without script permission. Active scripts and remote resources are blocked.
+- In-page section links work inside the snapshot. Saved Plotly SVG charts are made responsive where possible, but JavaScript-dependent controls and animations do not run.
 - Selecting text exposes four highlight colors. Choosing one copies an Obsidian link with an exact quote and context anchor; the highlight is only shown in the current viewer and does not modify the HTML file.
 - For snapshots outside the vault, copied selection links use an HTML++ Obsidian URI and include the absolute file path. They require HTML++ to be enabled; Obsidian cannot update them when the external file moves or provide normal backlink previews for them.
 - Markdown links to an HTML snapshot show matching quote highlights when the snapshot is open. Backlinks are discovered from indexed Markdown links.
@@ -41,14 +42,19 @@ Plain UTF-8 HTML snapshots with embedded resources have passed stock-SingleFile 
 
 ## Capture pages
 
-Page capture is experimental and has not been verified in stock Obsidian. The current implementation depends on an external browser, so it does not yet meet the requirement to work from the community plugin alone. It is desktop-only and configured in **Settings -> HTML++**:
+Page capture is experimental and desktop-only. Embedded frames are removed, and some images and other resources hosted on another origin may be missing. Use the **Save web page as HTML** command to capture a page with a disposable Obsidian Electron webview and the bundled upstream `single-file-core` package. It does not launch a separate browser or require a CLI. Once HTML++ is available through Obsidian's Community Plugins settings, no extra download or setup will be needed.
 
-- **Capture folder** is a vault-relative folder.
+Configure it in **Settings -> HTML++**:
+
+- **Capture folder** is the default vault-relative folder; choose an existing folder or enter a new one.
+- **Prepare pages automatically** loads a valid URL as soon as it is entered or prefilled. It is off by default, so websites are not contacted until you choose **Prepare** or **Save**.
 - **Create companion Markdown note** adds source/frontmatter information for the capture.
 
-Use **Save page with SingleFile** to choose the URL. HTML++ prefers the active webview URL, otherwise it offers the clipboard URL, and can always accept a typed URL. Use **Cancel active page save** to stop a running process and **Reveal last capture in file manager** to open the saved HTML's location.
+Use **Save web page as HTML** to enter a web URL, then choose **Prepare** to load it without saving. Addresses beginning with `www.` are automatically given an `https://` prefix. HTML++ prepares the page in a hidden webview and suggests an editable filename from its metadata or title; if none is available, it suggests the hostname. Choose a destination folder and filename, then select **Save** to store the capture and open it in a new tab. Alternatively, **Save** starts preparation and saves when it finishes. Nothing is written before you save; **Cancel** discards the prepared page. The folder defaults to the setting above. A blocked or failed page reports an error and can be retried. The webview does not share your normal browser's login session, so some sites may still deny access. Use **Cancel active page save** to stop preparation and **Reveal last capture in file manager** to open the saved HTML's location.
 
-HTML++ currently bundles the upstream `single-file-cli` capture package and attempts to launch a browser. This approach and its distribution requirements are still under investigation.
+Press **Enter** to save. If preparation is still running, the save waits until it finishes; editing a field cancels that pending save. In the folder picker, **Enter** first selects an open suggestion, and **Escape** dismisses suggestions before closing the dialog.
+
+HTML++ ships the capture bundle inside the plugin. No browser extension or helper application is required.
 
 ### Zotero linked attachment workflow
 

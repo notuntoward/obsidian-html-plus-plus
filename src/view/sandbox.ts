@@ -1,3 +1,6 @@
+import { removeObscuringImagePlaceholders } from "../capture-image-placeholders";
+import { makePlotlySnapshotsResponsive } from "../plotly-snapshot";
+
 export type ResourcePathResolver = (vaultPath: string) => string | null;
 export type DomParserConstructor = new () => DOMParser;
 
@@ -7,6 +10,7 @@ const CSP =
 	"object-src 'none'; connect-src 'none'; script-src 'none'";
 const PLACEHOLDER_ORIGIN = "https://htmlpp.invalid";
 const RESOURCE_ATTRIBUTES = ["src", "href", "poster"] as const;
+const JAVASCRIPT_WARNING = /^(?:this (?:site|page|website) requires javascript(?: to (?:run|work)(?: correctly)?)?\.?(?: please (?:turn on|enable) javascript(?: or unblock scripts)?\.?)?|please enable javascript (?:in your browser settings|to (?:view|use) (?:this )?(?:page|site|website))\.?)$/i;
 
 function getBaseUrl(filePath: string): URL {
 	const segments = filePath.split("/");
@@ -47,10 +51,18 @@ export function createSandboxedDocumentHtml(
 	Parser: DomParserConstructor,
 	resolveResourcePath: ResourcePathResolver,
 ): string | null {
-	const parsed = new Parser().parseFromString(source, "text/html");
+	const parsed = new Parser().parseFromString(removeObscuringImagePlaceholders(source), "text/html");
 	if (parsed.documentElement.hasAttribute("data-sfz")) return null;
 
 	parsed.querySelectorAll('meta[http-equiv="refresh" i]').forEach((meta) => meta.remove());
+	makePlotlySnapshotsResponsive(parsed);
+	parsed.querySelectorAll("noscript").forEach((fallback) => {
+		if (fallback.querySelector("img, picture, svg, canvas, iframe, object, embed, video, audio, form, input, button, template")) return;
+		const textOnly = fallback.cloneNode(true) as HTMLElement;
+		textOnly.querySelectorAll("style, script").forEach((element) => element.remove());
+		const text = textOnly.textContent?.replace(/\s+/g, " ").trim() ?? "";
+		if (JAVASCRIPT_WARNING.test(text)) fallback.remove();
+	});
 	const baseUrl = getBaseUrl(filePath);
 	for (const attribute of RESOURCE_ATTRIBUTES) {
 		parsed.querySelectorAll(`[${attribute}]`).forEach((element) => {

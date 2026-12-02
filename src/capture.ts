@@ -1,45 +1,50 @@
-import { ButtonComponent, Modal, TextComponent, type App } from "obsidian";
+import { ButtonComponent, Modal, normalizePath, setIcon, type App } from "obsidian";
+import { applyModalAppearance, renderKeyHints } from "commons/modal";
+import { ValuePicker } from "commons/properties";
+import { normalizeUrl } from "commons/links";
 
 export interface CaptureSession {
+	result: Promise<PreparedCapture>;
 	cancel: () => Promise<void>;
 }
 
-interface SingleFileApi {
-	initialize: (options: Record<string, unknown>) => Promise<{
-		capture: (urls: Array<string | [string, Record<string, unknown>]>) => Promise<void>;
-		finish: () => Promise<void>;
-	}>;
-	closeBrowser: () => Promise<void>;
+export interface PreparedCapture {
+	title: string;
+	content: string;
 }
 
 export interface CaptureWindow extends Window {
 	require?: (moduleName: string) => unknown;
 }
 
-export function parseExtraArgs(value: string): string[] {
-	const args: string[] = [];
-	const re = /(?:[^\s"']+|"([^"]*)"|'([^']*)')+/g;
-	let match: RegExpExecArray | null;
-	while ((match = re.exec(value.trim())) !== null) {
-		args.push(match[1] ?? match[2] ?? match[0]);
+export interface CaptureRequest {
+	url: string;
+	folder: string;
+	filename: string;
+	content: string;
+}
+
+declare const __HPP_CAPTURE_BUNDLE__: string;
+
+export function parseCaptureUrl(value: string): URL | null {
+	const trimmed = value.trim();
+	if (!trimmed || /\s/.test(trimmed)) return null;
+	try {
+		const parsed = new URL(normalizeUrl(trimmed));
+		if (/^www\./i.test(trimmed) && parsed.hostname.toLowerCase() === "www.") return null;
+		return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed : null;
+	} catch {
+		return null;
 	}
-	return args;
 }
 
-export function buildCaptureArgs(extraArgs: string[], url: string, outputPath: string): string[] {
-	return [...extraArgs, url, outputPath];
-}
-
-export function buildSafeFilename(url: URL): string {
-	const host = url.hostname.replace(/[^a-z0-9.-]/gi, "-").replace(/^-+|-+$/g, "");
-	const slug = `${host || "page"}-${url.pathname.split("/").filter(Boolean).join("-")}`;
-	const safe = slug
-		.replace(/[^a-z0-9]+/gi, "-")
-		.replace(/^-+|-+$/g, "")
-		.slice(0, 180)
-		.replace(/[. ]+$/g, "");
-	const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-	return `${safe || "page"}-${stamp}.html`;
+export function filenameFromTitle(title: string): string {
+	const name = Array.from(title, (character) => character.charCodeAt(0) < 32 ? " " : character)
+		.join("").replace(/[<>:"/\\|?*]/g, " ").replace(/\s+/g, " ").trim()
+		.replace(/[. ]+$/g, "").slice(0, 180).replace(/[. ]+$/g, "");
+	if (!name) return "";
+	const safeName = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name) ? `_${name}` : name;
+	return /\.html$/i.test(safeName) ? safeName : `${safeName}.html`;
 }
 
 export async function getAvailableCapturePath(
@@ -51,9 +56,8 @@ export async function getAvailableCapturePath(
 	const base = dot > 0 ? filename.slice(0, dot) : filename;
 	const extension = dot > 0 ? filename.slice(dot) : "";
 	for (let index = 1; index < 10000; index += 1) {
-		const candidate = index === 1
-			? `${folder}/${filename}`
-			: `${folder}/${base}-${index}${extension}`;
+		const name = index === 1 ? filename : `${base}-${index}${extension}`;
+		const candidate = folder ? `${folder}/${name}` : name;
 		if (!(await app.vault.adapter.exists(candidate))) return candidate;
 	}
 	throw new Error("Could not find an available capture filename.");
@@ -80,90 +84,332 @@ export function getActiveWebviewUrl(win: Window): string {
 	return candidate.src ?? "";
 }
 
+export function createCaptureFolderPicker(
+	app: App,
+	container: HTMLElement,
+	value: string,
+	ariaLabel: string,
+	onChange: (value: string) => void,
+): ValuePicker {
+	const picker = new ValuePicker(app, container, {
+		suggestions: () => app.vault.getAllFolders(false).map((folder) => folder.path),
+		value,
+		multiple: false,
+		allowCreate: true,
+		confirmNewEntries: false,
+		suppressNewBadge: true,
+		ariaLabel,
+		placeholder: "Vault root",
+		onChange: (values) => onChange(values[0] ?? ""),
+	});
+	picker.inputEl.addEventListener("input", () => onChange(picker.inputEl.value));
+	return picker;
+}
+
 export class CaptureUrlModal extends Modal {
-	private input: TextComponent | null = null;
+	private urlInput: HTMLInputElement | null = null;
+	private filenameInput: HTMLInputElement | null = null;
+	private folderPicker: ValuePicker | null = null;
+	private errorEl: HTMLElement | null = null;
+	private titleStatus: HTMLElement | null = null;
+	private statusIcon: HTMLElement | null = null;
+	private statusText: HTMLElement | null = null;
+	private titleTimer: number | null = null;
+	private titleRequest = 0;
+	private filenameEdited = false;
+	private closed = false;
+	private initialUrl: string;
+	private session: CaptureSession | null = null;
+	private prepared: PreparedCapture | null = null;
+	private preparing = false;
+	private acceptWhenReady = false;
+	private saveButton: ButtonComponent | null = null;
 
 	constructor(
 		app: App,
 		activeUrl: string,
 		clipboardUrl: string,
-		private resolve: (url: string | null) => void,
+		private defaultFolder: string,
+		private autoPrepare: boolean,
+		private startCapture: (url: string) => CaptureSession,
+		private resolve: (request: CaptureRequest | null) => void,
 	) {
 		super(app);
-		this.setTitle("Save page with SingleFile");
-		this.input = null;
-		this.initialUrl = activeUrl || clipboardUrl;
+		this.setTitle("Save web page as HTML");
+		this.initialUrl = parseCaptureUrl(activeUrl)?.href ?? parseCaptureUrl(clipboardUrl)?.href ?? "";
 	}
 
-	private initialUrl: string;
-
 	onOpen(): void {
-		const { contentEl } = this;
-		contentEl.createEl("p", { text: "Page URL" });
-		this.input = new TextComponent(contentEl);
-		this.input.setPlaceholder("https://example.com");
-		this.input.setValue(this.initialUrl);
-		this.input.inputEl.addEventListener("keydown", (event) => {
-			if (event.key === "Enter") this.submit();
+		applyModalAppearance(this, { size: "standard" });
+		const field = (label: string): HTMLElement => {
+			const row = this.contentEl.createDiv({ cls: "commons-modal-field" });
+			row.createEl("label", { text: label });
+			return row.createDiv({ cls: "commons-modal-control" });
+		};
+		const urlControl = field("Page URL");
+		this.urlInput = urlControl.createEl("input", {
+			attr: { type: "url", placeholder: "https://example.com", "aria-label": "Page URL" },
 		});
-		new ButtonComponent(contentEl).setButtonText("Cancel").onClick(() => this.close());
-		new ButtonComponent(contentEl).setCta().setButtonText("Capture").onClick(() => this.submit());
+		this.urlInput.addClass("commons-modal-input");
+		this.urlInput.value = this.initialUrl;
+		this.titleStatus = urlControl.createDiv({ cls: "hpp-capture-status" });
+		this.titleStatus.setAttribute("role", "status");
+		this.statusIcon = this.titleStatus.createSpan({ cls: "hpp-capture-status-icon" });
+		this.statusIcon.setAttribute("aria-hidden", "true");
+		this.statusText = this.titleStatus.createSpan();
+		this.setStatus("idle");
+		this.urlInput.addEventListener("input", () => {
+			this.clearError();
+			this.scheduleTitle();
+		});
+
+		const folderControl = field("Destination folder");
+		this.folderPicker = createCaptureFolderPicker(this.app, folderControl, this.defaultFolder, "Destination folder", () => {
+			this.clearError();
+			this.cancelPendingAccept();
+		});
+
+		const filenameControl = field("Filename");
+		this.filenameInput = filenameControl.createEl("input", {
+			attr: { type: "text", placeholder: "Page title.html", "aria-label": "Filename" },
+		});
+		this.filenameInput.addClass("commons-modal-input");
+		this.filenameInput.addEventListener("input", () => {
+			this.filenameEdited = true;
+			this.clearError();
+			this.cancelPendingAccept();
+		});
+		this.contentEl.addEventListener("keydown", (event) => {
+			if (event.key !== "Enter" || event.isComposing || event.defaultPrevented) return;
+			if (event.target !== this.urlInput && event.target !== this.filenameInput &&
+				event.target !== this.folderPicker?.inputEl) return;
+			event.preventDefault();
+			this.submit();
+		});
+		this.errorEl = this.contentEl.createDiv({ cls: "commons-modal-error" });
+		this.errorEl.setAttribute("role", "alert");
+		const actions = this.contentEl.createDiv({ cls: "commons-modal-actions" });
+		new ButtonComponent(actions).setButtonText("Cancel").onClick(() => this.close());
+		if (!this.autoPrepare) {
+			new ButtonComponent(actions).setButtonText("Prepare").onClick(() => {
+				if (!parseCaptureUrl(this.urlInput?.value ?? "")) {
+					if (this.errorEl) this.errorEl.textContent = "Enter a valid http:// or https:// page URL.";
+					return;
+				}
+				this.clearError();
+				this.scheduleTitle(true);
+			});
+		}
+		this.saveButton = new ButtonComponent(actions).setCta().setButtonText("Save").onClick(() => this.submit());
+		renderKeyHints(this.contentEl.createDiv(), [[
+			{ key: "Tab", action: "next control" },
+			{ key: "Enter", action: "save or select folder" },
+			{ key: "Esc", action: "dismiss" },
+		]], "hpp-capture");
+		if (this.initialUrl) this.scheduleTitle();
+	}
+
+	private clearError(): void {
+		if (this.errorEl) this.errorEl.textContent = "";
+	}
+
+	private cancelPendingAccept(): void {
+		if (!this.acceptWhenReady) return;
+		this.acceptWhenReady = false;
+		this.setStatus("loading", "Preparing page for capture...");
+	}
+
+	private setStatus(state: "idle" | "loading" | "ready" | "error", text = ""): void {
+		if (!this.titleStatus || !this.statusIcon || !this.statusText) return;
+		this.titleStatus.hidden = state === "idle";
+		this.titleStatus.dataset.state = state;
+		this.statusText.textContent = text;
+		if (state !== "idle") {
+			setIcon(this.statusIcon, { loading: "loader-circle", ready: "circle-check", error: "circle-alert" }[state]);
+		}
+	}
+
+	private scheduleTitle(explicit = false): void {
+		const win = this.contentEl.ownerDocument.defaultView;
+		if (!win) return;
+		if (this.titleTimer !== null) win.clearTimeout(this.titleTimer);
+		this.titleTimer = null;
+		if (this.session) void this.session.cancel();
+		this.session = null;
+		this.prepared = null;
+		this.preparing = false;
+		this.acceptWhenReady = false;
+		this.saveButton?.setButtonText("Save");
+		const request = ++this.titleRequest;
+		const url = parseCaptureUrl(this.urlInput?.value ?? "");
+		if (!this.filenameEdited && this.filenameInput) this.filenameInput.value = "";
+		this.setStatus("idle");
+		if (!url || (!this.autoPrepare && !explicit)) return;
+		this.setStatus("loading", "Preparing page for capture...");
+		if (explicit) {
+			void this.loadTitle(url.href, request);
+			return;
+		}
+		this.titleTimer = win.setTimeout(() => {
+			this.titleTimer = null;
+			void this.loadTitle(url.href, request);
+		}, 500);
+	}
+
+	private async loadTitle(url: string, request: number): Promise<void> {
+		this.preparing = true;
+		this.setStatus("loading", this.acceptWhenReady
+			? "Preparing page for capture... Will save when ready."
+			: "Preparing page for capture...");
+		try {
+			const session = this.startCapture(url);
+			this.session = session;
+			const prepared = await session.result;
+			if (this.closed || request !== this.titleRequest) return;
+			this.session = null;
+			this.preparing = false;
+			this.prepared = prepared;
+			const filename = filenameFromTitle(prepared.title) || filenameFromTitle(new URL(url).hostname);
+			if (!this.filenameEdited && this.filenameInput) this.filenameInput.value = filename;
+			this.setStatus("ready", prepared.title ? "Page ready to save." : "No page title found; review the suggested filename.");
+			if (this.acceptWhenReady) {
+				this.acceptWhenReady = false;
+				this.submit();
+			}
+		} catch (error) {
+			if (this.closed || request !== this.titleRequest) return;
+			this.session = null;
+			this.preparing = false;
+			this.acceptWhenReady = false;
+			this.saveButton?.setButtonText("Retry");
+			this.setStatus("error", `Could not prepare page: ${String(error)}`);
+		}
 	}
 
 	onClose(): void {
+		this.closed = true;
+		const win = this.contentEl.ownerDocument.defaultView;
+		if (win && this.titleTimer !== null) win.clearTimeout(this.titleTimer);
+		if (this.session) void this.session.cancel();
+		this.prepared = null;
+		this.folderPicker?.destroy();
 		this.resolve(null);
 	}
 
 	private submit(): void {
-		const url = this.input?.getValue().trim() ?? "";
-		this.resolve(url || null);
+		const url = parseCaptureUrl(this.urlInput?.value ?? "");
+		const folderInput = (this.folderPicker?.inputEl.value ?? "").trim().replace(/\\/g, "/");
+		const filenameInput = (this.filenameInput?.value ?? "").trim();
+		let error = "";
+		if (!url) error = "Enter a valid http:// or https:// page URL.";
+		else if (!this.prepared) {
+			if (!this.preparing && this.titleTimer === null) this.scheduleTitle(true);
+			this.acceptWhenReady = true;
+			this.setStatus("loading", "Preparing page for capture... Will save when ready.");
+			return;
+		}
+		else if (/[<>:"|?*]/.test(folderInput) || Array.from(folderInput).some((char) => char.charCodeAt(0) < 32) ||
+			folderInput.split("/").some((part) => part === "." || part === "..")) {
+			error = "Enter a valid vault-relative destination folder without . or .. segments.";
+		} else if (!filenameInput || /[<>:"/\\|?*]/.test(filenameInput) ||
+			Array.from(filenameInput).some((char) => char.charCodeAt(0) < 32) ||
+			/[. ]$/.test(filenameInput) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(filenameInput)) {
+			error = "Enter a valid filename without path separators or reserved characters.";
+		}
+		if (error || !url || !this.prepared) {
+			if (this.errorEl) this.errorEl.textContent = error;
+			return;
+		}
+		const folder = folderInput.replace(/^\/+|\/+$/g, "");
+		this.resolve({
+			url: url.href,
+			folder: folder ? normalizePath(folder) : "",
+			filename: /\.html$/i.test(filenameInput) ? filenameInput : `${filenameInput}.html`,
+			content: this.prepared.content,
+		});
 		this.resolve = () => {};
 		this.close();
 	}
 }
 
-export async function runCapture(
-	win: CaptureWindow,
-	url: string,
-	outputDirectory: string,
-	outputFilename: string,
-	onSession: (session: CaptureSession) => void,
-): Promise<CaptureSession> {
-	const module = await import("single-file-cli/single-file-cli-api.js") as unknown as SingleFileApi;
-	let session: Awaited<ReturnType<SingleFileApi["initialize"]>>;
-	let browserExecutablePath: string | undefined;
-	try {
-		const nodeProcess = win.require?.("process") as { execPath?: string } | undefined;
-		browserExecutablePath = nodeProcess?.execPath;
-		session = await module.initialize({
-			browserHeadless: true,
-			browserExecutablePath,
-			browserSingleProcess: false,
-		});
-	} catch (error) {
-		try {
-			session = await module.initialize({
-				browserHeadless: true,
-				browserSingleProcess: false,
+export function prepareCapture(win: CaptureWindow, url: string): CaptureSession {
+	const webview = win.document.createElement("webview") as HTMLElement & {
+		src: string;
+		stop?: () => void;
+		executeJavaScript?: (code: string, userGesture?: boolean) => Promise<unknown>;
+	};
+	webview.classList.add("hpp-capture-webview");
+	webview.setAttribute("partition", "inmemory:html-plus-plus-capture");
+	webview.setAttribute("webpreferences", "nodeIntegration=no,contextIsolation=yes");
+	let isCancelled = false;
+	let cancel: () => void = () => {};
+	const cancelled = new Promise<never>((_, reject) => {
+		cancel = () => reject(new Error("Capture cancelled."));
+	});
+	const work = async (): Promise<PreparedCapture> => {
+		let status = 0;
+		let timeout: number | null = null;
+		const loading = new Promise<void>((resolve, reject) => {
+			let finished = false;
+			timeout = win.setTimeout(() => {
+				if (!finished) {
+					finished = true;
+					reject(new Error("Timed out loading the page."));
+				}
+			}, 60_000);
+			webview.addEventListener("did-navigate", (event) => {
+				status = (event as Event & { httpResponseCode?: number }).httpResponseCode ?? 0;
 			});
-		} catch {
-			throw error instanceof Error ? error : new Error(String(error));
+			webview.addEventListener("did-finish-load", () => {
+				if (!finished) {
+					finished = true;
+					if (status >= 400) reject(new Error(`Page returned HTTP ${status}.`));
+					else resolve();
+				}
+			});
+			webview.addEventListener("did-fail-load", (event) => {
+				const failure = event as Event & { errorDescription?: string; isMainFrame?: boolean };
+				if (!finished && failure.isMainFrame !== false) {
+					finished = true;
+					reject(new Error(failure.errorDescription || "The page failed to load."));
+				}
+			});
+		});
+		try {
+			webview.src = url;
+			win.document.documentElement.appendChild(webview);
+			await Promise.race([loading, cancelled]);
+		} finally {
+			if (timeout !== null) win.clearTimeout(timeout);
 		}
-	}
-
-	const captureSession: CaptureSession = {
+		if (!webview.executeJavaScript) throw new Error("Electron webview execution is unavailable.");
+		const title = await webview.executeJavaScript(
+			`(document.querySelector('meta[name="citation_title"]')?.content
+				|| document.querySelector('meta[property="og:title"]')?.content
+				|| document.querySelector('meta[name="DC.title"]')?.content
+				|| document.title || "").trim()`,
+		);
+		if (isCancelled) throw new Error("Capture cancelled.");
+		await webview.executeJavaScript(__HPP_CAPTURE_BUNDLE__, false);
+		if (isCancelled) throw new Error("Capture cancelled.");
+		const content = await webview.executeJavaScript(
+			"globalThis.HTMLPlusPlusCapture.capture(document, { removeFrames: true, blockScripts: true })",
+			true,
+		);
+		if (typeof content !== "string") throw new Error("SingleFile returned no HTML.");
+		return { title: typeof title === "string" ? title : "", content };
+	};
+	const result = Promise.race([work(), cancelled]).finally(() => {
+		webview.remove();
+	});
+	return {
+		result,
 		cancel: async () => {
-			await module.closeBrowser();
+			isCancelled = true;
+			cancel();
+			webview.stop?.();
 		},
 	};
-	onSession(captureSession);
-	try {
-		await session.capture([[url, { output: outputFilename, outputDirectory }]]);
-		await session.finish();
-	} finally {
-		await module.closeBrowser().catch(() => {});
-	}
-	return captureSession;
 }
 
 export async function revealInFileManager(win: CaptureWindow, fullPath: string): Promise<void> {

@@ -51,7 +51,7 @@ independently verified in Obsidian.
 | Links, jumps, and backlinks | Selection links and temporary/backlink highlighting have some implementation. Persistent `#hl=` navigation and complete Obsidian link/history behavior are not established. | Partial; finish after the view contract is proven. |
 | **Rudimentary in-view search** | Standalone Find uses Obsidian's Search current file command and has focused unit, browser and disposable-Obsidian coverage. The user accepted the revised Find bar layout. | Separate from Incremental Search; preserve its independent operation. See the handoff for remaining manual checks. |
 | Incremental Search adapter | Phase 6a repairs typing drift, layout collapse, match styling, live settings, nested/zoomed scrolling, cancel restoration and pop-out routing, merged match outlines and legibility-safe fills, with focused unit/browser and disposable-Obsidian coverage. | Accepted 2026-12-01; preserve basic Find independently. See the handoff. |
-| Capture new pages | A bundled `single-file-cli` path exists but launches a separate browser and does not meet the no-separate-install, stock-Obsidian requirement. Capture and compatibility are unverified. | Defer; reassess against the user's no-extra-install requirement. |
+| Capture new pages | Phase 7 replaced `single-file-cli` with a disposable desktop Electron webview and bundled `single-file-core`; a live throwaway-Obsidian capture and HTML++ reopen pass. Mobile and stock-editor/Zotero round trips remain unverified. | Prototype accepted for further gate verification; do not claim full compatibility yet. |
 | Saver integration | The original plan only permits narrow link-preservation tests and an optional off-by-default integration. The HTML link fixtures/tests are reported missing. | Later, and only within that narrow scope. |
 | Zotero Companion work | Explicitly out of scope in the original plan. | Do not modify. |
 | AGPL release | License metadata and release assets declare AGPL-3.0-or-later and include SingleFile attribution. | Verify published assets and corresponding source before release; do not represent the current tree as release-ready. |
@@ -339,16 +339,30 @@ and the user accepts the integration. Do not start Phase 7 before this gate.
 
 ### Phase 7 — Optional snapshot capture
 
+**Status (2026-12-02):** not complete. Controlled captures lose embedded
+frames and a cross-origin image without CORS. The user confirmed Zotero can
+read a capture, but the linked-attachment and stock-editor round trips remain
+unverified. See [HANDOFF.md](./HANDOFF.md) for reproduction and next steps.
+The user deferred animation support to a later stage; it is not a Phase 7 gate.
+
+**Phase 7 scope (2026-12-01):** prototype a disposable desktop Electron
+webview that loads only the requested live URL, bundles and injects the
+redistributable `single-file-core` package, captures the page into the vault,
+and removes the existing `single-file-cli` second-browser path. Existing vault
+HTML reading, sandboxing and annotation writes do not require a capture tab.
+Zotero/Connector research confirms the browser-tab, frame-hook and custom-fetch
+shape but does not provide an Obsidian or Zotero-application capture API.
+
 **Do**
 
 - Hard requirement: the user installs only the HTML++ plugin into stock
   Obsidian. No separate CLI, browser, Node version, extension, helper app or
   setup step, and no reliance on software already on the machine (such as an
   installed Chrome). Reject any approach that needs one.
-- The current experimental path bundles `single-file-cli` but launches a
+- The former experimental path bundled `single-file-cli` but launched a
   second headless browser process (Obsidian's executable, falling back to an
-  installed browser) and needs Node 24+, so it fails this requirement. Replace
-  or remove it by the end of Phase 7; do not extend it.
+  installed browser) and needed Node 24+, so it failed this requirement. It
+  has been removed; do not reintroduce it.
 - Prototype only an officially supported, redistributable SingleFile approach
   that runs without the user installing a separate CLI or browser. Verify
   desktop/mobile limitations, runtime support, permissions, licensing, and
@@ -364,6 +378,22 @@ and the user accepts the integration. Do not start Phase 7 before this gate.
 **Exit:** output opens in an ordinary browser, HTML++, stock SingleFile's
 editor, and as a Zotero linked attachment. No separate CLI/browser setup is
 required.
+
+### Phase 7b — Capture compatibility and the Phase 7 gate
+
+The user requested this intermediate phase before Phase 8. Fix the verified
+cross-origin resource and embedded-frame losses with a secure SingleFile
+integration that runs inside the plugin, without disabling web security,
+exposing unrestricted privileged network access to page scripts, or adding a
+user installation step. Verify the saved output and scriptless HTML++ rendering,
+including offline behavior, with focused regressions. Confirm a newly captured
+file's stock SingleFile editor round trip and its Zotero linked-attachment
+workflow; record actual results and limits. See [HANDOFF.md](./HANDOFF.md) for
+the current evidence and opt-in reproductions.
+
+**Exit:** the Phase 7 compatibility gate is satisfied with remaining limitations
+documented. Then proceed to Phase 8. Animation support is deferred to a later
+stage and is not part of this gate.
 
 ### Phase 8 — Narrow Saver check and release readiness
 

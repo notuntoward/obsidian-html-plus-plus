@@ -21,13 +21,13 @@ names mentioned in the Neon suggestion, but does not establish a stable
 package-root API, safe integration with HTML++'s sandbox, or complete format
 round trips.
 
-The installed `single-file-core` and `single-file-cli` packages both declare
-AGPL-3.0-or-later and include license files. HTML++ bundles the pinned core's
-highlight stylesheet API and lists core and CLI as runtime dependencies. The
-CLI 2.30.0 package declares Node.js
-`>=24.0.0`; its README describes running capture in a headless browser and
-requires an available browser installation. This is incompatible with the
-no-separate-browser requirement as currently implemented. This is a technical
+The installed `single-file-core` package declares AGPL-3.0-or-later and
+includes a license file. HTML++ bundles the pinned core for capture and its
+highlight stylesheet API for annotation writes. The removed
+`single-file-cli` experiment declared Node.js `>=24.0.0`, launched a separate
+headless browser process and searched for an installed browser fallback. It
+was incompatible with the no-separate-browser requirement and is no longer a
+runtime dependency. This is a technical
 and packaging observation, not legal advice.
 
 ## Reuse and safety audit

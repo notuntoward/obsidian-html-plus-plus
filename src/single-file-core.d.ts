@@ -1,3 +1,23 @@
 declare module "single-file-core/core/notes.js" {
 	export function insertHighlightsStylesheet(doc: Document): void;
 }
+
+declare module "single-file-core/single-file.js" {
+	export interface SingleFilePageData {
+		content: string;
+		title?: string;
+		filename?: string;
+	}
+
+	export interface SingleFileInitOptions {
+		fetch?: (url: string, options?: RequestInit) => Promise<Response>;
+	}
+
+	export function init(options: SingleFileInitOptions): void;
+	export function getPageData(
+		options?: Record<string, unknown>,
+		initOptions?: SingleFileInitOptions,
+		doc?: Document,
+		win?: Window,
+	): Promise<SingleFilePageData>;
+}

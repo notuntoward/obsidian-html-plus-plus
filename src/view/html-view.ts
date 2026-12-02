@@ -103,6 +103,8 @@ function escapeWikiText(text: string): string {
 
 export function forwardIframeKeydown(ownerDocument: Document, event: KeyboardEvent): boolean {
 	if (event.isComposing) return false;
+	// Let the browser copy the iframe selection instead of dispatching a host hotkey.
+	if (event.ctrlKey !== event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "c") return false;
 	const target = event.target as Element | null;
 	if (target?.closest?.("input, textarea, select, [contenteditable]:not([contenteditable='false'])")) return false;
 	const ownerWindow = ownerDocument.defaultView;
@@ -1221,6 +1223,41 @@ export class HtmlPlusPlusView extends FileView {
 		};
 		const onPointerMove = (event: PointerEvent): void => this.handleHover(event);
 		const onDoubleClick = (event: MouseEvent): void => this.handleBacklinkDoubleClick(event, doc, win);
+		const onClick = (event: MouseEvent): void => {
+			if (event.defaultPrevented || event.button !== 0 || event.altKey ||
+				!(event.target instanceof doc.defaultView!.Element)) return;
+			const link = event.target.closest("a[href]");
+			if (!(link instanceof doc.defaultView!.HTMLAnchorElement) || link.hasAttribute("download")) return;
+			const href = link.getAttribute("href")!;
+			if (!href.startsWith("#")) {
+				if (link.protocol === "http:" || link.protocol === "https:") {
+					event.preventDefault();
+					try {
+						timerWindow.open(link.href, "_blank", "noopener,noreferrer");
+					} catch (error) {
+						new Notice("HTML++ could not open the web link: " + String(error));
+					}
+				}
+				return;
+			}
+			if (event.ctrlKey || event.metaKey || event.shiftKey || (link.target && link.target !== "_self")) return;
+			const fragment = href.slice(1);
+			event.preventDefault();
+			if (!fragment) {
+				doc.scrollingElement?.scrollTo({ top: 0 });
+				return;
+			}
+			let name: string;
+			try {
+				name = decodeURIComponent(fragment);
+			} catch {
+				new Notice("HTML++ could not read the linked section in this snapshot.");
+				return;
+			}
+			const target = doc.getElementById(name) ?? doc.getElementsByName(name)[0];
+			if (target) target.scrollIntoView();
+			else new Notice("HTML++ could not find the linked section in this snapshot.");
+		};
 		const onPointerLeave = (): void => {
 			this.lastHoveredSubpath = "";
 		};
@@ -1230,6 +1267,7 @@ export class HtmlPlusPlusView extends FileView {
 		doc.addEventListener("keyup", updateSelection);
 		doc.addEventListener("pointermove", onPointerMove);
 		doc.addEventListener("dblclick", onDoubleClick);
+		doc.addEventListener("click", onClick);
 		doc.addEventListener("pointerleave", onPointerLeave);
 		this.frameCleanups.push(
 			() => doc.removeEventListener("keydown", onKeydown),
@@ -1238,6 +1276,7 @@ export class HtmlPlusPlusView extends FileView {
 			() => doc.removeEventListener("keyup", updateSelection),
 			() => doc.removeEventListener("pointermove", onPointerMove),
 			() => doc.removeEventListener("dblclick", onDoubleClick),
+			() => doc.removeEventListener("click", onClick),
 			() => doc.removeEventListener("pointerleave", onPointerLeave),
 		);
 	}
