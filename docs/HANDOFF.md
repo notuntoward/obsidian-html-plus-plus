@@ -6,15 +6,28 @@ Phase 6a was accepted by the user on 2026-12-01 after the follow-up rounds
 below; its HTML++, Incremental Search and commons work is committed and pushed
 on `commons-adoption` in all three repositories.
 
+**Hard requirement (user, 2026-12-01): the user installs only the HTML++
+plugin into stock Obsidian — nothing else.** No separate CLI, browser, Node
+version, browser extension, helper app, system package or manual setup step,
+and no dependence on software that happens to be on the machine (for example
+an installed Chrome). Any approach that needs one is rejected, however good its
+output. Everything capture needs must ship inside the plugin and run in
+Obsidian's own process/windows.
+
 Start Phase 7 from `docs/RECOVERY_PLAN.md` ("Phase 7 — Optional snapshot
 capture") with a written scope before any code:
 
-1. Inventory the existing capture path (bundled `single-file-cli`, which
-   launches a separate browser) and its tests; do not extend it.
+1. Inventory the existing experimental capture path and its tests; do not
+   extend it. It has been in the tree since `ff5519b` and was never removed.
+   `single-file-cli` is bundled as an npm dependency (so nothing is installed
+   by hand), but `runCapture` in `src/capture.ts` launches a second, headless
+   browser process: first Obsidian's own executable, then a fallback that
+   searches the machine for an installed browser such as Chrome. Upstream also
+   requires Node 24+. This fails the hard requirement above and must end
+   Phase 7 replaced or removed.
 2. Research officially supported, redistributable SingleFile options that run
-   inside Obsidian/Electron without the user installing a CLI or browser
-   (for example SingleFile's core library in an Obsidian web view or hidden
-   window). For each: desktop/mobile support, permissions, AGPL licensing and
+   entirely inside Obsidian with nothing else installed (for example
+   SingleFile's core library in an Obsidian web view or hidden window). For each: desktop/mobile support, permissions, AGPL licensing and
    whether the emitted file opens in a browser, HTML++, stock SingleFile's
    editor and as a Zotero linked attachment.
 3. Present the options and a recommendation to the user before implementing.

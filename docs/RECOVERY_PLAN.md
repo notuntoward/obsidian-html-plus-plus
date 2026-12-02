@@ -341,8 +341,14 @@ and the user accepts the integration. Do not start Phase 7 before this gate.
 
 **Do**
 
-- Reassess capture only after Phase 6a. The current separate-browser
-  `single-file-cli` approach does not satisfy the no-extra-install goal.
+- Hard requirement: the user installs only the HTML++ plugin into stock
+  Obsidian. No separate CLI, browser, Node version, extension, helper app or
+  setup step, and no reliance on software already on the machine (such as an
+  installed Chrome). Reject any approach that needs one.
+- The current experimental path bundles `single-file-cli` but launches a
+  second headless browser process (Obsidian's executable, falling back to an
+  installed browser) and needs Node 24+, so it fails this requirement. Replace
+  or remove it by the end of Phase 7; do not extend it.
 - Prototype only an officially supported, redistributable SingleFile approach
   that runs without the user installing a separate CLI or browser. Verify
   desktop/mobile limitations, runtime support, permissions, licensing, and
