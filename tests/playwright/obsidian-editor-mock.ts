@@ -52,7 +52,10 @@ export const editorInfoField = StateField.define({
 });
 
 export function getAllTags(): string[] { return []; }
-export function setIcon(el: HTMLElement): void { el.textContent = "\u2197"; }
+export function setIcon(el: HTMLElement, icon: string): void {
+	const icons: Record<string, string> = { "arrow-up": "\u2191", "arrow-down": "\u2193", x: "\u00d7" };
+	el.textContent = icons[icon] ?? "\u2197";
+}
 export function prepareFuzzySearch(): () => null { return () => null; }
 
 export function parseLinktext(value: string): { path: string; subpath: string } {

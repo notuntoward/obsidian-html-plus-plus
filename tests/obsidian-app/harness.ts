@@ -59,10 +59,10 @@ function assertInsideTemp(target: string): void {
 // Same layout as the user's Main vault (plugin files point at this checkout),
 // but only the loaded files are linked, so the instance's data.json stays in
 // the temporary vault instead of the repository Main shares.
-function linkPluginFiles(pluginDir: string): string {
+function linkPluginFiles(pluginDir: string, repo = REPO): string {
 	const modes = new Set<string>();
 	for (const name of PLUGIN_FILES) {
-		const source = path.join(REPO, name);
+		const source = path.join(repo, name);
 		if (!fs.existsSync(source)) throw new Error(`${source} is missing; run npm run bundle first.`);
 		const target = path.join(pluginDir, name);
 		try {
@@ -201,11 +201,11 @@ function compileHiddenDesktopLauncher(root: string): string {
 	return exe;
 }
 
-export async function launchObsidian(): Promise<ObsidianRun> {
+export async function launchObsidian(options: { incrementalSearchRepo?: string } = {}): Promise<ObsidianRun> {
 	const userConfigDir = realUserData();
 	const userConfig = userConfigDir ? path.join(userConfigDir, "obsidian.json") : null;
 	const userConfigHash = userConfig ? fileHash(userConfig) : null;
-	const mainVault = mainVaultPath(userConfigDir);
+	const mainVault = process.env.HPP_REPORT_MAIN_CHANGES === "1" ? mainVaultPath(userConfigDir) : null;
 	const mainWarning = checkMainLink(mainVault);
 	if (mainWarning) console.warn(`[obsidian-app] ${mainWarning}`);
 	const mainBefore = process.env.HPP_REPORT_MAIN_CHANGES === "1" && mainVault ? snapshotFiles(mainVault) : null;
@@ -218,6 +218,11 @@ export async function launchObsidian(): Promise<ObsidianRun> {
 	fs.mkdirSync(userData);
 	writeVault(vault);
 	const linkMode = linkPluginFiles(path.join(vault, ".obsidian", "plugins", PLUGIN_DIR));
+	if (options.incrementalSearchRepo) {
+		const pluginDir = path.join(vault, ".obsidian", "plugins", "incremental-search");
+		fs.mkdirSync(pluginDir);
+		linkPluginFiles(pluginDir, options.incrementalSearchRepo);
+	}
 	fs.writeFileSync(path.join(userData, "obsidian.json"), JSON.stringify({ vaults: { [VAULT_ID]: { path: vault, ts: Date.now(), open: true } } }));
 	// Run the same app version as the user's Obsidian instead of the older installer copy.
 	if (userConfigDir) {

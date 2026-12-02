@@ -49,8 +49,8 @@ independently verified in Obsidian.
 | Open existing HTML snapshots | Sandboxed HTML view and local-asset rewriting exist. Runtime navigation, pop-outs, and historical snapshots are not established. Self-extracting archives are not viewable. | Partial; verify in Obsidian and establish supported formats. |
 | Create/edit highlights and notes in-file | Byte-patching editor writes native SingleFile highlights and notes. Phase 4's live round trip through stock SingleFile and Zotero passed and the production write gate is enabled for plain UTF-8 HTML. | Usable for plain HTML snapshots; archives remain read-only. |
 | Links, jumps, and backlinks | Selection links and temporary/backlink highlighting have some implementation. Persistent `#hl=` navigation and complete Obsidian link/history behavior are not established. | Partial; finish after the view contract is proven. |
-| **Rudimentary in-view search** | A standalone Find command/search bar with previous/next controls is reported in code and the bundle. Focused unit/browser tests exist, but the command's end-to-end availability in Obsidian has not been demonstrated; it has no default shortcut or visible view-header action according to the assessment. | **Explicitly requested and partly implemented, not accepted yet.** Verify discoverability and behavior in Obsidian; fix only what is needed for a usable basic Find. |
-| Incremental Search adapter | Adapter code and tests are reported. Real Obsidian behavior remains unverified. | A separate original-plan requirement; do not treat it as the basic-search acceptance test. |
+| **Rudimentary in-view search** | Standalone Find uses Obsidian's Search current file command and has focused unit, browser and disposable-Obsidian coverage. The user accepted the revised Find bar layout. | Separate from Incremental Search; preserve its independent operation. See the handoff for remaining manual checks. |
+| Incremental Search adapter | Phase 6a repairs typing drift, layout collapse, match styling, live settings, nested/zoomed scrolling, cancel restoration and pop-out routing, merged match outlines and legibility-safe fills, with focused unit/browser and disposable-Obsidian coverage. | Accepted 2026-12-01; preserve basic Find independently. See the handoff. |
 | Capture new pages | A bundled `single-file-cli` path exists but launches a separate browser and does not meet the no-separate-install, stock-Obsidian requirement. Capture and compatibility are unverified. | Defer; reassess against the user's no-extra-install requirement. |
 | Saver integration | The original plan only permits narrow link-preservation tests and an optional off-by-default integration. The HTML link fixtures/tests are reported missing. | Later, and only within that narrow scope. |
 | Zotero Companion work | Explicitly out of scope in the original plan. | Do not modify. |
@@ -288,9 +288,8 @@ separate backlink-promotion command was not requested. See
 
 **Do**
 
-- Start by verifying and fixing the existing standalone Find in HTML view:
-  the user reports bugs, but has not yet specified them. Reproduce failures
-  and add focused regression coverage before changing the optional adapter.
+- Preserve the standalone Find work described in the handoff; it is separate
+  from the optional adapter.
 - Verify the current adapter against Incremental Search's actual backend
   selection and command routing. Reuse its policy and current-match behavior;
   do not create a parallel rich search UI in HTML++.
@@ -300,15 +299,49 @@ separate backlink-promotion command was not requested. See
 - Use the iframe's own document/window for matching, scrolling, timers, and
   pop-out behavior.
 
-**Exit:** existing Markdown/PDF search behavior is unchanged; HTML matches the
-existing Incremental Search expectations and passes targeted integration and
-pop-out checks. This gate does not replace Phase 2.
+**Status:** basic Find and initial adapter inspection have been performed, but
+the user reports the adapter is incomplete and buggy. Its integration exit
+gate is carried forward to the new Phase 6a; passing earlier tests does not
+constitute acceptance.
+
+### Phase 6a — Repair and complete Incremental Search integration
+
+**Implementation:** repaired in HTML++ and Incremental Search. Browser Find no
+longer advances during typing; a stable text-index anchor drives navigation.
+The HTML document has its own flex wrapper so the full-width bar cannot collapse
+the iframe or overlap annotation controls. Match overlays reuse Incremental
+Search's adaptive appearance settings, and scrolling uses its shared geometry
+policy with nested-scroll/CSS-zoom correction. Cancel restores selection and
+scroll, live settings preserve the session, and native shortcut scoping plus
+owner-window routing cover the real-Obsidian/pop-out failures.
+
+**Status:** the user accepted the integration on 2026-12-01 after follow-up
+rounds (merged outlines shared across Markdown/HTML/PDF, line-clamped markers,
+caret-on-accept and legibility-safe wildcard fills). Phase 7 is next.
+
+**Do**
+
+- Investigate the existing HTML adapter and Incremental Search's actual
+  behavior and feature contract. Reproduce reported failures before fixing
+  them; ask the user for concrete examples if a bounded investigation cannot
+  identify the issues. Add focused regression tests for each fix.
+- Complete the adapter using the existing Incremental Search backend and
+  command routing, with shared changes in commons only where justified.
+  Preserve the open-document, opt-in iframe and read-only constraints above.
+- Check relevant matching, navigation, focus, highlights, scrolling, cleanup
+  and pop-out behavior against Incremental Search's existing expectations.
+  Preserve Markdown/PDF behavior and the independent basic Find path.
+
+**Exit:** identified defects are fixed and covered by focused tests; relevant
+integration and pop-out behavior is verified in Obsidian; Markdown/PDF and
+standalone Find regressions are checked; remaining limitations are disclosed
+and the user accepts the integration. Do not start Phase 7 before this gate.
 
 ### Phase 7 — Optional snapshot capture
 
 **Do**
 
-- Reassess capture only after Phases 1–5. The current separate-browser
+- Reassess capture only after Phase 6a. The current separate-browser
   `single-file-cli` approach does not satisfy the no-extra-install goal.
 - Prototype only an officially supported, redistributable SingleFile approach
   that runs without the user installing a separate CLI or browser. Verify

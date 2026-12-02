@@ -31,11 +31,11 @@ The **Undo last annotation write** command covers the last changed write in the 
 
 ## Search
 
-HTML++ has no dependency on Incremental Search. When Incremental Search is installed, its directional commands search the currently open HTML++ document, using the frame's native find for simple terms and a read-only text index for richer queries and match highlighting. This is in-view search only; HTML++ does not add vault-wide HTML indexing.
+HTML++ has no dependency on Incremental Search. When Incremental Search is installed and enabled, its directional commands search the currently open HTML++ document through a read-only text index. Search starts at the selection or visible viewport, keeps the current occurrence while you type, and uses Incremental Search's outlined current match and configurable secondary highlights. Compact and Obsidian-style search interfaces are supported, including live settings changes. Cancel restores the original selection and scroll position. This is in-view search only; HTML++ does not add vault-wide HTML indexing or save search highlights into snapshots.
 
 Existing file switchers can still find HTML files by filename. For example, Quick Switcher++ can list vault HTML files; that is separate from searching their contents.
 
-Without Incremental Search, use the **Find in HTML view** command for basic literal search in the open snapshot. It uses the browser's native find in the sandboxed frame and does not provide wildcard matching or a vault-wide index.
+Without Incremental Search, use Obsidian's **Search current file** command (normally Ctrl/Cmd+F) in an HTML++ view. It finds literal, case-insensitive text, highlights matches, and shows the current match count. The current match uses the theme's accent color. Enter and Shift+Enter move between matches; Escape closes Find. It does not provide wildcard matching or a vault-wide index.
 
 Plain UTF-8 HTML snapshots with embedded resources have passed stock-SingleFile and Zotero round-trip checks. Sibling-asset layouts and self-extracting archives remain unsupported. See [docs/PLAN.md](docs/PLAN.md) and [docs/singlefile-format.md](docs/singlefile-format.md) for the compatibility evidence and limits.
 

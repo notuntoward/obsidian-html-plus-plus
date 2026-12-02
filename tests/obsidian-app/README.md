@@ -10,10 +10,27 @@ Status: prototype under evaluation. Do not copy this setup or these instructions
 - Drives the instance with Playwright over a loopback CDP port, never through `Obsidian.com`, and checks that the opened vault is the temporary one.
 - On Windows, starts the instance on a private, never-shown desktop through `hidden-desktop.cs`, which is compiled into the run's temp folder with the .NET Framework `csc.exe` that ships with Windows, so no window flashes or takes focus. Obsidian ignores off-screen saved window bounds and the hidden-window start flag, so those do not work. Set `HPP_OBSIDIAN_SHOW=1` to watch the window instead.
 - Checks the loaded build hash against this checkout's `main.js`, the registered commands, the HTML++ view on a stock SingleFile snapshot, reading-mode annotation embeds, the shared annotation-link picker command in Markdown, annotation sidebar filtering and jumps, backlink opening, drag-to-insert, and console errors.
-- Stops only the process it started, deletes the temp folder, fails if the real `obsidian.json` changed, and warns (read-only) if Main's plugin folder no longer points at this checkout.
+- Stops only the process it started, deletes the temp folder, and fails if the real `obsidian.json` changed. It does not inspect a real vault unless the optional report below is enabled.
 - Optional, report-only: `HPP_REPORT_MAIN_CHANGES=1 npm run test:obsidian` snapshots the modification time and size of every Main vault file (except `.git`) before the run and lists any file added, modified or removed afterward. It never fails the run, because the user's own Obsidian or sync may change Main at the same time. It adds about 1.5-5 s (about 52,000 files).
 
 It is deliberately outside `test`, `test:browser` and `build` (separate `playwright.obsidian.config.ts`), so commons consumer checks, which run this repository's `npm run build`, never launch Obsidian. Never run automated tests against a real vault or through `Obsidian.com`.
+
+## Optional Incremental Search integration
+
+The full suite also runs `incremental-search.spec.ts`, which requires a built
+`obsidian-incremental-search` checkout beside this repository. It links that
+plugin's runtime files only into the disposable vault and enables it there;
+neither plugin imports the other at runtime. The tests cover compact/full-width
+layout, stable typing, outlined/demand highlights, cancellation, live settings
+changes and pop-out routing. To run just these checks:
+
+```bash
+npm run test:obsidian -- tests/obsidian-app/incremental-search.spec.ts
+```
+
+Build and verify both plugins before running the integration suite. To run
+HTML++-only checks without that sibling checkout, select
+`tests/obsidian-app/plugin.spec.ts` explicitly.
 
 ## Iterating with the user
 

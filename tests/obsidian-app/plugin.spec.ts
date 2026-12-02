@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import * as path from "node:path";
-import { expect, test } from "@playwright/test";
+import { chromium, expect, test } from "@playwright/test";
 import { launchObsidian, PLUGIN_ID, type ObsidianRun } from "./harness";
 
 const REPO = path.resolve(__dirname, "..", "..");
@@ -49,6 +49,175 @@ test("opens a stock SingleFile snapshot in the HTML++ view", async () => {
 	const view = run.page.locator(".workspace-leaf.mod-active .hpp-view");
 	await expect(view).toBeVisible();
 	await expect(view.frameLocator("iframe").locator(".single-file-highlight").first()).toBeVisible();
+});
+
+test("opens, searches, and closes standalone Find in the main window", async () => {
+	await openSnapshot();
+	await run.page.evaluate(() => {
+		const app = (window as any).app;
+		app.setting.close();
+		app.hotkeyManager.setHotkeys("editor:open-search", [{ modifiers: ["Ctrl", "Alt"], key: "5" }]);
+	});
+	await run.page.bringToFront();
+	await run.page.locator("[data-hpp-test-snapshot] .view-header-title-container").click();
+	await run.page.keyboard.press("Control+Alt+5");
+	const input = run.page.getByRole("searchbox", { name: "Find in HTML snapshot" });
+	await expect(input).toBeVisible();
+	await input.fill("This domain");
+	await expect(run.page.getByRole("status")).toHaveText(/\d+ of \d+ match(?:es)?/);
+	const layout = await run.page.locator(".hpp-find-bar").evaluate((bar) => {
+		const status = bar.querySelector(".hpp-find-status")!;
+		const close = bar.querySelector(".hpp-find-close")!;
+		const inputEl = bar.querySelector("input")!;
+		return {
+			statusFont: parseFloat(getComputedStyle(status).fontSize),
+			inputFont: parseFloat(getComputedStyle(inputEl).fontSize),
+			closeRightGap: bar.getBoundingClientRect().right - close.getBoundingClientRect().right,
+			statusRight: status.getBoundingClientRect().right,
+			inputLeft: inputEl.getBoundingClientRect().left,
+		};
+	});
+	expect(layout.statusFont).toBeGreaterThanOrEqual(layout.inputFont);
+	expect(layout.closeRightGap).toBeGreaterThanOrEqual(6);
+	expect(layout.statusRight).toBeLessThanOrEqual(layout.inputLeft);
+	await run.page.evaluate(() => {
+		const frame = document.querySelector<HTMLIFrameElement>("[data-hpp-test-snapshot] .hpp-view iframe")!;
+		frame.style.setProperty("--color-accent", "rgb(16, 110, 150)");
+		(window as any).app.workspace.trigger("css-change");
+	});
+	await expect.poll(() => run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe").locator("html").evaluate((html) => {
+		const marker = html.querySelector("[data-hpp-find-overlay]")?.shadowRoot?.querySelector<HTMLElement>("[data-current]");
+		return marker ? html.ownerDocument.defaultView!.getComputedStyle(marker).backgroundColor : null;
+	})).toBe("color(srgb 0.0627451 0.431373 0.588235 / 0.22)");
+	await input.press("Enter");
+	await expect(run.page.getByRole("status")).toHaveText(/\d+ of \d+ match(?:es)?/);
+	await input.press("Escape");
+	await expect(input).not.toBeVisible();
+	await expect(run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe").locator("[data-hpp-find-overlay]")).toHaveCount(0);
+	await run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe").locator("body").click();
+	await run.page.keyboard.press("Control+Alt+5");
+	await expect(input).toBeVisible();
+	await input.press("Escape");
+});
+
+test("clicking an HTML snapshot activates it after searching a neighboring PDF", async () => {
+	test.setTimeout(30_000);
+	const browser = await chromium.launch();
+	let pdf: Buffer;
+	try {
+		const page = await browser.newPage();
+		await page.setContent("<h1>PDF test content</h1>");
+		pdf = await page.pdf();
+	} finally {
+		await browser.close();
+	}
+	await openSnapshot();
+	await run.page.evaluate(async ({ bytes, id }) => {
+		const app = (window as any).app;
+		app.setting.close();
+		const file = await app.vault.createBinary("Focus-test.pdf", Uint8Array.from(bytes).buffer);
+		const leaf = app.workspace.getLeaf("split", "vertical");
+		await leaf.openFile(file);
+		leaf.view.containerEl.setAttribute("data-hpp-test-pdf", "");
+		app.workspace.setActiveLeaf(leaf, { focus: true });
+		app.hotkeyManager.setHotkeys("editor:open-search", [
+			{ modifiers: ["Mod"], key: "f" },
+			{ modifiers: ["Ctrl", "Alt"], key: "5" },
+		]);
+		app.hotkeyManager.setHotkeys(`${id}:next-annotation`, [{ modifiers: ["Ctrl", "Alt"], key: "7" }]);
+	}, { bytes: Array.from(pdf), id: PLUGIN_ID });
+	const pdfView = run.page.locator("[data-hpp-test-pdf]");
+	await expect(pdfView).toBeVisible();
+	await run.page.bringToFront();
+	await pdfView.locator(".view-header-title-container").click();
+	await expect.poll(() => run.page.evaluate(() => (window as any).app.workspace.activeLeaf?.view.file?.path)).toBe("Focus-test.pdf");
+	await run.page.evaluate(() => (window as any).app.commands.executeCommandById("editor:open-search"));
+	const pdfSearch = pdfView.locator('input[type="search"]');
+	await expect(pdfSearch).toBeFocused();
+	await pdfSearch.fill("PDF");
+	await expect(pdfView.locator(".textLayer .highlight.selected")).toHaveCount(1);
+	await run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe").locator("body").click();
+	await expect.poll(() => run.page.evaluate(() => (window as any).app.workspace.activeLeaf?.view.file?.path)).toBe("Snapshot.html");
+	await run.page.keyboard.press("Control+F");
+	const input = run.page.getByRole("searchbox", { name: "Find in HTML snapshot" });
+	await expect(input).toBeVisible();
+	await input.fill("This domain");
+	await expect(run.page.getByRole("status")).toHaveText(/\d+ of \d+ match(?:es)?/);
+	await input.press("Escape");
+	await pdfSearch.click();
+	const text = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe").getByText("documentation", { exact: true });
+	await text.dblclick();
+	await expect.poll(() => text.evaluate((element) => element.ownerDocument.defaultView?.getSelection()?.toString())).toContain("document");
+	const errorsBeforePalette = run.errors.length;
+	await run.page.keyboard.press("Control+P");
+	const palette = run.page.locator(".prompt-input");
+	await expect(palette).toBeVisible();
+	await palette.fill("Search current file");
+	await expect(run.page.locator(".suggestion-item.is-selected")).toContainText("Search current file");
+	await palette.press("Enter");
+	await expect(input).toBeVisible();
+	expect(run.errors.slice(errorsBeforePalette)).toEqual([]);
+	await expect.poll(() => text.evaluate((element) => element.ownerDocument.defaultView?.getSelection()?.toString())).toContain("document");
+	await input.press("Escape");
+	expect(await run.page.evaluate((id) =>
+		(window as any).app.commands.commands[`${id}:next-annotation`].checkCallback(true), PLUGIN_ID)).toBe(true);
+	await run.page.keyboard.press("Control+Alt+7");
+	await expect.poll(() => run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe").locator("body").evaluate((body) => {
+		const registry = body.ownerDocument.defaultView?.CSS.highlights as (HighlightRegistry & { has(name: string): boolean }) | undefined;
+		return registry?.has("hpp-flash-yellow") ?? false;
+	})).toBe(true);
+	await pdfView.locator(".view-header-title-container").click();
+	await run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe").locator("body").evaluate((body) => {
+		const field = body.ownerDocument.createElement("input");
+		field.id = "focus-test-input";
+		field.style.cssText = "position:fixed;top:10px;left:10px;z-index:100";
+		body.prepend(field);
+	});
+	const field = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe").locator("#focus-test-input");
+	await field.click({ timeout: 5000 });
+	await field.pressSequentially("typing remains in the snapshot");
+	await expect(field).toBeFocused();
+	await expect(field).toHaveValue("typing remains in the snapshot");
+	await expect.poll(() => run.page.evaluate(() => (window as any).app.workspace.activeLeaf?.view.file?.path)).toBe("Snapshot.html");
+	await text.scrollIntoViewIfNeeded();
+	await text.evaluate((element) => element.ownerDocument.defaultView?.getSelection()?.removeAllRanges());
+	await pdfView.locator(".view-header-title-container").click();
+	await text.dblclick({ timeout: 5000 });
+	await expect.poll(() => text.evaluate((element) => element.ownerDocument.defaultView?.getSelection()?.toString())).toContain("document");
+	await expect.poll(() => run.page.evaluate(() => (window as any).app.workspace.activeLeaf?.view.file?.path)).toBe("Snapshot.html");
+});
+
+test("the core search command opens Find in a pop-out", async () => {
+	await run.page.evaluate(async () => {
+		const app = (window as any).app;
+		app.setting.close();
+		const leaf = app.workspace.getLeaf("window");
+		await leaf.openFile(app.vault.getAbstractFileByPath("Snapshot.html"));
+		app.workspace.setActiveLeaf(leaf, { focus: true });
+		app.hotkeyManager.setHotkeys("editor:open-search", [{ modifiers: ["Ctrl", "Alt"], key: "5" }]);
+	});
+	let popout: typeof run.page | undefined;
+	await expect.poll(async () => {
+		for (const page of run.page.context().pages()) {
+			if (page !== run.page && await page.locator(".hpp-view iframe").count()) {
+				popout = page;
+				return true;
+			}
+		}
+		return false;
+	}).toBe(true);
+	if (!popout) throw new Error("The pop-out window did not open.");
+	await popout.bringToFront();
+	await popout.locator(".view-header-title-container").click();
+	await popout.keyboard.press("Control+Alt+5");
+	const input = popout.getByRole("searchbox", { name: "Find in HTML snapshot" });
+	await expect(input).toBeVisible();
+	await input.fill("This domain");
+	await expect(popout.getByRole("status")).toHaveText(/\d+ of \d+ match(?:es)?/);
+	await expect(popout.frameLocator(".hpp-view iframe").locator("[data-hpp-find-overlay]")).toHaveCount(1);
+	await input.press("Escape");
+	await expect(input).not.toBeVisible();
+	await popout.evaluate(() => (window as any).close());
 });
 
 test("renders an annotation embed in reading mode", async () => {
@@ -312,6 +481,21 @@ test("drags an annotation link into another Markdown editor", async () => {
 	});
 	expect(value).toContain('> "This domain"');
 	expect(value).toContain("[[Snapshot.html#hl=1]]");
+});
+
+test("keeps the core command unchanged after HTML++ is disabled", async () => {
+	await run.page.evaluate(async (id) => {
+		const app = (window as any).app;
+		await app.workspace.getLeaf(false).setViewState({
+			type: "markdown", state: { file: "Suggestions.md", mode: "source" }, active: true,
+		});
+		const command = app.commands.commands["editor:open-search"];
+		const original = command.checkCallback;
+		await app.plugins.disablePluginAndSave(id);
+		if (command.checkCallback !== original) throw new Error("The core search command changed when HTML++ was disabled.");
+		if (!command.checkCallback(false)) throw new Error("Core search is unavailable in Markdown after disabling HTML++.");
+		await app.plugins.enablePluginAndSave(id);
+	}, PLUGIN_ID);
 });
 
 test("logs no errors", () => {

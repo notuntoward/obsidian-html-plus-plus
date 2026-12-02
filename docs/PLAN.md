@@ -52,15 +52,17 @@ HTML++ marks only a successfully loaded snapshot iframe with
 `data-commons-searchable="html"`. Incremental Search discovers the marked
 document through commons; neither plugin imports or requires the other.
 Incremental Search searches the open document only and does not add vault-wide
-HTML indexing. It tries the iframe's native `window.find` for simple literal
-queries, then uses its text-range matcher and iframe-local CSS Custom Highlights
-for richer queries and result display without writing to the HTML file.
+HTML indexing. It uses a read-only text index for literal/wildcard matching and
+an iframe-local shadow overlay for outlined current matches and configurable
+secondary highlights, without invoking browser Find or writing to the HTML file.
 
-HTML++ also exposes a basic standalone Find command backed by the iframe's
-native find, so simple literal search remains available when Incremental Search
-is absent. Wildcard matching stays in the optional adapter.
+HTML++ also exposes basic standalone Find through Obsidian's Search current
+file command, so simple literal search remains available when Incremental
+Search is absent. Wildcard matching stays in the optional adapter.
 
-The adapter has automated unit and browser coverage. A Chromium probe verified
-native find inside the `sandbox="allow-same-origin"` frame, but this does not
-replace a manual check in Obsidian, including a pop-out window. The Stage 0
-evidence does not establish SingleFile write-back compatibility.
+Phase 6a repairs typing drift, full-width layout collapse, match appearance,
+settings refresh, scrolling/cancel and pop-out routing. Automated coverage
+includes unit, browser and disposable real-Obsidian integration tests; the
+user accepted Phase 6a on 2026-12-01, and Phase 7 (optional capture) is next. See [HANDOFF.md](./HANDOFF.md) and
+[RECOVERY_PLAN.md](./RECOVERY_PLAN.md). The Stage 0 evidence does not establish
+SingleFile write-back compatibility.

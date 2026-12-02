@@ -19,6 +19,7 @@ import {
 import { buildAnnotationSubpath, parseAnnotationSubpath, renderLinkTemplate } from "commons/links";
 import { createTextQuoteSelector, resolveTextQuoteSelector } from "commons/text-anchor";
 import { ownerWindow, setTimeoutIn, writeClipboardIn } from "commons/windows";
+import { focusLeafAndWindow } from "commons/workspace";
 import { reconcileAnnotationSelectors, type AnnotationSelectorRecord } from "./annotation-selector-recovery";
 import { createAnnotationSidebar, type AnnotationSidebar, type AnnotationSidebarItem } from "./annotation-sidebar";
 import {
@@ -38,7 +39,7 @@ import { externalAnnotationUrl } from "./external-link";
 import { addPreviewHeader, markMarkdownReference, openMarkdownReference } from "./hover-preview";
 import {
 	createNativeFindBar,
-	findTextInDocument,
+	SnapshotFind,
 	type NativeFindBar,
 } from "./native-find";
 import { findUnanchoredNativeNotes, nativeNoteCite, splitNativeNoteRefs } from "./native-notes";
@@ -131,6 +132,7 @@ export class HtmlPlusPlusView extends FileView {
 	private frame: HTMLIFrameElement | null = null;
 	private toolbar: HTMLDivElement | null = null;
 	private nativeFindBar: NativeFindBar | null = null;
+	private snapshotFind: SnapshotFind | null = null;
 	private textIndex: DocumentTextIndex | null = null;
 	private sourceHtml = "";
 	private pendingSubpath = "";
@@ -186,7 +188,11 @@ export class HtmlPlusPlusView extends FileView {
 		findBar.element.show();
 		findBar.input.focus();
 		findBar.input.select();
-		if (findBar.input.value.trim()) this.runNativeFind(findBar.input.value, false);
+		if (findBar.input.value.trim()) this.runNativeFind(findBar.input.value, false, true);
+	}
+
+	showSearch(): void {
+		this.openFind();
 	}
 
 	async highlightSelection(color: HighlightColorName): Promise<void> {
@@ -313,14 +319,15 @@ export class HtmlPlusPlusView extends FileView {
 		await super.onOpen();
 		this.contentEl.empty();
 		this.contentEl.addClass("hpp-view");
-		this.frame = this.contentEl.createEl("iframe", {
+		const documentEl = this.contentEl.createDiv({ cls: "hpp-document" });
+		this.frame = documentEl.createEl("iframe", {
 			cls: "hpp-frame",
 			attr: {
 				title: "HTML snapshot",
 				sandbox: "allow-same-origin",
 			},
 		});
-		this.sidebar = createAnnotationSidebar(this.contentEl, (error) =>
+		this.sidebar = createAnnotationSidebar(documentEl, (error) =>
 			new Notice("HTML++ could not prepare the dragged link: " + String(error)));
 		this.addAction("list", "Toggle annotations and backlinks", () => this.toggleAnnotationSidebar());
 		this.toolbar = this.contentEl.createDiv({
@@ -343,7 +350,7 @@ export class HtmlPlusPlusView extends FileView {
 				else void this.createSelectionLink(color.name);
 			});
 		}
-		this.editorBar = this.contentEl.createDiv({ cls: "hpp-editor-bar", attr: { "data-hpp-ui": "" } });
+		this.editorBar = documentEl.createDiv({ cls: "hpp-editor-bar", attr: { "data-hpp-ui": "" } });
 		this.editorBar.hide();
 		const editButton = this.editorBar.createEl("button", {
 			text: "Edit annotations",
@@ -372,6 +379,7 @@ export class HtmlPlusPlusView extends FileView {
 		}));
 		this.registerEvent(this.app.workspace.on("css-change", () => {
 			this.updateNoteStyles();
+			this.snapshotFind?.refreshAppearance();
 			this.refreshAnnotationSidebar();
 		}));
 		if (this.file && this.sourceHtml) this.renderSource(this.sourceHtml, this.file);
@@ -410,7 +418,7 @@ export class HtmlPlusPlusView extends FileView {
 	private createFindBar(): NativeFindBar {
 		const findBar = createNativeFindBar(
 			this.contentEl,
-			(query, backwards) => this.runNativeFind(query, backwards),
+			(query, backwards, restart) => this.runNativeFind(query, backwards, restart),
 			() => this.closeFindBar(),
 		);
 		findBar.element.hide();
@@ -421,6 +429,8 @@ export class HtmlPlusPlusView extends FileView {
 	private closeFindBar(returnFocus = true): void {
 		this.findBarOpen = false;
 		this.nativeFindBar?.element.hide();
+		this.snapshotFind?.clear();
+		this.snapshotFind = null;
 		if (returnFocus) this.frame?.focus();
 	}
 
@@ -1014,7 +1024,7 @@ export class HtmlPlusPlusView extends FileView {
 		new Notice(saved ? "Note deleted and saved." : "The note could not be deleted.");
 	}
 
-	private runNativeFind(query: string, backwards: boolean): void {
+	private runNativeFind(query: string, backwards: boolean, restart = false): void {
 		const status = this.nativeFindBar?.status;
 		if (!status) return;
 		if (!this.frameReady || !this.frame?.contentDocument) {
@@ -1022,20 +1032,8 @@ export class HtmlPlusPlusView extends FileView {
 			return;
 		}
 
-		switch (findTextInDocument(this.frame.contentDocument, query, backwards)) {
-			case "empty":
-				status.textContent = "";
-				break;
-			case "found":
-				status.textContent = "Match found";
-				break;
-			case "not-found":
-				status.textContent = "No matches";
-				break;
-			case "unavailable":
-				status.textContent = "Native find is unavailable in this window.";
-				break;
-		}
+		this.snapshotFind ??= new SnapshotFind(this.frame.contentDocument);
+		status.textContent = this.snapshotFind.search(query, backwards, restart);
 	}
 
 	private renderSource(source: string, file: TFile): void {
@@ -1062,6 +1060,8 @@ export class HtmlPlusPlusView extends FileView {
 	}
 
 	private onFrameLoad(): void {
+		this.snapshotFind?.clear();
+		this.snapshotFind = null;
 		this.clearFrameListeners();
 		this.noteEditors.clear();
 		const frame = this.frame;
@@ -1087,6 +1087,7 @@ export class HtmlPlusPlusView extends FileView {
 			new Notice("HTML++ could not reconcile local annotation selectors: " + String(error), 0);
 		}
 		this.installFrameStyles(doc);
+		this.installFrameDomHelpers(doc);
 		this.bindFrameEvents(doc, win);
 		this.updateNoteStyles();
 		const unanchored = findUnanchoredNativeNotes(doc);
@@ -1168,6 +1169,33 @@ export class HtmlPlusPlusView extends FileView {
 		].join("\n");
 	}
 
+	private installFrameDomHelpers(doc: Document): void {
+		const frameWindow = doc.defaultView;
+		const hostWindow = this.containerEl.ownerDocument.defaultView;
+		if (!frameWindow || !hostWindow) {
+			new Notice("HTML++ could not prepare snapshot focus restoration.");
+			return;
+		}
+		// Obsidian restores modal focus using its DOM helpers, which iframe realms do not inherit.
+		const groups = [
+			{ source: hostWindow.Node.prototype, target: frameWindow.Node.prototype, names: ["doc", "win", "constructorWin", "instanceOf"] },
+			{ source: hostWindow.Element.prototype, target: frameWindow.Element.prototype, names: ["hasClass"] },
+		];
+		const missing = groups.flatMap(({ source, target, names }) =>
+			names.filter((name) => !(name in target)).map((name) => ({ source, target, name })),
+		);
+		if (missing.some(({ source, name }) => !Object.getOwnPropertyDescriptor(source, name))) {
+			new Notice("HTML++ could not prepare snapshot focus restoration.");
+			return;
+		}
+		for (const { source, target, name } of missing) {
+			const descriptor = Object.getOwnPropertyDescriptor(source, name)!;
+			if (name === "constructorWin" && "value" in descriptor) descriptor.value = frameWindow;
+			Object.defineProperty(target, name, { ...descriptor, configurable: true });
+			this.frameCleanups.push(() => { Reflect.deleteProperty(target, name); });
+		}
+	}
+
 	private bindFrameEvents(doc: Document, win: Window): void {
 		const timerWindow = ownerWindow(this.contentEl);
 		if (!timerWindow) {
@@ -1176,6 +1204,13 @@ export class HtmlPlusPlusView extends FileView {
 		}
 		const onKeydown = (event: KeyboardEvent): void => {
 			forwardIframeKeydown(this.containerEl.ownerDocument, event);
+		};
+		const onPointerDown = (): void => {
+			if (this.app.workspace.getActiveViewOfType(HtmlPlusPlusView) === this) return;
+			focusLeafAndWindow(this.app, this.leaf);
+			if (this.app.workspace.getActiveViewOfType(HtmlPlusPlusView) !== this) {
+				new Notice("HTML++ could not activate the snapshot view.");
+			}
 		};
 		const updateSelection = (): void => {
 			this.cancelSelectionTimer?.();
@@ -1190,6 +1225,7 @@ export class HtmlPlusPlusView extends FileView {
 			this.lastHoveredSubpath = "";
 		};
 		doc.addEventListener("keydown", onKeydown);
+		doc.addEventListener("pointerdown", onPointerDown, true);
 		doc.addEventListener("mouseup", updateSelection);
 		doc.addEventListener("keyup", updateSelection);
 		doc.addEventListener("pointermove", onPointerMove);
@@ -1197,6 +1233,7 @@ export class HtmlPlusPlusView extends FileView {
 		doc.addEventListener("pointerleave", onPointerLeave);
 		this.frameCleanups.push(
 			() => doc.removeEventListener("keydown", onKeydown),
+			() => doc.removeEventListener("pointerdown", onPointerDown, true),
 			() => doc.removeEventListener("mouseup", updateSelection),
 			() => doc.removeEventListener("keyup", updateSelection),
 			() => doc.removeEventListener("pointermove", onPointerMove),

@@ -9,6 +9,49 @@ import { createDocumentTextIndex } from "../../src/view/document-text";
 import { resolveSubpathRange, targetHighlightColor } from "../../src/view/navigation";
 
 describe("HTML++ quote navigation", () => {
+	it("prepares and removes Obsidian focus helpers in a snapshot inside a pop-out", () => {
+		const popout = document.implementation.createHTMLDocument("pop-out");
+		const frame = document.createElement("iframe");
+		document.body.append(frame);
+		const frameDoc = frame.contentDocument!;
+		const frameWindow = frameDoc.defaultView!;
+		const hostNode = Object.create(null) as object;
+		const hostElement = Object.create(null) as object;
+		Object.defineProperties(hostNode, {
+			doc: { get(this: Node) { return this.ownerDocument; } },
+			win: { get(this: Node) { return this.doc.defaultView; } },
+			constructorWin: { value: window },
+			instanceOf: { value(this: Node, type: typeof HTMLElement) { return this.win === frameWindow && type === HTMLElement; } },
+		});
+		Object.defineProperty(hostElement, "hasClass", {
+			value(this: Element, cls: string) { return this.classList.contains(cls); },
+		});
+		Object.defineProperty(popout, "defaultView", {
+			value: { Node: { prototype: hostNode }, Element: { prototype: hostElement } },
+		});
+		Object.defineProperty(popout, "activeElement", { value: popout.body });
+		vi.stubGlobal("activeDocument", popout);
+		vi.stubGlobal("activeWindow", popout.defaultView);
+		const view = new HtmlPlusPlusView(
+			new App().workspace.getLeaf("tab"),
+			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+		);
+		view.containerEl = popout.createElement("div");
+		try {
+			view["installFrameDomHelpers"](frameDoc);
+			frameDoc.body.classList.add("cm-content");
+			expect(frameDoc.body.instanceOf(HTMLElement)).toBe(true);
+			expect(frameDoc.body.hasClass("cm-content")).toBe(true);
+			expect(frameDoc.createTextNode("selection").win).toBe(frameWindow);
+			view["clearFrameListeners"]();
+			expect("instanceOf" in frameWindow.Node.prototype).toBe(false);
+			expect("hasClass" in frameWindow.Element.prototype).toBe(false);
+		} finally {
+			vi.unstubAllGlobals();
+			frame.remove();
+		}
+	});
+
 	it("forwards iframe keydown modifiers into a second containing document", () => {
 		const popout = document.implementation.createHTMLDocument("pop-out");
 		Object.defineProperty(popout, "defaultView", { value: { KeyboardEvent } });
@@ -256,6 +299,38 @@ describe("HTML++ quote navigation", () => {
 		expect(setTimeout).toHaveBeenCalledOnce();
 		view["clearFrameListeners"]();
 		expect(clearTimeout).toHaveBeenCalledWith(42);
+	});
+
+	it("activates the clicked snapshot leaf in a pop-out and removes its listener on cleanup", () => {
+		const popout = document.implementation.createHTMLDocument("pop-out");
+		const frameDoc = document.implementation.createHTMLDocument("snapshot");
+		Object.defineProperty(popout, "defaultView", { value: window });
+		Object.defineProperty(popout, "activeElement", { value: popout.body });
+		vi.stubGlobal("activeDocument", popout);
+		vi.stubGlobal("activeWindow", window);
+		const leaf = new App().workspace.getLeaf("tab");
+		const view = new HtmlPlusPlusView(leaf, { settings: { linkTemplate: "{{link}}", debugLogging: false } });
+		const app = view.app;
+		view.contentEl = popout.createElement("div");
+		Object.defineProperty(app.workspace, "getActiveViewOfType", {
+			configurable: true,
+			value: vi.fn().mockReturnValueOnce(null).mockReturnValue(view),
+		});
+		const focus = vi.spyOn(workspace, "focusLeafAndWindow").mockImplementation(() => {});
+		try {
+			view["bindFrameEvents"](frameDoc, window);
+			frameDoc.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+			expect(focus).toHaveBeenCalledOnce();
+			expect(focus).toHaveBeenCalledWith(app, leaf);
+			frameDoc.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+			expect(focus).toHaveBeenCalledOnce();
+			view["clearFrameListeners"]();
+			frameDoc.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+			expect(focus).toHaveBeenCalledOnce();
+		} finally {
+			focus.mockRestore();
+			vi.unstubAllGlobals();
+		}
 	});
 
 	it("starts a pop-out flash after scrolling settles and cancels pending flashes on close", () => {

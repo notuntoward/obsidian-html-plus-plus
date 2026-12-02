@@ -1,6 +1,242 @@
 # HTML++ handoff
 
-## Next session — Phase 6, starting with basic Find
+## Next session — start Phase 7 (optional snapshot capture)
+
+Phase 6a was accepted by the user on 2026-12-01 after the follow-up rounds
+below; its HTML++, Incremental Search and commons work is committed and pushed
+on `commons-adoption` in all three repositories.
+
+Start Phase 7 from `docs/RECOVERY_PLAN.md` ("Phase 7 — Optional snapshot
+capture") with a written scope before any code:
+
+1. Inventory the existing capture path (bundled `single-file-cli`, which
+   launches a separate browser) and its tests; do not extend it.
+2. Research officially supported, redistributable SingleFile options that run
+   inside Obsidian/Electron without the user installing a CLI or browser
+   (for example SingleFile's core library in an Obsidian web view or hidden
+   window). For each: desktop/mobile support, permissions, AGPL licensing and
+   whether the emitted file opens in a browser, HTML++, stock SingleFile's
+   editor and as a Zotero linked attachment.
+3. Present the options and a recommendation to the user before implementing.
+   If none meets the exit gate, defer capture rather than ship a weaker path.
+
+Keep the UI stock-Obsidian looking. Phase 8 (narrow Saver check and release
+readiness) follows only after the Phase 7 decision.
+
+## Phase 6a — Adapter repairs; accepted 2026-12-01
+
+Read Incremental Search's Markdown/PDF controller, widget, adaptive-color and
+scroll policies before repairing its HTML adapter. The important root causes
+and ownership are:
+
+- Native iframe Find advanced/scrolled on every key, and the fallback advanced
+  from the previous result's end. Incremental Search now uses a stable text-index
+  anchor without changing selection while typing; unseeded searches start in
+  the visible viewport.
+- The Obsidian-style bar turned HTML++'s horizontal flex view into a column while
+  the iframe retained width zero. HTML++ now wraps the document, sidebar and
+  annotation editor controls together, reserving space below the full bar.
+  Compact search temporarily hides the overlapping editor controls.
+- Incremental Search now draws read-only shadow-overlay outlines and secondary/
+  wildcard highlights using its existing adaptive color/settings pipeline.
+  Display modes, underline/custom colors, intensity, legibility, wildcard word
+  limits and live interface changes are honored.
+- Shared scroll math handles both axes, nested containers, CSS zoom and outline
+  padding. Scrolls are explicitly instant even when a snapshot requests smooth
+  scrolling. Passive scroll/resize events repaint rather than snap back.
+  Cancel restores root/nested scrolling and the original selection.
+- Real Obsidian exposed Ctrl+G dispatching Graph before DOM capture and a
+  background iframe retaining focus after a pop-out interaction. Incremental
+  Search now activates a native keyboard scope after input focus, retains an
+  owner-window fallback, and uses agreeing interaction/workspace evidence for
+  target precedence. Accepting after external focus changes does not refocus.
+
+Focused unit/browser regressions and four disposable real-Obsidian integration
+cases cover these repairs, including actual painted/scroll geometry. Initial
+typing/viewport/cancel tests and the smooth-scroll regression were proven to
+fail before their respective fixes. Final check results are recorded below.
+No dependency installs, user-vault changes or plugin
+reloads were needed. Existing pending changes from earlier phases are retained.
+
+Follow-up repairs after the first acceptance round:
+
+- Marker geometry moved to `commons/search` (`matchLineRects`, `markerBox`,
+  `mergedOutlinePath`). Marker boxes are clamped to their line box, so the
+  current outline no longer overlaps other-match fills on adjacent lines, and a
+  wrapped current match draws one merged rounded outline like Markdown. PDF
+  uses the same merged outline (replacing join clip-paths) and fills a
+  cut-off/missing final token tolerantly; the reported missing "available" fill
+  was not reproduced, so that fix is defensive. HTML++ find markers use the
+  same helpers instead of their duplicate rect/clip/merge code.
+- Accepting an HTML match now leaves a caret after it, as Markdown does, rather
+  than a selection, so HTML++'s highlight toolbar no longer opens; a real-
+  Obsidian test covers it.
+- Markdown's CSS outline cannot join a wrapped match across loose line spacing
+  (a line appeared between wrapped lines in callouts). Incremental Search now
+  draws the Markdown current match as the same merged SVG outline, joining rows
+  whose line boxes touch (`matchMarkerBoxes`), as HTML and PDF also do. All three
+  share one outline geometry: a 3px stroke centred 1.5px outside the text,
+  matching the original Markdown outline-plus-shadow band.
+- Wildcard token fills in low-contrast HTML text (for example grey subtitles)
+  were transparent: the legibility check turns secondary fills off there.
+  Tokens inside the current match now keep their fill, as Markdown's wildcard
+  words do (Markdown judges legibility against the theme text colour); only an
+  explicit underline style turns them into underlines.
+- Markdown and PDF had the same gap and worse: no code applied the underline
+  fallback classes, so other matches and current-match words simply lost their
+  fill under the legibility fallback or the "Dotted underline" style.
+  `buildSecondaryStyle` now also returns `tokenFillCss`, and the shared
+  `applyUnderlineClasses` sets `incsearch-secondary-style-underline` /
+  `incsearch-token-style-underline` for Markdown (body) and PDF (container);
+  HTML paints the same choice in its overlay.
+
+The user accepted Phase 6a after these rounds. A real focused pop-out was
+not separately reported on; if a pop-out-only problem appears later, treat it
+as a Phase 6a regression.
+
+Final follow-up checks: Incremental Search `npm run build` (566 unit) and
+`npx playwright test` (37) passed; HTML++ `npm run build` (168 unit),
+`npx playwright test` (47) and the 5 dual-plugin real-Obsidian cases passed;
+commons `npm run check` (591) and the next-tab-group, Watchword and File
+Palette consumer checks passed.
+
+### Final automated checks for these repairs
+
+- HTML++: `npm run build` passed (lint/community review/typecheck/README checks,
+  168 unit tests and bundle); `npm run test:browser` passed all 47 cases.
+- Incremental Search: `npm run build` passed (lint/community review/typecheck,
+  564 unit tests and bundle); `npm run test:browser` passed all 34 cases,
+  including existing Markdown/PDF regressions.
+- Required Watchword search-navigation contract peer: `npm run build` passed
+  with 713 unit tests. No Watchword source was changed.
+- `npm run test:obsidian` passed all 20 disposable-app cases. The four
+  dual-plugin cases also passed after strengthening narrow-view geometry
+  assertions; normal and 280px screenshots were inspected. The full-width
+  HTML bar removes its redundant outer inset so the narrow input stays usable.
+- Verified production bundles in the original checkouts: HTML++ `main.js`
+  SHA256 starts `ee96c2976688`; Incremental Search `main.js` starts
+  `b5ea7ccd6069`. Both were newer than their recorded build starts and contained
+  their changed literal fingerprints. Validation details and runtime-input
+  hashes are retained in the session ledger, not repository cache files.
+
+## 2026-12-01 — Put the Find count beside the input
+
+The basic Find status now sits to the left of the input, like PDF Find, instead
+of occupying a separate row. After the user rejected an initial version with
+small numbers and almost no edge padding, the bar was revised to use a
+full-sized italic match count, Obsidian arrow/close icons, and more padding.
+At narrow widths the buttons move to a second row so the count and input remain
+usable; long status messages wrap. Browser geometry checks cover the count,
+the no-match message, and larger controls at 280px and 760px.
+
+The user accepted the revised layout, and the two Find screenshot baselines
+were refreshed. The build passed with 168 unit tests, the browser suite passed
+47 tests, and the disposable-Obsidian suite passed 16 tests.
+The verified root `main.js` SHA-256 is
+`4959d2e36ab06818d9f98e758b22f936e562c0255b425c7e464f1816a066b54d`;
+the loaded `styles.css` SHA-256 is
+`464332a3754664304af36c54bdba0b2f6c7aae2d6732b0c3bf6d1ded52c83d07`.
+
+## 2026-12-01 — Restore command-palette focus from a snapshot
+
+After switching from a searched PDF to an HTML snapshot, selecting Search
+current file from the command palette could fail before the command ran.
+Obsidian's modal focus restoration expects its DOM helpers on iframe nodes, but
+the sandboxed snapshot has a separate DOM realm. HTML++ now provides the needed
+host helpers in that realm and removes them when the frame is cleaned up.
+
+A disposable-Obsidian regression searches a PDF, switches to HTML, selects
+text, and invokes the core command through the palette; it also checks the
+standard shortcut and preserves the selection. The palette regression failed
+before the fix. A second-document unit test covers pop-out helper installation
+and cleanup. The disposable pop-out palette opened in the main window and
+passed even without the fix, so it does not prove pop-out restoration. Manual
+verification in the user's Obsidian, including a pop-out and drag selection,
+remains needed.
+
+The build passed with 168 unit tests, the browser suite passed 47 tests, and
+the disposable-Obsidian suite passed 16. The verified root `main.js` SHA-256 is
+`cdfa97b56302f0eac92e88fa747bee6a5a7103e8da74913e2012cc1ca338e7ab`.
+
+## 2026-12-01 — Activate an HTML pane on frame clicks
+
+Pointer presses inside a snapshot now activate its Obsidian leaf through
+`commons/workspace`, before the browser handles the click. This lets core Find
+and other HTML++ commands follow a switch from a neighboring PDF, without
+preventing input focus or double-click text selection. The frame listener is
+removed on cleanup. The disposable Obsidian test covers a PDF search, a remapped Find
+hotkey, an annotation hotkey, typing in an HTML input and double-click
+selection; a pop-out unit regression covers activation and listener cleanup.
+Manual checking in the user's Obsidian, including dragging a text selection
+and a pop-out, is still needed. Mouse-drag automation stalled in the disposable
+Obsidian harness even with all HTML++ frame listeners removed, so it did not
+establish a cause or verify drag behavior. The build passed with 167 unit tests,
+the browser suite passed 47 tests, and the disposable-Obsidian suite passed 16.
+The verified root `main.js` SHA-256 is
+`aa99b04a6a6cd43d10e184eedba92412460c438312d8fbcc2cd3be18e3bc721e`.
+
+## 2026-12-01 — Basic Find marker appearance
+
+Basic Find now draws rounded, translucent markers in the snapshot frame, using
+the containing Obsidian theme's accent for the current match and yellow for
+other matches. Theme changes refresh an open search. Marker geometry includes
+glyphs that overflow the font's declared ascent or descent, and follows nested
+scrolling and wrapped text without changing the saved snapshot or selection.
+The CSS Custom Highlight API cannot change highlight box geometry or round its
+corners, so the markers use a temporary, non-interactive overlay instead.
+Manual verification in the user's Obsidian, including a focused pop-out, is
+still needed. The build passed with 166 unit tests; the browser suite passed 47
+tests and the disposable-Obsidian suite passed 15. The verified root `main.js`
+SHA-256 is `97ce0528f298de88fa5c8ab24cdbcf256891485ca75a219a0b9ff98cc74e2ca7`.
+
+## 2026-12-01 — Basic Search current file
+
+The user clarified that basic Find must work through Obsidian's existing Search
+current file command and its configured hotkey, independently of Incremental
+Search. The installed Obsidian command recognizes a view's `showSearch` method;
+HTML++ implements that method rather than patching the command registry. Its
+existing Find command remains available for compatibility. The Find bar counts
+literal, case-insensitive visible-text matches, highlights all matches and the
+current match, and supports Enter, Shift+Enter, and Escape. It uses commons'
+text index and literal matching, and never writes to the snapshot.
+
+The throwaway Obsidian harness no longer inspects the user's vault by default.
+Real-Obsidian tests exercise the remapped core hotkey in the main window and a
+pop-out; manual testing in the user's Obsidian remains necessary.
+The shared literal matcher was also fixed in commons to preserve offsets after
+length-changing Unicode case folds. Commons check passed (584 tests), and the
+five consumers listed by its impact report passed their builds. HTML++ passed
+165 unit tests, 45 browser tests, and 15 disposable-Obsidian tests; Incremental
+Search passed 555 unit tests and 28 browser tests. No real vault was inspected.
+The verified HTML++ root `main.js` SHA-256 is
+`b7317eafbe5d9dd80cd4d6731125ad3d7381aee73e2921e3c0b77022898ec77d`.
+
+## 2026-12-01 — Standalone Find query restart and initial adapter inspection
+
+The standalone Find bug was reproduced in Chromium: changing the query while
+another match was selected continued from the prior match instead of restarting
+at the first match. Query input now resets native find to the start of the
+snapshot; previous/next navigation continues without resetting. Empty searches
+and closing Find clear the iframe selection, and the no-match status names the
+snapshot explicitly.
+
+The fix has a unit regression and a browser regression that failed before the
+change and passes after it. The main-window Find command passed the throwaway
+Obsidian suite. Existing popup/partly live Find acceptance remains historical,
+not a reason to repeat accepted checks.
+
+The initial inspection reported an HTML adapter in Incremental Search on
+`commons-adoption`, with 49 focused HTML/plugin unit tests and 2 focused
+browser tests passing. This is historical evidence, not acceptance: the user
+subsequently reported that the adapter is incomplete and buggy. Reassess the
+integration and any required cross-repository changes in Phase 6a.
+
+Validation for the HTML++ fix: `npm run build` passed with 165 unit tests,
+`npm run test:browser` passed 43 tests, and `npm run test:obsidian` passed 13
+tests. The root `main.js` is verified for the
+`No matches in this snapshot` fingerprint.
+
+## Historical handoff — Phase 6, verify Incremental Search in Obsidian
 
 Phase 5 is accepted. The user confirmed the final pop-out double-click check:
 the Markdown reference flashes without the selection palette appearing.
