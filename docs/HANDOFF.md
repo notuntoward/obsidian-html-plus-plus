@@ -1,8 +1,33 @@
 # HTML++ handoff
 
-## Next session — Phase 7b: complete capture compatibility
+## Next session — Phase 8: narrow Saver check and release readiness
 
-Phase 7 is **not complete**. On 2026-12-02 the user confirmed Zotero can read
+On 2026-12-02 the user accepted Phase 7/7b with limitations and deferred iframe
+support to later phases. Animation support was already deferred. Start Phase 8
+in a new session using [RECOVERY_PLAN.md](./RECOVERY_PLAN.md): establish the
+original Saver checkout and its instructions and baseline; test existing S1
+handling of `[[x.html#hl=...]]` and `[[x.html#q=...]]` with HTML++ present and
+absent before deciding whether minimal changes are necessary. Do not redesign
+Saver or touch the Zotero Companion. Release remains gated on its own checks,
+AGPL source/notice and artifact verification, and replacing the local
+`file:../obsidian-commons` dependency with a released version.
+
+Acceptance does not prove stock SingleFile editor or Zotero linked-attachment
+round trips for a new capture. Both remain unverified. A cross-origin image
+experiment passed only a saved-string assertion, not offline rendering or
+security. The experiment exposes privileged responses to scripts in the live
+page; the user approved removing it before publication. The committed capture
+path therefore retains the cross-origin image limitation. The embedded-frame
+reproduction failed. Do not re-enable untrusted scripts or disable web
+security to address these limitations.
+
+After removing the experiment, `npm run build` passed with 181 unit tests,
+`npm run test:browser` passed 57 tests, and the repository-root `main.js` was
+rebuilt and verified. These checks do not prove the missing round trips.
+
+## Phase 7b — accepted with limitations (historical handoff)
+
+Before the user's acceptance, on 2026-12-02 the user confirmed Zotero can read
 an HTML++ capture; whether that check used a linked attachment was not stated.
 The stock SingleFile editor round trip on a newly captured file remains
 unverified. A Chrome UI attempt could not verify the new tab's identity and was
@@ -25,7 +50,7 @@ frame scripts in each frame, and restricted resources require an appropriate
 fetch implementation. Do not disable web security or give arbitrary page
 scripts access to privileged requests as a shortcut.
 
-Phase 7b is the user's requested intermediate phase: design and validate a
+The original Phase 7b scope was to design and validate a
 secure, built-in integration for these gaps, then repeat the SingleFile editor
 and Zotero linked-attachment checks and the Phase 7 exit gate. Run each
 reproduction with `HPP_VERIFY_UNSUPPORTED_CAPTURE=1 npm run test:obsidian --
@@ -33,8 +58,8 @@ reproduction with `HPP_VERIFY_UNSUPPORTED_CAPTURE=1 npm run test:obsidian --
 `embedded-frame` test. Their current string assertions establish the losses;
 adapt them for valid embedded encodings while verifying actual offline rendering
 and the sandbox, not merely saved bytes. Do not silently broaden page privileges.
-Phase 8's narrow Saver
-check and release readiness follow only after that gate. Actual release assets
+The user accepted the phase without the original compatibility gate passing.
+Actual release assets
 and corresponding source still need verification before publication. User
 requested animation support in a later stage; do not make it a Phase 7b
 requirement or enable untrusted scripts.

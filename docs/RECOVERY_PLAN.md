@@ -51,7 +51,7 @@ independently verified in Obsidian.
 | Links, jumps, and backlinks | Selection links and temporary/backlink highlighting have some implementation. Persistent `#hl=` navigation and complete Obsidian link/history behavior are not established. | Partial; finish after the view contract is proven. |
 | **Rudimentary in-view search** | Standalone Find uses Obsidian's Search current file command and has focused unit, browser and disposable-Obsidian coverage. The user accepted the revised Find bar layout. | Separate from Incremental Search; preserve its independent operation. See the handoff for remaining manual checks. |
 | Incremental Search adapter | Phase 6a repairs typing drift, layout collapse, match styling, live settings, nested/zoomed scrolling, cancel restoration and pop-out routing, merged match outlines and legibility-safe fills, with focused unit/browser and disposable-Obsidian coverage. | Accepted 2026-12-01; preserve basic Find independently. See the handoff. |
-| Capture new pages | Phase 7 replaced `single-file-cli` with a disposable desktop Electron webview and bundled `single-file-core`; a live throwaway-Obsidian capture and HTML++ reopen pass. Mobile and stock-editor/Zotero round trips remain unverified. | Prototype accepted for further gate verification; do not claim full compatibility yet. |
+| Capture new pages | Phase 7 replaced `single-file-cli` with a disposable desktop Electron webview and bundled `single-file-core`; a live throwaway-Obsidian capture and HTML++ reopen pass. Mobile and stock-editor/Zotero linked-attachment round trips remain unverified. | Accepted with limitations on 2026-12-02; do not claim full compatibility. Iframes are deferred. |
 | Saver integration | The original plan only permits narrow link-preservation tests and an optional off-by-default integration. The HTML link fixtures/tests are reported missing. | Later, and only within that narrow scope. |
 | Zotero Companion work | Explicitly out of scope in the original plan. | Do not modify. |
 | AGPL release | License metadata and release assets declare AGPL-3.0-or-later and include SingleFile attribution. | Verify published assets and corresponding source before release; do not represent the current tree as release-ready. |
@@ -339,11 +339,12 @@ and the user accepts the integration. Do not start Phase 7 before this gate.
 
 ### Phase 7 — Optional snapshot capture
 
-**Status (2026-12-02):** not complete. Controlled captures lose embedded
-frames and a cross-origin image without CORS. The user confirmed Zotero can
-read a capture, but the linked-attachment and stock-editor round trips remain
-unverified. See [HANDOFF.md](./HANDOFF.md) for reproduction and next steps.
-The user deferred animation support to a later stage; it is not a Phase 7 gate.
+**Status (2026-12-02):** accepted by the user with limitations. Iframe support
+and animation support are deferred to later phases. Controlled captures have
+lost embedded frames and a cross-origin image without CORS. The user confirmed
+Zotero can read a capture, but the linked-attachment and stock-editor round
+trips remain unverified. Acceptance is not evidence that these checks passed.
+See [HANDOFF.md](./HANDOFF.md).
 
 **Phase 7 scope (2026-12-01):** prototype a disposable desktop Electron
 webview that loads only the requested live URL, bundles and injects the
@@ -375,27 +376,31 @@ shape but does not provide an Obsidian or Zotero-application capture API.
   reporting, optional companion note using Obsidian frontmatter APIs, and
   reveal-in-file-manager/Zotero linking instructions.
 
-**Exit:** output opens in an ordinary browser, HTML++, stock SingleFile's
-editor, and as a Zotero linked attachment. No separate CLI/browser setup is
-required.
+**Original exit gate (not fully verified):** output opens in an ordinary
+browser, HTML++, stock SingleFile's editor, and as a Zotero linked attachment.
+No separate CLI/browser setup is required. The user's acceptance above
+supersedes this gate without converting unverified results into passes.
 
 ### Phase 7b — Capture compatibility and the Phase 7 gate
 
-The user requested this intermediate phase before Phase 8. Fix the verified
-cross-origin resource and embedded-frame losses with a secure SingleFile
-integration that runs inside the plugin, without disabling web security,
-exposing unrestricted privileged network access to page scripts, or adding a
-user installation step. Verify the saved output and scriptless HTML++ rendering,
-including offline behavior, with focused regressions. Confirm a newly captured
-file's stock SingleFile editor round trip and its Zotero linked-attachment
-workflow; record actual results and limits. See [HANDOFF.md](./HANDOFF.md) for
-the current evidence and opt-in reproductions.
+**Status (2026-12-02):** accepted by the user with the documented limitations,
+superseding the original exit gate. Iframe capture and rendering are deferred;
+animation support was already deferred. A cross-origin image reproduction
+passed a saved-string assertion with an experimental implementation, but
+offline rendering and its security were not verified. The stock-editor and
+Zotero linked-attachment round trips remain unverified. Do not claim those
+checks passed or expose privileged resource responses to page scripts.
 
-**Exit:** the Phase 7 compatibility gate is satisfied with remaining limitations
-documented. Then proceed to Phase 8. Animation support is deferred to a later
-stage and is not part of this gate.
+The original scope sought secure cross-origin resources and embedded frames,
+offline scriptless rendering, and stock SingleFile/Zotero round trips. Retain
+the reproductions and unresolved evidence in [HANDOFF.md](./HANDOFF.md) for
+later work; proceed to Phase 8 without treating them as passed.
 
 ### Phase 8 — Narrow Saver check and release readiness
+
+**Next phase:** start in a new session. First establish the original Saver
+checkout, its applicable instructions, current branch and baseline; inventory
+its existing HTML link behavior before making changes. Keep this phase narrow.
 
 **Do**
 

@@ -63,7 +63,8 @@ Search is absent. Wildcard matching stays in the optional adapter.
 Phase 6a repairs typing drift, full-width layout collapse, match appearance,
 settings refresh, scrolling/cancel and pop-out routing. Automated coverage
 includes unit, browser and disposable real-Obsidian integration tests; the
-user accepted Phase 6a on 2026-12-01. Phase 7 capture is in progress; the
-user added Phase 7b to resolve capture compatibility before Phase 8. See
+user accepted Phase 6a on 2026-12-01. The user accepted Phase 7/7b with
+limitations on 2026-12-02 and deferred iframe and animation support. Phase 8
+is next. See
 [HANDOFF.md](./HANDOFF.md) and [RECOVERY_PLAN.md](./RECOVERY_PLAN.md). The Stage 0 evidence does not establish
 SingleFile write-back compatibility.
