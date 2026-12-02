@@ -396,11 +396,13 @@ offline scriptless rendering, and stock SingleFile/Zotero round trips. Retain
 the reproductions and unresolved evidence in [HANDOFF.md](./HANDOFF.md) for
 later work; proceed to Phase 8 without treating them as passed.
 
-### Phase 8 — Narrow Saver check and release readiness
+### Phase 8 — Narrow Saver check
 
-**Next phase:** start in a new session. First establish the original Saver
-checkout, its applicable instructions, current branch and baseline; inventory
-its existing HTML link behavior before making changes. Keep this phase narrow.
+**Status:** in progress. Saver's original checkout and baseline were verified,
+and mocked regression tests cover both HTML++ fragments with the plugin
+registered as enabled and absent. Actual Obsidian behavior with Saver and
+HTML++ together and with HTML++ absent is not yet verified; see
+[HANDOFF.md](./HANDOFF.md). Keep this phase narrow.
 
 **Do**
 
@@ -410,12 +412,20 @@ its existing HTML link behavior before making changes. Keep this phase narrow.
 - Do not redesign Saver, alter its protocol/focus/tab/note contracts, or touch
   the Zotero Companion.
 - Run the required consumer checks only after the relevant upstream changes
-  and HTML++ gates pass. Complete AGPL license/notice/release metadata and
-  artifact verification before any release or tag.
+  and HTML++ gates pass.
 
 **Exit:** affected repositories pass their required checks with HTML++ present
-and absent; no unrelated consumer changes; release materials and artifact
-match the approved license and compatibility claims.
+and absent, including verification of actual Obsidian behavior; no unrelated
+consumer changes. Do not equate mocked plugin-registry states with a live
+integration check. The user plans to start Phase 9 in the next session; carry
+the unfinished live check forward rather than treating it as passed or blocking
+Phase 9 solely on that check.
+
+**Deferred until formal release preparation:** replace the local
+`file:../obsidian-commons` dependency with a released version, verify
+reproducible source dependencies, and check AGPL license, notice, metadata,
+release assets and compatibility claims. This is not a Phase 8 development
+gate. Do not release or tag HTML++ while its commons dependency uses `file:`.
 
 ## Execution guardrails
 

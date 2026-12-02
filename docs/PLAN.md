@@ -65,6 +65,7 @@ settings refresh, scrolling/cancel and pop-out routing. Automated coverage
 includes unit, browser and disposable real-Obsidian integration tests; the
 user accepted Phase 6a on 2026-12-01. The user accepted Phase 7/7b with
 limitations on 2026-12-02 and deferred iframe and animation support. Phase 8
-is next. See
+is in progress; commons pinning and formal release preparation are deferred
+until closer to release. See
 [HANDOFF.md](./HANDOFF.md) and [RECOVERY_PLAN.md](./RECOVERY_PLAN.md). The Stage 0 evidence does not establish
 SingleFile write-back compatibility.
