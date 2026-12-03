@@ -21,6 +21,7 @@ import {
 	getFullCapturePath,
 	getActiveWebviewUrl,
 	prepareCapture,
+	getCaptureDiagnostics,
 	revealInFileManager,
 } from "./capture";
 import { HtmlPlusPlusView, LINK_TEMPLATE_PRESETS, type LinkTemplatePreset } from "./view/html-view";
@@ -55,6 +56,10 @@ export const DEFAULT_SETTINGS: HtmlPlusPlusSettings = {
 };
 
 export default class HtmlPlusPlusPlugin extends Plugin {
+	getCaptureDiagnostics(): ReturnType<typeof getCaptureDiagnostics> {
+		return getCaptureDiagnostics();
+	}
+
 	settings: HtmlPlusPlusSettings = { ...DEFAULT_SETTINGS };
 	private captureSession: CaptureSession | null = null;
 	private lastCapturedFile: TFile | null = null;

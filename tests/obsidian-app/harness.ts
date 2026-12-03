@@ -255,9 +255,11 @@ export async function launchObsidian(options: { incrementalSearchRepo?: string; 
 		`--user-data-dir=${userData}`,
 		`--remote-debugging-port=${port}`,
 		"--remote-debugging-address=127.0.0.1",
-		"--disable-background-timer-throttling",
-		"--disable-renderer-backgrounding",
-		"--disable-backgrounding-occluded-windows",
+		...(process.env.HPP_OBSIDIAN_NATIVE_THROTTLING === "1" ? [] : [
+			"--disable-background-timer-throttling",
+			"--disable-renderer-backgrounding",
+			"--disable-backgrounding-occluded-windows",
+		]),
 	];
 	const hide = process.platform === "win32" && !process.env.HPP_OBSIDIAN_SHOW;
 	const child = hide

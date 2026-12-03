@@ -24,6 +24,31 @@ let pageLoads = 0;
 test.describe.configure({ mode: "serial" });
 test.beforeAll(async () => {
 	captureServer = createServer((request, response) => {
+		if (request.url === "/cached-canvas") {
+			response.writeHead(200, { "content-type": "text/html" });
+			response.end(`<html><head><title>Cached renderer</title></head><body><h1>Cached canvas dashboard</h1>
+				<canvas id="cached-renderer" width="120" height="80"></canvas><script>
+				const schedule = requestAnimationFrame.bind(window);
+				const gl = document.querySelector('canvas').getContext('webgl', { preserveDrawingBuffer: false });
+				if (!gl) throw new Error("WebGL is unavailable");
+				function draw() {
+					gl.clearColor(1, .25, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); schedule(draw);
+				}
+				schedule(draw);
+			</script></body></html>`);
+			return;
+		}
+		if (request.url === "/hydrated-dashboard") {
+			response.writeHead(200, { "content-type": "text/html" });
+			response.end(`<html><head><title>Loading dashboard</title></head><body><div id="app" class="_dash-loading">Loading...</div><script>
+				setTimeout(() => {
+					document.title = "Dispatch dashboard";
+					document.getElementById("app").outerHTML = '<main><h1>Cedar Valley Power</h1><p>Customers out: 20</p><svg width="120" height="60"><rect width="120" height="60" fill="blue"/></svg><span id="clock">0</span></main>';
+					setInterval(() => document.getElementById("clock").textContent = String(Date.now()), 200);
+				}, 1200);
+			</script></body></html>`);
+			return;
+		}
 		if (request.url === "/cross-origin-image") {
 			response.writeHead(200, { "content-type": "text/html" });
 			response.end(`<html><head><title>Cross origin image</title></head><body><img alt="Cross origin image" src="${resourceOrigin}/image.svg"></body></html>`);
@@ -96,6 +121,13 @@ test.afterAll(async () => {
 	await run?.close();
 	await new Promise<void>((resolve, reject) => captureServer.close((error) => error ? reject(error) : resolve()));
 	await new Promise<void>((resolve, reject) => resourceServer.close((error) => error ? reject(error) : resolve()));
+});
+test.afterEach(async ({}, testInfo) => {
+	if (testInfo.status !== testInfo.expectedStatus && process.env.HPP_CAPTURE_PROBE_URL) {
+		console.log("[capture diagnostics on failure]", await run.page.evaluate((id) =>
+			(window as any).app.plugins.plugins[id]?.getCaptureDiagnostics()?.slice(-12),
+		PLUGIN_ID));
+	}
 });
 
 test("loads this checkout's build and registers its commands", async () => {
@@ -1135,6 +1167,33 @@ test("saves responsive Plotly SVG metadata", async () => {
 	await run.page.evaluate(() => { Reflect.deleteProperty(navigator.clipboard, "readText"); });
 });
 
+test("captures a dashboard rendered after load despite continuous updates", async () => {
+	await run.page.evaluate((id) => {
+		Object.defineProperty(navigator.clipboard, "readText", { configurable: true, value: async () => "" });
+		(window as any).app.commands.executeCommandById(`${id}:save-web-page-as-html`);
+	}, PLUGIN_ID);
+	let modalPage = run.page;
+	await expect.poll(async () => {
+		for (const page of run.page.context().pages()) {
+			if (await page.getByLabel("Page URL").count()) {
+				modalPage = page;
+				return true;
+			}
+		}
+		return false;
+	}).toBe(true);
+	await modalPage.getByLabel("Page URL").fill(`${captureOrigin}/hydrated-dashboard`);
+	await modalPage.getByRole("button", { name: "Prepare" }).click();
+	await expect(modalPage.getByRole("status")).toContainText("Page ready to save", { timeout: 25_000 });
+	await expect(modalPage.getByLabel("Filename")).toHaveValue("Dispatch dashboard.html");
+	await modalPage.getByRole("button", { name: "Save", exact: true }).click();
+	const frame = run.page.frameLocator(".workspace-leaf.mod-active .hpp-view iframe.hpp-frame");
+	await expect(frame.getByRole("heading", { name: "Cedar Valley Power" })).toBeVisible();
+	await expect(frame.getByText("Customers out: 20")).toBeVisible();
+	await expect(frame.locator("svg")).toBeVisible();
+	await run.page.evaluate(() => { Reflect.deleteProperty(navigator.clipboard, "readText"); });
+});
+
 test("probes an explicitly requested capture URL in a disposable vault", async () => {
 	test.skip(!process.env.HPP_CAPTURE_PROBE_URL, "Set HPP_CAPTURE_PROBE_URL for an optional live capture probe.");
 	test.setTimeout(90_000);
@@ -1152,7 +1211,9 @@ test("probes an explicitly requested capture URL in a disposable vault", async (
 		}
 		return false;
 	}).toBe(true);
-	await modalPage.getByLabel("Page URL").fill(process.env.HPP_CAPTURE_PROBE_URL!);
+	const probeUrl = process.env.HPP_CAPTURE_PROBE_URL === "fixture:cached-canvas"
+		? `${captureOrigin}/cached-canvas` : process.env.HPP_CAPTURE_PROBE_URL!;
+	await modalPage.getByLabel("Page URL").fill(probeUrl);
 	await modalPage.getByRole("button", { name: "Prepare" }).click();
 	const status = modalPage.getByRole("status");
 	await expect(status).toContainText(/Page ready to save|No page title found|Could not prepare page/, { timeout: 75_000 });
@@ -1160,6 +1221,7 @@ test("probes an explicitly requested capture URL in a disposable vault", async (
 	const filename = await modalPage.getByLabel("Filename").inputValue();
 	console.log("[capture probe]", statusText, "filename:", filename);
 	if (statusText?.includes("Could not prepare page")) {
+		expect(process.env.HPP_CAPTURE_PROBE_CANVAS).toBeUndefined();
 		await modalPage.getByRole("button", { name: "Cancel" }).click();
 	} else {
 		await modalPage.getByRole("button", { name: "Save", exact: true }).click();
@@ -1168,7 +1230,7 @@ test("probes an explicitly requested capture URL in a disposable vault", async (
 			() => run.page.evaluate((id) => (window as any).app.plugins.plugins[id].lastCapturedFile?.path ?? null, PLUGIN_ID),
 			{ timeout: 30_000 },
 		).toBe(path);
-		const saved = await run.page.evaluate(async (capturePath) => {
+		const saved = await run.page.evaluate(async ({ capturePath, expectedText }) => {
 			const html = await (window as any).app.vault.adapter.read(capturePath);
 			const doc = new DOMParser().parseFromString(html, "text/html");
 			const images = Array.from(doc.querySelectorAll("img"));
@@ -1181,10 +1243,75 @@ test("probes an explicitly requested capture URL in a disposable vault", async (
 				plotlySvgs: plotlySvgs.length,
 				responsivePlotlySvgs: plotlySvgs.filter((svg) => svg.hasAttribute("viewBox")).length,
 				constrainedPlotlyContainers: doc.querySelectorAll(".plotly-graph-div .svg-container[data-hpp-responsive-plot]").length,
+				svgCharts: doc.querySelectorAll("svg.main-svg").length,
+				canvases: doc.querySelectorAll("canvas").length,
+				frameSnapshots: doc.querySelectorAll("canvas[data-hpp-canvas-snapshot]").length,
+				title: doc.title,
+				hasExpectedText: expectedText ? doc.body.textContent?.includes(expectedText) : null,
 			};
-		}, path);
+		}, { capturePath: path, expectedText: process.env.HPP_CAPTURE_PROBE_TEXT });
 		console.log("[capture probe saved]", saved);
 		expect(saved.hasHtml && saved.hasBody).toBe(true);
+		const forwarded = await run.page.evaluate((id) =>
+			(window as any).app.plugins.plugins[id].getCaptureDiagnostics().some((record: {
+				stage: string; details: { message?: string };
+			}) => record.stage === "page" && record.details.message?.includes("canvas.begin")),
+		PLUGIN_ID);
+		expect(forwarded).toBe(true);
+		if (process.env.HPP_CAPTURE_PROBE_CANVAS) {
+			expect(saved.frameSnapshots).toBeGreaterThan(0);
+			const canvas = run.page.frameLocator(".workspace-leaf.mod-active .hpp-view iframe.hpp-frame")
+				.locator("canvas[data-hpp-canvas-snapshot]").first();
+			const pixels = await canvas.evaluate(async (element) => {
+				const doc = element.ownerDocument;
+				const win = doc.defaultView!;
+				const background = win.getComputedStyle(element).backgroundImage;
+				const image = new win.Image();
+				image.src = background.slice(5, -2);
+				await image.decode();
+				const sample = doc.createElement("canvas");
+				sample.width = sample.height = 64;
+				const context = sample.getContext("2d")!;
+				context.drawImage(image, 0, 0, 64, 64);
+				const rgba = context.getImageData(0, 0, 64, 64).data;
+				const colors = new Set<string>();
+				let opaque = 0;
+				for (let i = 0; i < rgba.length; i += 4) {
+					if (rgba[i + 3]) {
+						opaque += 1;
+						colors.add(`${rgba[i]},${rgba[i + 1]},${rgba[i + 2]}`);
+					}
+				}
+				return {
+					opaque, colors: colors.size,
+					center: Array.from(context.getImageData(32, 32, 1, 1).data),
+				};
+			});
+			console.log("[capture probe canvas pixels]", pixels);
+			expect(pixels.opaque).toBeGreaterThan(0);
+			expect(pixels.colors).toBeGreaterThan(process.env.HPP_CAPTURE_PROBE_URL === "fixture:cached-canvas" ? 0 : 1);
+			if (process.env.HPP_CAPTURE_PROBE_URL === "fixture:cached-canvas") {
+				expect(pixels.center).toEqual([255, 64, 0, 255]);
+			}
+			if (process.env.HPP_OBSIDIAN_NATIVE_THROTTLING !== "1") {
+				await canvas.screenshot({ path: test.info().outputPath("capture-canvas.png"), timeout: 5000 });
+			}
+		}
+		if (process.env.HPP_CAPTURE_PROBE_TEXT) {
+			expect(saved.hasExpectedText).toBe(true);
+			const frame = run.page.frameLocator(".workspace-leaf.mod-active .hpp-view iframe.hpp-frame");
+			await expect(frame.getByText(process.env.HPP_CAPTURE_PROBE_TEXT, { exact: true })).toBeVisible();
+			if (saved.svgCharts) await expect(frame.locator("svg.main-svg").first()).toBeVisible();
+			if (process.env.HPP_OBSIDIAN_NATIVE_THROTTLING !== "1") {
+				await run.page.locator(".workspace-leaf.mod-active .hpp-view").screenshot({
+					path: test.info().outputPath("capture-probe.png"), timeout: 5000,
+				});
+			}
+		}
+		if (process.env.HPP_CAPTURE_PROBE_TITLE) {
+			expect(filename).toBe(`${process.env.HPP_CAPTURE_PROBE_TITLE}.html`);
+			expect(saved.title).toBe(process.env.HPP_CAPTURE_PROBE_TITLE);
+		}
 	}
 	await run.page.evaluate(() => { Reflect.deleteProperty(navigator.clipboard, "readText"); });
 });

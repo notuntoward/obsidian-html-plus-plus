@@ -2,12 +2,291 @@
 
 ## Next session — Phase 11: minimal top bar
 
+Phase 10c is accepted: the user confirmed the actual saved map, approved the
+testing procedure, and requested publication and preparation for the next
+phase on 2026-12-03. Phase 11 is ready to start in a new session; no Phase 11
+implementation is included in this publication.
+
+- Work in this original checkout on `commons-adoption`. Read root `AGENTS.md`
+  and [Phase 11 in the recovery plan](RECOVERY_PLAN.md#phase-11--minimal-top-bar).
+- Replace floating in-document controls with a minimal, stock-Obsidian-style
+  toolbar. Confirm interaction/layout choices before implementing changes that
+  affect the workflow; use PDF++ and Zotero only as design references.
+- Preserve accepted note editing, linear undo/redo, selection/backlinks,
+  standalone Find, sidebar and Incremental Search coexistence. There is no
+  read/write switch; do not reintroduce one. HTML++ handles HTML, not PDFs.
+- Test normal/narrow widths, both themes and keyboard behavior. Keep accepted
+  screenshot baselines until the user approves the changed appearance; verify
+  pop-out behavior with commons helpers and report the remaining manual check.
+- Follow the promoted evidence-first procedure. Capture diagnostics remain
+  enabled with permission; export their in-memory records before any reload.
+- The previous final build (223 units), browser suite (69 tests) and actual Main
+  saved-file verification are reused for this publication: runtime inputs are
+  unchanged and the root bundle still has the SHA-256 recorded below. The full
+  real-Obsidian suite and a fresh Zotero/SingleFile round trip remain unrun.
+- The procedure rollout also includes commons, the template and suite consumers.
+  Global rules were already published in `kilo-dotfiles` commit `3e4284e`.
+  Unrelated pre-existing instruction edits in consumers are excluded.
+- This is adoption-branch publication, not a release/tag. The local `commons`
+  dependency remains valid for bundling but must be pinned before a release.
+
+## Phase 10c: download bug fixes — accepted
+
+### Real Main capture verified — compositor fallback
+
+The reusable investigation procedure and probe limitations are documented in
+[the real-Obsidian test README](../tests/obsidian-app/README.md#learnings-when-a-green-test-disagrees-with-main).
+The user subsequently accepted the procedure for cross-repository use.
+Its general policy is promoted to global rules and the inventory-managed
+repository/template instructions; the commons testing guide holds the reusable
+Obsidian contract. The executable harness remains here, not a shared runner.
+
+The user confirmed the saved map is visible after reloading and downloading
+again. The actual Main capture saved at 18:54:54 UTC on 2026-12-03 was inspected
+read-only in an offline, script-disabled browser: 2,213,501 bytes, title
+`Outage Dispatch Console`, and four retained canvas images. All four sampled
+images were opaque; the map sample contained 1,006 distinct colors.
+The diagnostic buffer was empty when queried, so that capture's console trace
+is unavailable. The user explicitly agreed to retain the bounded diagnostics
+for future troubleshooting.
+
+Final validation: `npm run build` passed with 223 unit tests;
+`npm run test:browser` passed all 69 tests. The cached-renderer regression and
+the focused live-URL compositor capture passed. The verified root `main.js`
+SHA-256 is `4a2d3904db546577df6d1bd6f62b8e8cc4a37c3566acb4b035b6ad272ef68d81`.
+The Main-vault audit found only the user's capture and workspace changes,
+with zero unapproved changes. The full real-Obsidian suite and a fresh
+Zotero/SingleFile round trip were not run. Phase 11 is now the next phase.
+
+#### Investigation history
+
+On 2026-12-03 the user reported another blank map in
+`Main\HTML++ Captures\Outage Dispatch Console.html` despite the corrected title.
+The file was inspected read-only: 711,674 bytes, four canvases and no retained
+frame markers. The disposable checks have not reproduced the real-session
+failure; do not treat them as proof this bug is fixed.
+
+The user requested diagnostic messages while they perform a download in Main.
+Temporary diagnostics use the `[HTML++ capture diagnostic]` console prefix.
+The hidden page's messages are forwarded into the host console and kept in a
+bounded 100-record, in-memory buffer exposed by the plugin's
+`getCaptureDiagnostics()`. Records include capture IDs, host/page visibility,
+viewport/canvas dimensions, initial blankness, animation-frame request and
+completion counts, wait timing, retained image lengths, and SingleFile marker
+counts. They do not log URLs, page text, image data or credentials.
+
+Use the Obsidian CLI to read the buffer after the user reloads HTML++ and
+reproduces the download. No DevTools attachment or global debugger settings
+change is required. The user subsequently agreed to retain these diagnostics.
+
+Main-vault reproduction captured on 2026-12-03 at 10:34:
+
+- Capture ID `mx7w9o3d-r0vf22`. Host and page reported `visible`, but the page
+  was unfocused. Four nonzero, visible canvases all initially exported blank
+  PNGs. Across the bounded wait the installed hook recorded zero requests and
+  zero callbacks, so no images were retained. SingleFile saved zero markers.
+- A regression with a cached original animation-frame function reproduces the
+  missing hook traffic and blank export. This establishes the failing condition;
+  it does not prove whether the live renderer caches its callback or is idle.
+- A native `webview.capturePage` fallback is now used for canvases whose frame
+  pixels remain unavailable. The webview must move inside the viewport beneath
+  the modal to produce a compositor surface; the far-offscreen position caused
+  capture to stall even with background throttling disabled. The capture-only
+  webview disables background throttling, and compositor calls time out after
+  ten seconds. Canvas targets that cannot fit in the viewport report an error.
+- The cached-renderer fixture now embeds the expected `[255, 64, 0, 255]`
+  pixel color. Its initial pre-fix saved image had no retained marker.
+  Diagnostics remain enabled with the user's agreement.
+  Logs from the first Main reproduction were saved outside the vault in the
+  session directory. No user captures were edited by the agent.
+- Keep the webview's existing 1280×800 size when moving it onscreen: changing
+  its size for compositor capture caused fixed-width Plotly surfaces to exceed
+  the resized viewport. With its original size retained, the live URL's test
+  capture preserved four canvas images and the correct title. This was
+  subsequently verified in the user's actual Main saved file above.
+
+On 2026-12-03, after Phase 10b was accepted and published in `0c11e8e`, the
+user reported new download bugs and asked for an intermediate Phase 10c before
+Phase 11. The first reported bug and its fix are recorded below; Phase 11 remains
+gated on user acceptance.
+
+The following was the Phase 10c investigation checklist, now complete:
+
+1. Work from the recorded bug list below. Ask for additional bug details only
+   when the user reports another issue; attachments belong in ordinary chat.
+2. Record each bug below as a numbered item, including the affected page or
+   snapshot, the actual and expected result, and whether it happens in the
+   main window, a pop-out, or the Saver/capture path.
+3. Trace each bug to its owning code and add a regression that fails before
+   the fix. Prefer stock-saved fixtures and real user gestures; state any
+   automation limitation and the remaining manual check.
+4. Keep the accepted Phase 10 note and linear undo/redo behavior unchanged.
+   Do not start Phase 11 until the user accepts Phase 10c.
+
+### Phase 10c bug 1 — blank dashboard download
+
+- Page: <https://utility-dispatch-console.plotly.app/>. The user supplied
+  `updating.html`, a stock SingleFile/Zotero capture containing the dashboard,
+  charts and embedded images (835,493 bytes). It was inspected read-only and
+  was not copied into the repository or modified.
+- Actual: the HTML++ download opened a blank Obsidian tab. Reproduction in
+  disposable Obsidian saved only 13,761 characters of the initial page shell.
+  Expected: a static rendered dashboard, at least comparable to the supplied
+  stock snapshot. This is a capture-path issue; the report did not specify
+  main-window versus pop-out behavior.
+- Cause: `did-finish-load` was treated as application readiness, but Dash
+  initializes and renders its content asynchronously after that event.
+- Fix: install the capture bundle, wait for rendered content, then read the
+  title and run SingleFile. Readiness waits at least two seconds and for a
+  one-second DOM quiet interval, bounded at 15 seconds for continuously
+  updating pages. An unresolved initial Dash loading placeholder reports an
+  error. Timers and the observer are cleaned up; cancellation still discards
+  the webview without writing a snapshot.
+- Regression: a disposable-Obsidian fixture renders 1.2 seconds after load
+  and updates every 200 ms. Before the fix it failed with
+  `Loading dashboard.html` instead of `Dispatch dashboard.html`; after the
+  fix the rendered title, dashboard text and SVG are visible in the saved view.
+  Unit tests cover late rendering, the exact wait bound, cleanup, an unresolved
+  loading shell, and cancellation during readiness and metadata.
+- The live page now saves rendered dashboard content and four embedded images.
+  The accepted Phase 10 note appearance and linear undo/redo code are unchanged.
+
+Phase 10c validation (2026-12-03):
+
+- `npm run build` passed lint, community review, typecheck, README checks,
+  220 unit tests and production bundling (exit 0).
+- `npm run test:browser` passed all 64 tests, including the unchanged accepted
+  note screenshot baselines (exit 0).
+- Six focused `plugin.spec.ts` real-Obsidian tests passed: capture form/save,
+  pop-out destination, responsive image, Plotly SVG metadata, delayed-render
+  dashboard, and the explicitly requested live URL (exit 0). The full
+  real-Obsidian suite was not run.
+- The live capture contained 675,137 characters, nine chart SVGs, four canvases
+  and four embedded images. The supplied stock snapshot also contained nine
+  chart SVGs, four canvases and four embedded images. The live dashboard text
+  and a chart SVG were verified visible after saving; the resulting screenshot
+  was inspected. These counts are not a claim of pixel-identical rendering or
+  interactive dashboard support.
+- `npm run verify -- "The page is still loading its content."` passed.
+  Root `main.js` was newer than the final build start. Artifact:
+  `C:\Users\scott\repos\obsidian-html-plus-plus\main.js`,
+  SHA-256 `2949920750346456aa97899f3ca688834b6d637cd2c51b06b452154d4e8723f1`.
+- Remaining manual check: reload HTML++ in the user's Obsidian, download the
+  reported URL again, and confirm the static dashboard opens rather than a
+  blank tab. No user vault files, vault links or settings were changed by this
+  work; the supplied attachment was only read. Phase 11 remains unstarted.
+
+### Phase 10c bug 2 — discarded canvas frames missing from captures
+
+The user accepted bug 1 as comparable to Zotero, then requested better capture
+of the continuously updating central image. They explicitly clarified that the
+fix must apply to the general rendering situation, not just this URL or maps:
+preserve animations that can work offline, otherwise embed a rendered still.
+
+- Cause: the live page uses a WebGL canvas with a discarded drawing buffer.
+  `toDataURL()` outside the render callback returned transparent pixels,
+  including during animation-frame probes made separately from the renderer.
+  Sampling immediately after the page's own rendering callback returned the
+  visible content. The installed SingleFile canvas exporter reads outside that
+  callback and has no frame-buffer retention hook.
+- Fix: before SingleFile capture, temporarily wrap the page's future animation
+  frame callbacks. For visible canvases whose ordinary export is blank, sample
+  after rendering and before the browser clears pixels, waiting no more than
+  five seconds. Supply the retained PNG to SingleFile's existing canvas exporter
+  rather than screenshotting the page or flattening surrounding content.
+  The saved canvas carries `data-hpp-canvas-snapshot="frame"` and an embedded
+  background image. Frame callbacks and per-canvas exports are restored.
+- No URL, map class, application name or site-specific renderer is used by the
+  fallback. Ordinary nonblank canvas exports, embedded images and CSS animations
+  are left to SingleFile. Empty canvases stay empty; resizing an empty canvas
+  does not count as rendering. Browser-blocked cross-origin exports warn without
+  aborting the remaining capture; unexpected export errors propagate.
+- Regression: a real, non-buffer-preserving WebGL canvas failed before the fix
+  with `[0, 0, 0, 0]` saved pixels instead of `[255, 64, 0, 255]`. It now passes,
+  alongside an unchanged blue 2D canvas and a still-running saved CSS animation.
+  Browser checks also cover the exact five-second bound, resized empty canvases,
+  restoration on export failure and blocked cross-origin exports.
+- A disposable-Obsidian live capture embedded one retained frame. Decoding the
+  saved image yielded 4,096 opaque pixels and 849 distinct colors in a 64×64
+  sample. Its screenshot was inspected: the map, roads, labels, routes and
+  colored markers are present rather than blank. This is a static frame, not
+  an interactive or animated offline map.
+- Final validation: `npm run build` passed lint, community review, typecheck,
+  README checks, 220 unit tests and production bundling (exit 0).
+  `npm run test:browser` passed all 68 tests, including all four new canvas
+  regressions and the unchanged accepted note baselines (exit 0).
+- Three final focused real-Obsidian tests passed: loaded bundle hash/commands,
+  delayed-render dashboard and live capture with embedded-frame pixel checks
+  (exit 0). The final live snapshot contained 1,777,747 characters; its retained
+  canvas sample had 4,096 opaque pixels and 698 colors. The full real-Obsidian
+  suite and a new stock-editor/Zotero round trip were not run.
+- `npm run verify -- "data-hpp-canvas-snapshot"` passed, and root `main.js`
+  was newer than the final build start. The verified artifact is
+  `C:\Users\scott\repos\obsidian-html-plus-plus\main.js`,
+  SHA-256 `3d6481ce5004cbaaa8a10f1bed1fd7de81fa247f0d532e919742cea3c5bf0f3b`.
+  This replaces the bug-1-only artifact identity above.
+- Remaining manual check: reload HTML++ and save the page again; confirm the
+  central map now contains a static image. No runtime scripts are enabled in
+  the saved view. The user's original vault and supplied attachments remain
+  untouched; Phase 11 is still gated on user acceptance.
+
+### Phase 10c follow-up — user capture still blank; busy title
+
+The user reported that `Main\HTML++ Captures\Updating-2.html` still omitted
+the map and used a poor title. The supplied file was inspected read-only:
+704,788 bytes, `Updating...` title, four canvases and no retained-frame marker.
+Decoding the map's saved PNG in a scriptless test frame yielded zero opaque
+pixels, confirming the image itself was blank rather than merely obscured.
+The explicitly supplied vault's plugin bundle points to this repository and
+matches the previously verified artifact. This verifies the installed file,
+not that the running app had reloaded it.
+
+- Testing with `HPP_OBSIDIAN_NATIVE_THROTTLING=1` still captured the live map.
+  Background throttling is therefore not a demonstrated cause. The optional
+  test mode was retained to avoid relying solely on the launcher's global
+  anti-throttling flags.
+- A separate frame-retention race was reproduced: the fallback ignored a
+  nonblank canvas at its initial check, allowing SingleFile to read a cleared
+  buffer later. A regression that clears a painted canvas after its first
+  export failed with transparent saved pixels before the fix. Capture now
+  retains initially available PNGs as well as later frame samples.
+- Title readiness now caches the most recent meaningful title while the page
+  renders. Temporary "Updating...", "Loading..." and "Please wait" titles do
+  not replace it; meaningful metadata and later titles still take precedence.
+  The resolved title controls both the filename and the completed snapshot's
+  HTML title. Updating the live page's title proved insufficient because its
+  updates could overwrite it during SingleFile's asynchronous capture, so the
+  final HTML title is set with the browser's HTML parser instead.
+- The title and pixel-race regressions fail without their fixes.
+  `npm run build` passed lint, community review, typecheck, README checks,
+  222 unit tests and production bundling (exit 0).
+  `npm run test:browser` passed all 69 tests, including the new initial-frame
+  race and unchanged note screenshot baselines (exit 0).
+- Three final focused real-Obsidian checks passed with
+  `HPP_OBSIDIAN_NATIVE_THROTTLING=1`: loaded bundle hash/commands, delayed
+  rendering and the live URL (exit 0). The live capture used
+  `Outage Dispatch Console.html`, and its saved title was
+  `Outage Dispatch Console`. It retained one canvas image with 4,096 opaque
+  sampled pixels and 729 colors. The full real-Obsidian suite and another
+  Zotero/stock-editor round trip were not run.
+- `npm run verify -- "globalThis.HTMLPlusPlusCapture.readCaptureTitle"` passed.
+  Root `main.js` was newer than the final build start. The verified artifact is
+  `C:\Users\scott\repos\obsidian-html-plus-plus\main.js`,
+  SHA-256 `4d6950ad415027a397bd20844b9fef304ec224816424f9884ce4287e8ddb7d70`.
+  This replaces the earlier artifact identities in this handoff.
+- Existing user captures have not been modified; a new capture is required.
+  Remaining manual check: the user reloads HTML++ in Main, then downloads the
+  page again and confirms the map image and meaningful title. No vault links
+  or settings were changed.
+
+## Deferred — Phase 11: minimal top bar
+
 Phase 10b is complete and accepted on branch `commons-adoption`. On 2026-12-03
 the user said "Looks good" and requested preparation for the next phase in the
 next session, then commit and push. The four accepted note screenshots have
-been refreshed. Phase 11 has not started.
+been refreshed. Phase 11 has not started and now follows Phase 10c.
 
-Start the next session with [Phase 11 in RECOVERY_PLAN.md](./RECOVERY_PLAN.md#phase-11--minimal-top-bar):
+After Phase 10c is accepted, start [Phase 11 in RECOVERY_PLAN.md](./RECOVERY_PLAN.md#phase-11--minimal-top-bar):
 
 1. Review the current selection palette, editor bar, highlight actions and
    view-header actions in `src/view/html-view.ts`, plus their `styles.css`

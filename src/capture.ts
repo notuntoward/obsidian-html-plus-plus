@@ -2,6 +2,9 @@ import { ButtonComponent, Modal, normalizePath, setIcon, type App } from "obsidi
 import { applyModalAppearance, renderKeyHints } from "commons/modal";
 import { ValuePicker } from "commons/properties";
 import { normalizeUrl } from "commons/links";
+import { CAPTURE_DIAGNOSTIC_PREFIX, recordCaptureDiagnostic } from "./capture-diagnostics";
+
+export { getCaptureDiagnostics } from "./capture-diagnostics";
 
 export interface CaptureSession {
 	result: Promise<PreparedCapture>;
@@ -333,14 +336,29 @@ export class CaptureUrlModal extends Modal {
 }
 
 export function prepareCapture(win: CaptureWindow, url: string): CaptureSession {
+	const captureId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+	const trace = (stage: string, details: Record<string, unknown> = {}): void =>
+		recordCaptureDiagnostic(captureId, stage, details);
+	trace("host.begin", {
+		revision: "canvas-diagnostics-2", visibility: win.document.visibilityState,
+		focused: win.document.hasFocus(), viewport: [win.innerWidth, win.innerHeight],
+	});
 	const webview = win.document.createElement("webview") as HTMLElement & {
 		src: string;
 		stop?: () => void;
 		executeJavaScript?: (code: string, userGesture?: boolean) => Promise<unknown>;
+		capturePage?: (rect: { x: number; y: number; width: number; height: number }) => Promise<{
+			isEmpty(): boolean;
+			toDataURL(): string;
+		}>;
 	};
 	webview.classList.add("hpp-capture-webview");
 	webview.setAttribute("partition", "inmemory:html-plus-plus-capture");
-	webview.setAttribute("webpreferences", "nodeIntegration=no,contextIsolation=yes");
+	webview.setAttribute("webpreferences", "nodeIntegration=no,contextIsolation=yes,backgroundThrottling=no");
+	webview.addEventListener("console-message", (event) => {
+		const message = (event as Event & { message?: string }).message;
+		if (message?.startsWith(CAPTURE_DIAGNOSTIC_PREFIX)) trace("page", { message });
+	});
 	let isCancelled = false;
 	let cancel: () => void = () => {};
 	const cancelled = new Promise<never>((_, reject) => {
@@ -383,23 +401,65 @@ export function prepareCapture(win: CaptureWindow, url: string): CaptureSession 
 			if (timeout !== null) win.clearTimeout(timeout);
 		}
 		if (!webview.executeJavaScript) throw new Error("Electron webview execution is unavailable.");
+		trace("host.loaded");
+		await webview.executeJavaScript(__HPP_CAPTURE_BUNDLE__, false);
+		trace("host.bundle-installed");
+		if (isCancelled) throw new Error("Capture cancelled.");
+		const preparedTitle = await webview.executeJavaScript("globalThis.HTMLPlusPlusCapture.waitForRenderedPage(document)", false);
+		trace("host.page-ready", { hasTitle: typeof preparedTitle === "string" && !!preparedTitle });
+		if (isCancelled) throw new Error("Capture cancelled.");
 		const title = await webview.executeJavaScript(
-			`(document.querySelector('meta[name="citation_title"]')?.content
-				|| document.querySelector('meta[property="og:title"]')?.content
-				|| document.querySelector('meta[name="DC.title"]')?.content
-				|| document.title || "").trim()`,
+			`globalThis.HTMLPlusPlusCapture.readCaptureTitle(document, ${JSON.stringify(typeof preparedTitle === "string" ? preparedTitle : "")})`,
 		);
 		if (isCancelled) throw new Error("Capture cancelled.");
-		await webview.executeJavaScript(__HPP_CAPTURE_BUNDLE__, false);
+		const missingCanvases = await webview.executeJavaScript("globalThis.HTMLPlusPlusCapture.prepareCanvasCapture(document)");
+		if (!Array.isArray(missingCanvases) || !missingCanvases.every((index: unknown): index is number =>
+			typeof index === "number" && Number.isInteger(index) && index >= 0)) {
+			throw new Error("The capture page returned invalid canvas targets.");
+		}
+		if (missingCanvases.length) webview.classList.add("hpp-capture-webview-compositor");
+		for (const index of missingCanvases) {
+			if (isCancelled) throw new Error("Capture cancelled.");
+			if (!webview.capturePage) throw new Error("Electron compositor capture is unavailable for this page's canvas.");
+			const rect = await webview.executeJavaScript(`globalThis.HTMLPlusPlusCapture.positionCanvasForCapture(document, ${index})`);
+			if (!rect || typeof rect !== "object" || !("x" in rect) || !("y" in rect) || !("width" in rect) || !("height" in rect) ||
+				typeof rect.x !== "number" || typeof rect.y !== "number" || typeof rect.width !== "number" || typeof rect.height !== "number") {
+				throw new Error("The capture page returned invalid canvas bounds.");
+			}
+			trace("host.compositor-begin", { index, ...rect });
+			let screenshotTimer = 0;
+			const screenshotTimeout = new Promise<never>((_, reject) => {
+				screenshotTimer = win.setTimeout(() => reject(new Error("Timed out capturing the canvas from Electron's compositor.")), 10_000);
+			});
+			let image;
+			try {
+				image = await Promise.race([
+					webview.capturePage({ x: rect.x, y: rect.y, width: rect.width, height: rect.height }),
+					screenshotTimeout, cancelled,
+				]);
+			} finally {
+				win.clearTimeout(screenshotTimer);
+			}
+			if (isCancelled) throw new Error("Capture cancelled.");
+			if (image.isEmpty()) throw new Error("Electron returned an empty canvas screenshot.");
+			const png = image.toDataURL();
+			trace("host.compositor-image", { index, pngLength: png.length });
+			await webview.executeJavaScript(`globalThis.HTMLPlusPlusCapture.retainCanvasScreenshot(document, ${index}, ${JSON.stringify(png)})`);
+		}
 		if (isCancelled) throw new Error("Capture cancelled.");
 		const content = await webview.executeJavaScript(
-			"globalThis.HTMLPlusPlusCapture.capture(document, { removeFrames: true, blockScripts: true })",
+			`globalThis.HTMLPlusPlusCapture.capture(document, { removeFrames: true, blockScripts: true, title: ${JSON.stringify(typeof title === "string" ? title : "")} })`,
 			true,
 		);
 		if (typeof content !== "string") throw new Error("SingleFile returned no HTML.");
+		trace("host.captured", { length: content.length });
 		return { title: typeof title === "string" ? title : "", content };
 	};
-	const result = Promise.race([work(), cancelled]).finally(() => {
+	const result = Promise.race([work(), cancelled]).catch((error: unknown) => {
+		trace("host.error", { error: String(error) });
+		throw error;
+	}).finally(() => {
+		trace("host.cleanup", { cancelled: isCancelled });
 		webview.remove();
 	});
 	return {

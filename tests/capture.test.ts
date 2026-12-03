@@ -1,6 +1,80 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { filenameFromTitle, getAvailableCapturePath, parseCaptureUrl, prepareCapture, type CaptureWindow } from "../src/capture";
 import { App } from "obsidian";
+import { waitForRenderedPage } from "../src/capture-ready";
+import { readCaptureTitle } from "../src/capture-title";
+import { CAPTURE_DIAGNOSTIC_PREFIX, getCaptureDiagnostics } from "../src/capture-diagnostics";
+
+describe("capture titles", () => {
+	afterEach(() => {
+		document.head.replaceChildren();
+	});
+
+	it("keeps a meaningful title when the live page switches to a busy title", () => {
+		document.title = "Updating...";
+		expect(readCaptureTitle(document, "Outage Dispatch Console")).toBe("Outage Dispatch Console");
+		document.title = " Loading\u2026 ";
+		expect(readCaptureTitle(document)).toBe("");
+		document.title = "A newly rendered title";
+		expect(readCaptureTitle(document, "Initial title")).toBe("A newly rendered title");
+	});
+
+	it("prefers meaningful metadata without treating a busy metadata title as final", () => {
+		document.head.innerHTML = '<meta name="citation_title" content="Loading..."><meta property="og:title" content="Dashboard overview"><title>Updating...</title>';
+		expect(readCaptureTitle(document, "Initial title")).toBe("Dashboard overview");
+	});
+});
+
+describe("rendered capture readiness", () => {
+	afterEach(() => {
+		vi.useRealTimers();
+		document.body.replaceChildren();
+		document.title = "";
+	});
+
+	it("waits for late content and a quiet interval before capturing", async () => {
+		vi.useFakeTimers();
+		document.title = "Outage Dispatch Console";
+		document.body.innerHTML = '<div class="_dash-loading">Loading...</div>';
+		const ready = vi.fn();
+		const result = waitForRenderedPage(document).then(ready);
+		await vi.advanceTimersByTimeAsync(2500);
+		expect(ready).not.toHaveBeenCalled();
+		document.body.innerHTML = "<h1>Rendered dashboard</h1>";
+		document.title = "Updating...";
+		await vi.advanceTimersByTimeAsync(999);
+		expect(ready).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		await result;
+		expect(ready).toHaveBeenCalledExactlyOnceWith("Outage Dispatch Console");
+	});
+
+	it("bounds the wait for a continuously updating dashboard and disconnects", async () => {
+		vi.useFakeTimers();
+		const clock = document.createElement("span");
+		document.body.append(clock);
+		const ready = vi.fn();
+		const result = waitForRenderedPage(document).then(ready);
+		const timer = window.setInterval(() => { clock.textContent = String(Date.now()); }, 200);
+		await vi.advanceTimersByTimeAsync(14_999);
+		expect(ready).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		await result;
+		window.clearInterval(timer);
+		clock.textContent = "After capture";
+		await Promise.resolve();
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("reports a page that never renders instead of saving its loading shell", async () => {
+		vi.useFakeTimers();
+		document.body.innerHTML = '<div class="_dash-loading">Loading...</div>';
+		const result = expect(waitForRenderedPage(document)).rejects.toThrow("still loading its content");
+		await vi.advanceTimersByTimeAsync(15_000);
+		await result;
+		expect(vi.getTimerCount()).toBe(0);
+	});
+});
 
 describe("capture inputs", () => {
 	it("accepts only whole HTTP or HTTPS URLs, not clipboard text", () => {
@@ -27,14 +101,43 @@ describe("capture inputs", () => {
 			const session = prepareCapture(window as CaptureWindow, "https://example.com/");
 			const webview = document.querySelector("webview")!;
 			const executeJavaScript = vi.fn()
-				.mockResolvedValueOnce("Metadata title")
 				.mockResolvedValueOnce(undefined)
+				.mockResolvedValueOnce(undefined)
+				.mockResolvedValueOnce("Metadata title")
+				.mockResolvedValueOnce([])
 				.mockResolvedValueOnce("<html>captured</html>");
 			Object.assign(webview, { executeJavaScript });
 			webview.dispatchEvent(new Event("did-finish-load"));
+			const message = CAPTURE_DIAGNOSTIC_PREFIX + '{"stage":"canvas.wait","details":{"completedFrames":0}}';
+			webview.dispatchEvent(Object.assign(new Event("console-message"), { message }));
 			await expect(session.result).resolves.toEqual({ title: "Metadata title", content: "<html>captured</html>" });
-			expect(executeJavaScript).toHaveBeenCalledTimes(3);
+			expect(getCaptureDiagnostics().some((record) => record.stage === "page" && record.details.message === message)).toBe(true);
+			expect(executeJavaScript).toHaveBeenCalledTimes(5);
+			expect(executeJavaScript.mock.calls[1]?.[0]).toContain("waitForRenderedPage");
 			expect(document.querySelector("webview")).toBeNull();
+		});
+
+		it("uses the native compositor when a canvas has no exportable frame", async () => {
+			vi.stubGlobal("__HPP_CAPTURE_BUNDLE__", "capture bundle");
+			const session = prepareCapture(window as CaptureWindow, "https://example.com/");
+			const webview = document.querySelector("webview")!;
+			const rect = { x: 20, y: 30, width: 120, height: 80 };
+			const executeJavaScript = vi.fn()
+				.mockResolvedValueOnce(undefined)
+				.mockResolvedValueOnce("Dashboard")
+				.mockResolvedValueOnce("Dashboard")
+				.mockResolvedValueOnce([0])
+				.mockResolvedValueOnce(rect)
+				.mockResolvedValueOnce(undefined)
+				.mockResolvedValueOnce("<html>captured canvas</html>");
+			const capturePage = vi.fn().mockResolvedValue({
+				isEmpty: () => false, toDataURL: () => "data:image/png;base64,rendered",
+			});
+			Object.assign(webview, { executeJavaScript, capturePage });
+			webview.dispatchEvent(new Event("did-finish-load"));
+			await expect(session.result).resolves.toEqual({ title: "Dashboard", content: "<html>captured canvas</html>" });
+			expect(capturePage).toHaveBeenCalledWith(rect);
+			expect(executeJavaScript.mock.calls[5]?.[0]).toContain("retainCanvasScreenshot");
 		});
 
 		it("rejects an HTTP error rather than saving its page", async () => {
@@ -46,22 +149,26 @@ describe("capture inputs", () => {
 			expect(document.querySelector("webview")).toBeNull();
 		});
 
-		it("cancels while metadata is loading without running SingleFile", async () => {
+		it.each(["rendered content", "metadata"])("cancels while waiting for %s without running SingleFile", async (stage) => {
 			vi.stubGlobal("__HPP_CAPTURE_BUNDLE__", "capture bundle");
 			let resolveTitle: (value: string) => void = () => {};
 			const title = new Promise<string>((resolve) => { resolveTitle = resolve; });
 			const session = prepareCapture(window as CaptureWindow, "https://example.com/");
 			const webview = document.querySelector("webview")!;
-			const executeJavaScript = vi.fn().mockReturnValue(title);
+			const executeJavaScript = vi.fn()
+				.mockResolvedValueOnce(undefined);
+			if (stage === "metadata") executeJavaScript.mockResolvedValueOnce(undefined);
+			executeJavaScript.mockReturnValueOnce(title);
 			Object.assign(webview, { executeJavaScript });
 			webview.dispatchEvent(new Event("did-finish-load"));
-			await vi.waitFor(() => expect(executeJavaScript).toHaveBeenCalledTimes(1));
+			const calls = stage === "metadata" ? 3 : 2;
+			await vi.waitFor(() => expect(executeJavaScript).toHaveBeenCalledTimes(calls));
 			const rejected = expect(session.result).rejects.toThrow("Capture cancelled");
 			await session.cancel();
 			await rejected;
 			resolveTitle("Late title");
 			await Promise.resolve();
-			expect(executeJavaScript).toHaveBeenCalledTimes(1);
+			expect(executeJavaScript).toHaveBeenCalledTimes(calls);
 			expect(document.querySelector("webview")).toBeNull();
 		});
 	});

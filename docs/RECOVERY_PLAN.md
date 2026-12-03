@@ -561,9 +561,39 @@ queued undo, flash-free re-renders, note reach limits, write-switch removal,
 and the `notes.js` controller. Follow-up fixes cover immediate host/iframe
 undo and redo, linear redo branching, collapse/reopen hit targets, note drag
 scrolling and shared anchors. The user accepted the phase on 2026-12-03.
-The next session starts Phase 11; it has not been implemented yet.
+Phase 10c was inserted afterward, so Phase 11 has not been implemented yet.
+
+#### Phase 10c — Download bug fixes
+
+Fix the download bugs the user reported after Phase 10b acceptance, before
+starting Phase 11. Begin by recording the user's complete bug list and
+reproduction details in `HANDOFF.md`; do not infer bugs that have not been
+reported. Fix only those bugs and directly coupled regressions, preserving
+the accepted Phase 10 note and linear undo/redo behavior.
+
+Exit criteria: every reported bug has a regression test that fails before its
+fix, and the relevant unit, browser and focused real-Obsidian checks pass.
+Report any automation limitation and remaining manual check. The user accepts
+the fixes before Phase 11 starts.
+
+**Status (2026-12-03):** Bug 1 (blank Plotly Dash download) and bug 2
+(discarded canvas pixels missing from captures) are fixed, with a follow-up
+for initially valid pixels being discarded before export and transient
+"Updating..." titles. The canvas fallback is general, not URL- or map-specific.
+The actual Main-session failure required an additional native compositor
+fallback when rendering callbacks could not provide canvas pixels. The user
+confirmed the new saved map is visible; offline inspection verified embedded
+map pixels and the correct title in their actual saved file.
+Final build (223 unit tests), all 69 browser tests, the cached-renderer
+regression and the focused live-URL capture passed.
+Details are recorded in `HANDOFF.md`.
+The user confirmed the real saved result and requested publication and
+preparation for Phase 11 on 2026-12-03; Phase 10c is accepted.
 
 #### Phase 11 — Minimal top bar
+
+**Status:** next phase, ready for a new session. No toolbar implementation is
+included in the Phase 10c/procedure publication.
 
 Replace the floating in-document editor controls with a thin toolbar that
 does not cover page content. Verify PDF++ as a reference, and also look at
@@ -571,8 +601,8 @@ the more elegant Zotero html highlighting interface but keep the result
 consistent with stock Obsidian. Use accessible icons and tooltips, keyboard
 operation, and an overflow menu at narrow widths. Include only controls that
 work at this stage; add later tools in their own phases instead of inactive
-placeholders. Consider pointer, color, add-note and copy-link controls, a
-read-only indicator and an overflow for less-used actions. Preserve standalone
+placeholders. Consider pointer, color, add-note and copy-link controls, and an
+overflow for less-used actions; do not reintroduce a read/write mode. Preserve standalone
 Find, the sidebar, and the accepted full-width Incremental Search layout. If a
 hide-toolbar setting is justified, keep commands usable while hidden.
 

@@ -56,6 +56,16 @@ Press **Enter** to save. If preparation is still running, the save waits until i
 
 HTML++ ships the capture bundle inside the plugin. No browser extension or helper application is required.
 
+Preparation waits for client-rendered content before capturing or suggesting a title. It allows at least two seconds for initial rendering, then waits for a one-second quiet interval or up to 15 seconds for continuously updating dashboards. A Dash page that still shows its initial loading placeholder reports an error instead of saving that shell. Captures remain static snapshots: dashboard controls and live updates do not run in the viewer.
+
+While preparing, HTML++ retains meaningful page titles and ignores temporary titles such as "Updating..." or "Loading...". Metadata can still supply a better title after rendering. The suggested filename and the saved HTML title use the resolved title, even if the live page keeps updating.
+
+Canvas images available when capture begins are retained immediately, so they cannot disappear before SingleFile exports them. For blank canvas content whose pixels disappear after a rendering frame, preparation allows up to five additional seconds to sample a rendered frame and embed it through SingleFile as a still image. This fallback is not tied to a website or to maps. Ordinary images, canvas snapshots and self-contained CSS animations retain their existing capture behavior; live JavaScript-driven canvas animations cannot run in the saved, scriptless view. Cross-origin canvas exports blocked by the browser remain unavailable and produce a console warning.
+
+When a canvas cannot be exported through its rendering callbacks, desktop capture uses Electron's compositor to take a still image of that region. The disposable page briefly renders beneath the capture dialog so Electron can paint it; the normal page view and annotation controls are not changed. A compositor timeout or a canvas that cannot fit completely in the viewport reports an error rather than silently saving an incomplete image.
+
+Capture diagnostics use the `[HTML++ capture diagnostic]` console prefix and retain at most 100 records in memory until the plugin reloads. They report rendering and export stages without logging URLs, page text, credentials or image contents.
+
 ### Zotero linked attachment workflow
 
 After saving a page to the vault, choose **Zotero -> Add Attachment -> Link to File** and select the captured `.html` file. Zotero stores a link to the vault file; HTML++ does not modify Zotero's database or storage directory.
