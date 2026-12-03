@@ -35,6 +35,6 @@ describe("SingleFile highlight stylesheet", () => {
 describe("note insertion boundaries", () => {
 	it("rejects a note that HTML table parsing would move ahead of its source position", () => {
 		const source = "<html><head></head><body><table><tr><td>unfinished";
-		expect(() => patchNewNote(source)).toThrow("cannot be inserted safely");
+		expect(() => patchNewNote(source, document)).toThrow("cannot be inserted safely");
 	});
 });

@@ -50,9 +50,20 @@ export function createSandboxedDocumentHtml(
 	filePath: string,
 	Parser: DomParserConstructor,
 	resolveResourcePath: ResourcePathResolver,
+	noteStyle?: string,
 ): string | null {
 	const parsed = new Parser().parseFromString(removeObscuringImagePlaceholders(source), "text/html");
 	if (parsed.documentElement.hasAttribute("data-sfz")) return null;
+
+	if (noteStyle) {
+		// Style notes inside their declarative shadow roots so the first paint never shows SingleFile's look.
+		parsed.querySelectorAll<HTMLTemplateElement>("single-file-note > template[shadowrootmode]").forEach((template) => {
+			const style = parsed.createElement("style");
+			style.dataset.hppNoteStyle = "";
+			style.textContent = noteStyle;
+			template.content.append(style);
+		});
+	}
 
 	parsed.querySelectorAll('meta[http-equiv="refresh" i]').forEach((meta) => meta.remove());
 	makePlotlySnapshotsResponsive(parsed);

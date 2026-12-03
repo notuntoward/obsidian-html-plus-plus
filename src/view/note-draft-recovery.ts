@@ -39,7 +39,11 @@ export function removeNoteDraft(app: App, token: string, text: string): void {
 }
 
 export class NoteDraftRecoveryModal extends Modal {
-	constructor(app: App, private readonly additional: NoteDraft[] = []) {
+	constructor(
+		app: App,
+		private readonly additional: NoteDraft[] = [],
+		private readonly includeStored = true,
+	) {
 		super(app);
 	}
 
@@ -53,7 +57,7 @@ export class NoteDraftRecoveryModal extends Modal {
 		this.contentEl.empty();
 		let drafts: NoteDraft[];
 		try {
-			const stored = readNoteDrafts(this.app);
+			const stored = this.includeStored ? readNoteDrafts(this.app) : [];
 			drafts = [...this.additional, ...stored.filter((draft) => !this.additional.some((entry) => entry.token === draft.token))];
 		} catch (error) {
 			new Notice("HTML++ could not read saved note drafts: " + String(error), 0);

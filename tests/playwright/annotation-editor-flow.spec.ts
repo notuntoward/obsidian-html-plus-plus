@@ -9,8 +9,7 @@ declare global {
 			source: string;
 			mount(frame: HTMLIFrameElement, source: string): void;
 			addHighlight(): Promise<void>;
-			copySelection(): Promise<void>;
-			copySelectionCommand(): Promise<void>;
+			highlightSelection(): Promise<void>;
 			addNote(): Promise<void>;
 			recolorHighlight(color: string): Promise<void>;
 			removeHighlight(): Promise<void>;
@@ -18,6 +17,9 @@ declare global {
 			moveNote(x: number, y: number): Promise<boolean>;
 			deleteNote(): Promise<void>;
 			undo(): Promise<void>;
+			redo(): Promise<void>;
+			startCapacityPrompt(): Promise<void>;
+			capacityResult(): boolean | null | undefined;
 			refresh(): Promise<void>;
 			notices(): string[];
 			writes(): number;
@@ -28,6 +30,7 @@ declare global {
 			setBacklink(): void;
 			hideAnnotationActions(): void;
 			openedBacklinks(): number;
+			setNoteTheme(dark: boolean): void;
 		};
 	}
 }
@@ -63,6 +66,36 @@ const makeBundle = (writeEnabled: boolean): string => buildSync({
 				},
 				hideAnnotationActions() { state.view.annotationToolbar.hide(); },
 				openedBacklinks() { return state.backlinkCount; },
+				setNoteTheme(dark) {
+					document.body.classList.toggle("theme-dark", dark);
+					document.body.style.setProperty("--background-secondary", dark ? "#333" : "#eee");
+					document.body.style.setProperty("--text-normal", dark ? "#eee" : "#222");
+					document.body.style.setProperty("--background-modifier-border", dark ? "#777" : "#888");
+					document.body.style.setProperty("--interactive-normal", dark ? "#444" : "#ddd");
+					state.view.containerEl = document.body;
+					state.view.updateNoteStyles();
+				},
+				async startCapacityPrompt() {
+					const history = state.view.annotationHistory;
+					const file = state.view.file;
+					const prepare = (before, after) => history.prepareNewWrite(file, before, after, [{
+						start: new TextEncoder().encode(before).length,
+						expected: new Uint8Array(),
+						replacement: new TextEncoder().encode(after.slice(before.length)),
+					}]);
+					let before = "seed";
+					for (let index = 0; index < 10; index++) {
+						const after = before + "x";
+						const prepared = await prepare(before, after);
+						prepared?.commit();
+						before = after;
+					}
+					state.capacityOutcome = undefined;
+					state.capacityPending = prepare(before, before + "x").then((prepared) => {
+						state.capacityOutcome = prepared ? prepared.commit() : null;
+					});
+				},
+				capacityResult() { return state.capacityOutcome; },
 				mount(frame, source) {
 					state.source = source;
 					const file = { path: "test.html", basename: "test", stat: { size: source.length } };
@@ -102,7 +135,6 @@ const makeBundle = (writeEnabled: boolean): string => buildSync({
 					view.searchableContentRequested = true;
 					frame.addEventListener("load", () => view.onFrameLoad());
 					view.onFrameLoad();
-					view.toggleEditorMode();
 				},
 				async addHighlight() {
 					const doc = state.view.frame.contentDocument;
@@ -114,25 +146,18 @@ const makeBundle = (writeEnabled: boolean): string => buildSync({
 					state.view.selectedRange = range;
 					await state.view.addNativeSelectionHighlight("blue");
 				},
-				async copySelection() {
+				async highlightSelection() {
 					const index = state.view.textIndex;
 					const start = index.text.indexOf("same text");
 					state.view.selectedRange = index.rangeFor(start, start + "same text".length);
 					state.view.selectedQuote = createTextQuoteSelector(index.text, start, start + "same text".length);
-					await state.view.createSelectionLink("green");
-				},
-				async copySelectionCommand() {
-					const index = state.view.textIndex;
-					const start = index.text.indexOf("same text");
-					state.view.selectedRange = index.rangeFor(start, start + "same text".length);
-					state.view.selectedQuote = createTextQuoteSelector(index.text, start, start + "same text".length);
-					state.view.plugin.settings.defaultHighlightColor = "blue";
-					await state.view.copySelectionLink();
+					await state.view.highlightSelection("green");
 				},
 				async addNote() { await state.view.addEditorNote(); },
 				async recolorHighlight(color) { await state.view.changeNativeHighlight("1", color); },
 				async removeHighlight() { await state.view.removeNativeHighlight("1"); },
 				async undo() { await state.view.undoLastAnnotationWrite(); },
+				async redo() { await state.view.redoLastAnnotationWrite(); },
 				async refresh() { await state.view.refreshModifiedSnapshot(state.view.file); },
 				notices() { return Notice.messages; },
 				writes() { return state.writeCount; },
@@ -159,6 +184,141 @@ const makeBundle = (writeEnabled: boolean): string => buildSync({
 const bundle = makeBundle(true);
 const disabledBundle = makeBundle(false);
 
+test("new notes appear in the visible viewport without stacking and close outside edit mode", async ({ page }) => {
+	await page.setContent('<style>iframe { width: 100%; height: 360px; border: 0; }</style><iframe sandbox="allow-same-origin"></iframe>');
+	await page.evaluate(() => {
+		Reflect.set(HTMLElement.prototype, "hide", function (this: HTMLElement) { this.hidden = true; });
+		Reflect.set(HTMLElement.prototype, "show", function (this: HTMLElement) { this.hidden = false; });
+		Reflect.set(HTMLElement.prototype, "empty", function (this: HTMLElement) { this.replaceChildren(); });
+		Reflect.set(HTMLElement.prototype, "addClass", function (this: HTMLElement, name: string) { this.classList.add(name); });
+	});
+	await page.addScriptTag({ content: bundle });
+	const source = '<html><head></head><body><p>same <b>text</b></p><div style="height:3000px"></div><p id="deep">Deep paragraph</p></body></html>';
+	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
+	await page.frameLocator("iframe:not(.hpp-frame-pending)").locator("p").first().waitFor();
+	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame, html) => {
+		window.htmlEditorFlow.mount(frame as HTMLIFrameElement, html);
+	}, source);
+	const scrollY = () => page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame) => (frame as HTMLIFrameElement).contentWindow!.scrollY);
+	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame) => (frame as HTMLIFrameElement).contentWindow!.scrollTo(0, 1500));
+	await page.evaluate(() => window.htmlEditorFlow.addNote());
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	await expect(frame.locator("single-file-note")).toHaveCount(1);
+	await expect.poll(scrollY).toBe(1500);
+	await page.evaluate(() => window.htmlEditorFlow.addNote());
+	await expect(frame.locator("single-file-note")).toHaveCount(2);
+	await expect.poll(scrollY).toBe(1500);
+	const boxes = await frame.locator("single-file-note .note").evaluateAll((panels) =>
+		panels.map((panel) => { const rect = panel.getBoundingClientRect(); return { x: rect.x, y: rect.y }; }));
+	for (const box of boxes) {
+		expect(box.y).toBeGreaterThanOrEqual(0);
+		expect(box.y).toBeLessThan(360);
+	}
+	expect(boxes[1].x !== boxes[0].x || boxes[1].y !== boxes[0].y).toBe(true);
+
+	const first = frame.locator("single-file-note").first();
+	await first.getByRole("button", { name: "Close" }).click();
+	await expect(first.getByRole("button", { name: "Open note" })).toBeVisible();
+	await expect(first.locator("textarea")).toBeHidden();
+});
+
+test("notes cannot be dragged out of reach, and notes saved out of reach are brought back", async ({ page }) => {
+	await page.setContent('<style>iframe { width: 100%; height: 360px; border: 0; }</style><iframe sandbox="allow-same-origin"></iframe>');
+	await page.evaluate(() => {
+		Reflect.set(HTMLElement.prototype, "hide", function (this: HTMLElement) { this.hidden = true; });
+		Reflect.set(HTMLElement.prototype, "show", function (this: HTMLElement) { this.hidden = false; });
+		Reflect.set(HTMLElement.prototype, "empty", function (this: HTMLElement) { this.replaceChildren(); });
+		Reflect.set(HTMLElement.prototype, "addClass", function (this: HTMLElement, name: string) { this.classList.add(name); });
+	});
+	await page.addScriptTag({ content: bundle });
+	const source = '<html><head></head><body><p>same <b>text</b></p><div style="height:1000px"></div></body></html>';
+	const iframe = page.locator("iframe:not(.hpp-frame-pending)");
+	await iframe.evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
+	await page.frameLocator("iframe:not(.hpp-frame-pending)").locator("p").first().waitFor();
+	await iframe.evaluate((frame, html) => window.htmlEditorFlow.mount(frame as HTMLIFrameElement, html), source);
+	await page.evaluate(() => window.htmlEditorFlow.addNote());
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	const controlsBox = () => frame.locator("single-file-note [data-hpp-note-controls]").evaluate((controls) => {
+		const rect = controls.getBoundingClientRect();
+		const win = controls.ownerDocument.defaultView!;
+		return { left: rect.left + win.scrollX, top: rect.top + win.scrollY };
+	});
+	const move = await frame.getByRole("button", { name: "Move", exact: true }).boundingBox();
+	expect(move).not.toBeNull();
+	const writes = await page.evaluate(() => window.htmlEditorFlow.writes());
+	await page.mouse.move(move!.x + move!.width / 2, move!.y + move!.height / 2);
+	await page.mouse.down();
+	await page.mouse.move(move!.x - 3000, move!.y - 3000);
+	await page.mouse.up();
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.writes())).toBe(writes + 1);
+	const dragged = await controlsBox();
+	expect(dragged.left).toBeGreaterThanOrEqual(0);
+	expect(dragged.top).toBeGreaterThanOrEqual(0);
+
+	// A note saved above and left of the page, as older versions allowed.
+	await page.evaluate(async () => {
+		const saved = window.htmlEditorFlow.source
+			.replace(/left: -?[\d.]+px; top: -?[\d.]+px;/, "left: -900px; top: -900px;")
+			.replace(/data-note-offset-x="-?[\d.]+"/, 'data-note-offset-x="-900"')
+			.replace(/data-note-offset-y="-?[\d.]+"/, 'data-note-offset-y="-900"');
+		window.htmlEditorFlow.setExternalSource(saved);
+		await window.htmlEditorFlow.refresh();
+	});
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).toContain("left: -900px; top: -900px;");
+	const rescued = await controlsBox();
+	expect(rescued.left).toBeGreaterThanOrEqual(0);
+	expect(rescued.top).toBeGreaterThanOrEqual(0);
+	await frame.getByRole("button", { name: "Close", exact: true }).click();
+	await expect(frame.getByRole("button", { name: "Open note", exact: true })).toBeVisible();
+});
+
+test("closed notes remain reopenable after another annotation is undone", async ({ page }, testInfo) => {
+	await page.setContent('<style>iframe { width: 100%; height: 360px; border: 0; } .hpp-history-restoring { pointer-events: none; }</style><iframe sandbox="allow-same-origin"></iframe>');
+	await page.evaluate(() => {
+		Reflect.set(HTMLElement.prototype, "hide", function (this: HTMLElement) { this.hidden = true; });
+		Reflect.set(HTMLElement.prototype, "show", function (this: HTMLElement) { this.hidden = false; });
+		Reflect.set(HTMLElement.prototype, "empty", function (this: HTMLElement) { this.replaceChildren(); });
+		Reflect.set(HTMLElement.prototype, "addClass", function (this: HTMLElement, name: string) { this.classList.add(name); });
+	});
+	await page.addScriptTag({ content: bundle });
+	const source = '<html><head></head><body><p><a href="https://example.test/">Link beneath note</a></p><p>same <b>text</b></p></body></html>';
+	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
+	await page.frameLocator("iframe:not(.hpp-frame-pending)").locator("p").first().waitFor();
+	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame, html) => {
+		window.htmlEditorFlow.mount(frame as HTMLIFrameElement, html);
+	}, source);
+	await page.evaluate(() => window.htmlEditorFlow.addNote());
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	const note = frame.locator("single-file-note");
+	await note.getByRole("button", { name: "Close" }).click();
+	await expect(note.getByRole("button", { name: "Open note" })).toBeVisible();
+	await page.evaluate(() => window.htmlEditorFlow.addHighlight());
+	await expect(note.getByRole("button", { name: "Open note" })).toBeVisible();
+	await page.evaluate(() => {
+		window.htmlEditorFlow.pauseNextWrite();
+		void window.htmlEditorFlow.undo();
+	});
+	await page.evaluate(() => window.htmlEditorFlow.waitUntilWritePaused());
+	expect(await page.evaluate(() => window.htmlEditorFlow.notices())).toContain("Undoing annotation edit...");
+	expect(await page.locator("iframe:not(.hpp-frame-pending)").evaluate((element) => getComputedStyle(element).pointerEvents)).toBe("none");
+	await page.evaluate(() => window.htmlEditorFlow.resumeWrite());
+	await expect(note.getByRole("button", { name: "Open note" })).toBeVisible();
+	await expect(page.locator("iframe:not(.hpp-frame-pending)")).not.toHaveCSS("pointer-events", "none");
+	for (const dark of [false, true]) {
+		await page.evaluate((value) => window.htmlEditorFlow.setNoteTheme(value), dark);
+		for (const width of [320, 760]) {
+			await page.setViewportSize({ width, height: 440 });
+			await page.screenshot({ path: testInfo.outputPath(`collapsed-note-${dark ? "dark" : "light"}-${width}.png`) });
+			const bounds = await note.getByRole("button", { name: "Open note" }).boundingBox();
+			expect(bounds).not.toBeNull();
+			expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width);
+		}
+	}
+	await note.getByRole("button", { name: "Open note" }).click();
+	await expect(note.locator("textarea")).toBeVisible();
+	await expect(note.locator("textarea")).toBeEditable();
+});
+
 test("double-clicking a linked highlight opens its backlink without leaving annotation actions open", async ({ page }) => {
 	await page.setContent('<iframe sandbox="allow-same-origin"></iframe>');
 	await page.evaluate(() => {
@@ -166,10 +326,12 @@ test("double-clicking a linked highlight opens its backlink without leaving anno
 		Reflect.set(HTMLElement.prototype, "show", function (this: HTMLElement) { this.hidden = false; });
 		Reflect.set(HTMLElement.prototype, "empty", function (this: HTMLElement) { this.replaceChildren(); });
 		Reflect.set(HTMLElement.prototype, "createEl", function (this: HTMLElement, tag: string, options: {
+			cls?: string;
 			text?: string;
 			attr?: Record<string, string>;
 		} = {}) {
 			const element = this.ownerDocument.createElement(tag);
+			if (options.cls) element.className = options.cls;
 			element.textContent = options.text ?? "";
 			for (const [key, value] of Object.entries(options.attr ?? {})) element.setAttribute(key, value);
 			this.append(element);
@@ -178,10 +340,10 @@ test("double-clicking a linked highlight opens its backlink without leaving anno
 	});
 	await page.addScriptTag({ content: bundle });
 	const source = '<p><span class="single-file-highlight" data-singlefile-highlight-id="1">linked text</span> <span class="single-file-highlight" data-singlefile-highlight-id="2">unlinked text</span></p>';
-	await page.locator("iframe").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
-	const linked = page.frameLocator("iframe").locator('[data-singlefile-highlight-id="1"]');
+	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
+	const linked = page.frameLocator("iframe:not(.hpp-frame-pending)").locator('[data-singlefile-highlight-id="1"]');
 	await linked.waitFor();
-	await page.locator("iframe").evaluate((frame, html) => window.htmlEditorFlow.mount(frame as HTMLIFrameElement, html), source);
+	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame, html) => window.htmlEditorFlow.mount(frame as HTMLIFrameElement, html), source);
 	await page.evaluate(() => window.htmlEditorFlow.setBacklink());
 
 	const actions = page.getByRole("button", { name: "Change highlight to blue" });
@@ -192,61 +354,34 @@ test("double-clicking a linked highlight opens its backlink without leaving anno
 	expect(await page.evaluate(() => window.htmlEditorFlow.openedBacklinks())).toBe(1);
 	await expect(actions).toBeHidden();
 
-	await page.frameLocator("iframe").locator('[data-singlefile-highlight-id="2"]').dblclick();
+	await page.frameLocator("iframe:not(.hpp-frame-pending)").locator('[data-singlefile-highlight-id="2"]').dblclick();
 	await expect(actions).toBeVisible();
 	expect(await page.evaluate(() => window.htmlEditorFlow.openedBacklinks())).toBe(1);
 });
 
-test("selection links work without writes while annotation editing is disabled", async ({ page }) => {
+test("highlights and notes do not write while annotation editing is disabled", async ({ page }) => {
 	await page.setContent('<iframe sandbox="allow-same-origin"></iframe>');
 	await page.evaluate(() => {
 		Reflect.set(HTMLElement.prototype, "hide", function (this: HTMLElement) { this.hidden = true; });
 		Reflect.set(HTMLElement.prototype, "show", function (this: HTMLElement) { this.hidden = false; });
 		Reflect.set(HTMLElement.prototype, "empty", function (this: HTMLElement) { this.replaceChildren(); });
-		Object.defineProperty(navigator, "clipboard", {
-			value: { writeText: async (value: string) => { document.body.dataset.copied = value; } },
-		});
 	});
 	await page.addScriptTag({ content: disabledBundle });
 	const source = "<html><head></head><body><p>same text</p><p>same <b>text</b></p></body></html>";
-	await page.locator("iframe").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
-	await page.frameLocator("iframe").locator("p").first().waitFor();
-	await page.locator("iframe").evaluate((frame, html) => {
+	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
+	await page.frameLocator("iframe:not(.hpp-frame-pending)").locator("p").first().waitFor();
+	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame, html) => {
 		window.htmlEditorFlow.mount(frame as HTMLIFrameElement, html);
 	}, source);
 	await page.evaluate(async () => {
-		await window.htmlEditorFlow.copySelection();
+		await window.htmlEditorFlow.highlightSelection();
 		await window.htmlEditorFlow.addHighlight();
 		await window.htmlEditorFlow.addNote();
 	});
-	await expect(page.locator("body")).toHaveAttribute("data-copied", /#q=same\+text/);
 	expect(await page.evaluate(() => window.htmlEditorFlow.writes())).toBe(0);
 	expect(await page.evaluate(() => window.htmlEditorFlow.source)).toBe(source);
 	expect(await page.evaluate(() => window.htmlEditorFlow.notices()))
 		.toContain("Annotation editing is unavailable until safe SingleFile writes are verified.");
-});
-
-test("the copy-selection command remains read-only in annotation edit mode", async ({ page }) => {
-	await page.setContent('<iframe sandbox="allow-same-origin"></iframe>');
-	await page.evaluate(() => {
-		Reflect.set(HTMLElement.prototype, "hide", function (this: HTMLElement) { this.hidden = true; });
-		Reflect.set(HTMLElement.prototype, "show", function (this: HTMLElement) { this.hidden = false; });
-		Reflect.set(HTMLElement.prototype, "empty", function (this: HTMLElement) { this.replaceChildren(); });
-		Object.defineProperty(navigator, "clipboard", {
-			value: { writeText: async (value: string) => { document.body.dataset.copied = value; } },
-		});
-	});
-	await page.addScriptTag({ content: bundle });
-	const source = "<html><head></head><body><p>same text</p><p>same <b>text</b></p></body></html>";
-	await page.locator("iframe").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
-	await page.frameLocator("iframe").locator("p").first().waitFor();
-	await page.locator("iframe").evaluate((frame, html) => {
-		window.htmlEditorFlow.mount(frame as HTMLIFrameElement, html);
-	}, source);
-	await page.evaluate(() => window.htmlEditorFlow.copySelectionCommand());
-	await expect(page.locator("body")).toHaveAttribute("data-copied", /#q=same\+text.*color=blue/);
-	expect(await page.evaluate(() => window.htmlEditorFlow.writes())).toBe(0);
-	expect(await page.evaluate(() => window.htmlEditorFlow.source)).toBe(source);
 });
 
 test("the guarded editor path saves and reloads annotation actions", async ({ page }) => {
@@ -257,10 +392,12 @@ test("the guarded editor path saves and reloads annotation actions", async ({ pa
 		Reflect.set(HTMLElement.prototype, "empty", function (this: HTMLElement) { this.replaceChildren(); });
 		Reflect.set(HTMLElement.prototype, "addClass", function (this: HTMLElement, name: string) { this.classList.add(name); });
 		Reflect.set(HTMLElement.prototype, "createEl", function (this: HTMLElement, tag: string, options: {
+			cls?: string;
 			text?: string;
 			attr?: Record<string, string>;
 		} = {}) {
 			const element = this.ownerDocument.createElement(tag);
+			if (options.cls) element.className = options.cls;
 			element.textContent = options.text ?? "";
 			for (const [key, value] of Object.entries(options.attr ?? {})) element.setAttribute(key, value);
 			this.append(element);
@@ -269,9 +406,9 @@ test("the guarded editor path saves and reloads annotation actions", async ({ pa
 	});
 	await page.addScriptTag({ content: bundle });
 	const source = '<!-- header --><html><head></head><body><p>same text</p><p>same <b>text</b></p></body></html>';
-	await page.locator("iframe").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
-	await page.frameLocator("iframe").locator("p").first().waitFor();
-	await page.locator("iframe").evaluate((frame, html) => {
+	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
+	await page.frameLocator("iframe:not(.hpp-frame-pending)").locator("p").first().waitFor();
+	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame, html) => {
 		window.htmlEditorFlow.mount(frame as HTMLIFrameElement, html);
 	}, source);
 	const externalCreationSource = source.replace("<!-- header -->", "<!-- external creation header -->");
@@ -279,8 +416,12 @@ test("the guarded editor path saves and reloads annotation actions", async ({ pa
 		window.htmlEditorFlow.setExternalSource(external);
 		await window.htmlEditorFlow.addHighlight();
 	}, externalCreationSource);
-	const frame = page.frameLocator("iframe");
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	await expect(frame.locator('[data-singlefile-highlight-id="1"]')).toHaveCount(2, { timeout: 1000 });
+	await page.evaluate(() => window.htmlEditorFlow.undo());
+	expect(await page.evaluate(() => window.htmlEditorFlow.source)).toBe(externalCreationSource);
+	await page.evaluate(() => window.htmlEditorFlow.redo());
+	expect(await page.evaluate(() => window.htmlEditorFlow.source)).not.toBe(externalCreationSource);
 	await page.evaluate(() => window.htmlEditorFlow.undo());
 	expect(await page.evaluate(() => window.htmlEditorFlow.source)).toBe(externalCreationSource);
 	await page.evaluate(async (previous) => {
@@ -293,6 +434,15 @@ test("the guarded editor path saves and reloads annotation actions", async ({ pa
 	await page.evaluate(() => window.htmlEditorFlow.undo());
 	await expect(frame.locator('[data-singlefile-highlight-id="1"]')).toHaveCount(0);
 	expect(await page.evaluate(() => window.htmlEditorFlow.source)).toBe(source);
+	await page.evaluate(() => window.htmlEditorFlow.addHighlight());
+	await frame.locator("p").first().click();
+	await page.keyboard.press("Control+z");
+	await expect(frame.locator('[data-singlefile-highlight-id="1"]')).toHaveCount(0);
+	expect(await page.evaluate(() => window.htmlEditorFlow.source)).toBe(source);
+	await page.keyboard.press("Control+Shift+z");
+	await expect(frame.locator('[data-singlefile-highlight-id="1"]')).toHaveCount(2);
+	await page.evaluate(() => window.htmlEditorFlow.undo());
+	await expect(frame.locator("p")).toHaveCount(2);
 	await page.evaluate(() => window.htmlEditorFlow.addHighlight());
 	await expect(frame.locator('[data-singlefile-highlight-id="1"]')).toHaveCount(2);
 	const staleUndo = await page.evaluate(async () => {
@@ -457,7 +607,7 @@ test("the guarded editor path saves and reloads annotation actions", async ({ pa
 	await page.mouse.down();
 	await page.mouse.move(move!.x + move!.width / 2 + 20, move!.y + move!.height / 2 + 15);
 	await page.mouse.up();
-	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).toContain('data-note-offset-x="28"');
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).toContain('data-note-offset-x="40"');
 	await expect(frame.locator("single-file-note textarea")).toBeVisible();
 	const beforeTyping = await page.evaluate(() => window.htmlEditorFlow.source);
 	const beforeTypingWrites = await page.evaluate(() => window.htmlEditorFlow.writes());
@@ -468,6 +618,7 @@ test("the guarded editor path saves and reloads annotation actions", async ({ pa
 	await frame.getByRole("button", { name: "Close", exact: true }).click();
 	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).toContain("changed &amp; &lt;saved>");
 	expect(await page.evaluate(() => window.htmlEditorFlow.writes())).toBe(beforeTypingWrites + 1);
+	await frame.getByRole("button", { name: "Open note", exact: true }).click();
 	await expect(frame.getByRole("button", { name: "Delete", exact: true })).toBeVisible();
 	await frame.getByRole("button", { name: "Delete", exact: true }).click();
 	await expect(frame.locator("single-file-note")).toHaveCount(0);
@@ -517,7 +668,7 @@ test("the guarded editor path saves and reloads annotation actions", async ({ pa
 		iframe.srcdoc = html;
 		document.body.append(iframe);
 	}, source);
-	const secondFrame = page.locator("iframe").last();
+	const secondFrame = page.locator("iframe:not(.hpp-frame-pending)").last();
 	await page.frameLocator("iframe >> nth=1").locator("p").first().waitFor();
 	await secondFrame.evaluate((iframe, html) => window.htmlEditorFlow.mount(iframe as HTMLIFrameElement, html), source);
 	await page.evaluate(() => window.htmlEditorFlow.addNote());
@@ -543,6 +694,54 @@ test("the guarded editor path saves and reloads annotation actions", async ({ pa
 
 });
 
+test("history limit modal explains the cleanup and respects cancel or minimal eviction", async ({ page }) => {
+	await page.setContent('<iframe sandbox="allow-same-origin"></iframe>');
+	await page.evaluate(() => {
+		Reflect.set(HTMLElement.prototype, "hide", function (this: HTMLElement) { this.hidden = true; });
+		Reflect.set(HTMLElement.prototype, "show", function (this: HTMLElement) { this.hidden = false; });
+		Reflect.set(HTMLElement.prototype, "empty", function (this: HTMLElement) { this.replaceChildren(); });
+		Reflect.set(HTMLElement.prototype, "createDiv", function (this: HTMLElement, options: { cls?: string } = {}) {
+			const element = this.ownerDocument.createElement("div");
+			element.className = options.cls ?? "";
+			this.append(element);
+			return element;
+		});
+		Reflect.set(HTMLElement.prototype, "createEl", function (this: HTMLElement, tag: string, options: {
+			cls?: string;
+			text?: string;
+			attr?: Record<string, string>;
+		} = {}) {
+			const element = this.ownerDocument.createElement(tag);
+			if (options.cls) element.className = options.cls;
+			element.textContent = options.text ?? "";
+			for (const [key, value] of Object.entries(options.attr ?? {})) element.setAttribute(key, value);
+			this.append(element);
+			return element;
+		});
+	});
+	await page.addScriptTag({ content: bundle });
+	const source = "<html><head></head><body><p>same text</p></body></html>";
+	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
+	await page.frameLocator("iframe:not(.hpp-frame-pending)").locator("p").waitFor();
+	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame, html) => {
+		window.htmlEditorFlow.mount(frame as HTMLIFrameElement, html);
+	}, source);
+	await page.evaluate(() => window.htmlEditorFlow.startCapacityPrompt());
+
+	await expect(page.getByRole("heading", { name: "Annotation undo history limit reached" })).toBeVisible();
+	await expect(page.getByText(/This edit needs about/)).toBeVisible();
+	await expect(page.getByText(/discard 1 undo step/)).toBeVisible();
+	await expect(page.getByRole("button", { name: "Delete just enough" })).toBeVisible();
+	await expect(page.getByRole("button", { name: "Clear all history" })).toBeVisible();
+	await expect(page.getByRole("button", { name: "Cancel edit" })).toBeVisible();
+	await page.getByRole("button", { name: "Cancel edit" }).click();
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.capacityResult())).toBeNull();
+
+	await page.evaluate(() => window.htmlEditorFlow.startCapacityPrompt());
+	await page.getByRole("button", { name: "Delete just enough" }).click();
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.capacityResult())).toBe(true);
+});
+
 test("note typing is debounced without interrupting focus or losing later input", async ({ page }) => {
 	await page.setContent('<iframe sandbox="allow-same-origin"></iframe>');
 	await page.evaluate(() => {
@@ -551,10 +750,12 @@ test("note typing is debounced without interrupting focus or losing later input"
 		Reflect.set(HTMLElement.prototype, "empty", function (this: HTMLElement) { this.replaceChildren(); });
 		Reflect.set(HTMLElement.prototype, "addClass", function (this: HTMLElement, name: string) { this.classList.add(name); });
 		Reflect.set(HTMLElement.prototype, "createEl", function (this: HTMLElement, tag: string, options: {
+			cls?: string;
 			text?: string;
 			attr?: Record<string, string>;
 		} = {}) {
 			const element = this.ownerDocument.createElement(tag);
+			if (options.cls) element.className = options.cls;
 			element.textContent = options.text ?? "";
 			for (const [key, value] of Object.entries(options.attr ?? {})) element.setAttribute(key, value);
 			this.append(element);
@@ -563,11 +764,11 @@ test("note typing is debounced without interrupting focus or losing later input"
 	});
 	await page.addScriptTag({ content: bundle });
 	const source = "<html><head></head><body><p>Text</p></body></html>";
-	await page.locator("iframe").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
-	await page.frameLocator("iframe").locator("p").waitFor();
-	await page.locator("iframe").evaluate((frame, html) => window.htmlEditorFlow.mount(frame as HTMLIFrameElement, html), source);
+	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
+	await page.frameLocator("iframe:not(.hpp-frame-pending)").locator("p").waitFor();
+	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame, html) => window.htmlEditorFlow.mount(frame as HTMLIFrameElement, html), source);
 	await page.evaluate(() => window.htmlEditorFlow.addNote());
-	const note = page.frameLocator("iframe").locator("single-file-note textarea");
+	const note = page.frameLocator("iframe:not(.hpp-frame-pending)").locator("single-file-note textarea");
 	await expect(note).toBeVisible();
 	const initialWrites = await page.evaluate(() => window.htmlEditorFlow.writes());
 	await note.fill("first");
@@ -589,19 +790,11 @@ test("note typing is debounced without interrupting focus or losing later input"
 	await expect(note).toHaveValue("later draft");
 	await expect(note).toBeFocused();
 	await note.fill("save after closing editor");
-	await page.evaluate(() => {
-		const view = Reflect.get(window.htmlEditorFlow, "view");
-		Reflect.apply(Reflect.get(view, "toggleEditorMode"), view, []);
-	});
 	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).toContain("save after closing editor");
-	await expect(note).toHaveAttribute("readonly", "");
+	await expect(note).not.toHaveAttribute("readonly", "");
 
-	await page.evaluate(() => {
-		const view = Reflect.get(window.htmlEditorFlow, "view");
-		Reflect.apply(Reflect.get(view, "toggleEditorMode"), view, []);
-	});
 	await page.evaluate(() => window.htmlEditorFlow.addNote());
-	await expect(page.frameLocator("iframe").locator("single-file-note textarea")).toHaveCount(2);
+	await expect(page.frameLocator("iframe:not(.hpp-frame-pending)").locator("single-file-note textarea")).toHaveCount(2);
 	const closeConflict = await page.evaluate(async () => {
 		const view = Reflect.get(window.htmlEditorFlow, "view");
 		const doc = (document.querySelector("iframe") as HTMLIFrameElement).contentDocument!;
@@ -640,7 +833,7 @@ test("note typing is debounced without interrupting focus or losing later input"
 		iframe.srcdoc = html;
 		document.body.append(iframe);
 	}, source);
-	const detachedFrame = page.locator("iframe").last();
+	const detachedFrame = page.locator("iframe:not(.hpp-frame-pending)").last();
 	await page.frameLocator("iframe >> nth=1").locator("p").waitFor();
 	await detachedFrame.evaluate((iframe, html) => window.htmlEditorFlow.mount(iframe as HTMLIFrameElement, html), source);
 	await page.evaluate(() => window.htmlEditorFlow.addNote());
@@ -669,7 +862,7 @@ test("note typing is debounced without interrupting focus or losing later input"
 		document.body.append(iframe);
 	}, source);
 	await page.frameLocator("iframe >> nth=1").locator("p").waitFor();
-	await page.locator("iframe").last().evaluate((iframe, html) => window.htmlEditorFlow.mount(iframe as HTMLIFrameElement, html), source);
+	await page.locator("iframe:not(.hpp-frame-pending)").last().evaluate((iframe, html) => window.htmlEditorFlow.mount(iframe as HTMLIFrameElement, html), source);
 	await page.evaluate(() => window.htmlEditorFlow.addNote());
 	await expect(page.frameLocator("iframe >> nth=1").locator("single-file-note textarea")).toBeVisible();
 	const detachedConflict = await page.evaluate(async () => {
@@ -713,7 +906,7 @@ test("note typing is debounced without interrupting focus or losing later input"
 		document.body.append(iframe);
 	}, source);
 	await page.frameLocator("iframe >> nth=1").locator("p").waitFor();
-	await page.locator("iframe").last().evaluate((iframe, html) => window.htmlEditorFlow.mount(iframe as HTMLIFrameElement, html), source);
+	await page.locator("iframe:not(.hpp-frame-pending)").last().evaluate((iframe, html) => window.htmlEditorFlow.mount(iframe as HTMLIFrameElement, html), source);
 	await page.evaluate(() => window.htmlEditorFlow.addNote());
 	await expect(page.frameLocator("iframe >> nth=1").locator("single-file-note textarea")).toBeVisible();
 	const storageFailure = await page.evaluate(async () => {

@@ -77,31 +77,31 @@ for (const width of [280, 760]) {
 			:root { --background-primary: white; --background-secondary: #eee; --background-modifier-border: #888; --radius-m: 4px; --shadow-s: 0 1px 3px #0003; --size-2-1: 4px; --size-4-2: 8px; --layer-popover: 20; }
 			body { margin: 0; font: 14px sans-serif; }
 			.hpp-view { height: 460px; }
-		</style><div class="hpp-view"><div class="hpp-editor-bar"><button>Edit annotations</button><button>Add note</button></div><iframe class="hpp-frame" sandbox="allow-same-origin"></iframe></div>`);
+		</style><div class="hpp-view"><div class="hpp-editor-bar"><button>Add note</button></div><iframe class="hpp-frame" sandbox="allow-same-origin"></iframe></div>`);
 		await page.addStyleTag({ path: path.resolve("styles.css") });
 		await page.addScriptTag({ content: bundle });
 		await page.addScriptTag({ content: viewBundle });
 		const source = '<!-- header --><html><head></head><body><p>same text</p><p>same <b>text</b></p></body></html>';
-		await page.locator("iframe").evaluate((frame, html) => {
+		await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame, html) => {
 			(frame as HTMLIFrameElement).srcdoc = html;
 		}, source);
-		await page.frameLocator("iframe").locator("p").first().waitFor();
-		const changed = await page.locator("iframe").evaluate((frame, html) => {
+		await page.frameLocator("iframe:not(.hpp-frame-pending)").locator("p").first().waitFor();
+		const changed = await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame, html) => {
 			const doc = (frame as HTMLIFrameElement).contentDocument!;
 			const second = doc.querySelectorAll("p")[1];
 			const range = doc.createRange();
 			range.setStart(second.firstChild!, 0);
 			range.setEnd(second.querySelector("b")!.firstChild!, 4);
-			return window.htmlPatchTest.patchNewNote(window.htmlPatchTest.patchNewHighlight(html, range, "blue"));
+			return window.htmlPatchTest.patchNewNote(window.htmlPatchTest.patchNewHighlight(html, range, "blue"), document);
 		}, source);
 		expect(changed.startsWith("<!-- header -->")).toBe(true);
-		await page.locator("iframe").evaluate((frame, html) => {
+		await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame, html) => {
 			(frame as HTMLIFrameElement).srcdoc = html;
 		}, changed);
-		const frame = page.frameLocator("iframe");
+		const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 		await expect(frame.locator('[data-singlefile-highlight-id="1"]')).toHaveCount(2);
 		await expect(frame.locator("single-file-note textarea")).toBeVisible();
-		await page.locator("iframe").evaluate((element) => {
+		await page.locator("iframe:not(.hpp-frame-pending)").evaluate((element) => {
 			window.htmlEditorTest.mount(element as HTMLIFrameElement);
 		});
 		await expect(frame.getByRole("button", { name: "Close", exact: true })).toBeVisible();
@@ -150,15 +150,15 @@ test("upstream SingleFile restores and removes an HTML++ note", async ({ page })
 	await page.addScriptTag({ content: stockNotesBundle });
 	const source = '<!-- header --><html><head></head><body><p>Example</p></body></html>';
 	const changed = await page.evaluate((html) => {
-		const withNote = window.htmlPatchTest.patchNewNote(html);
+		const withNote = window.htmlPatchTest.patchNewNote(html, document);
 		return window.htmlPatchTest.patchNoteText(withNote, "1", "HTML++ & note");
 	}, source);
-	await page.locator("iframe").evaluate((frame, html) => {
+	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame, html) => {
 		(frame as HTMLIFrameElement).srcdoc = html.replace('shadowrootmode="open"', 'data-test-shadowrootmode="open"');
 	}, changed);
-	const frame = page.frameLocator("iframe");
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	await expect(frame.locator("single-file-note")).toHaveCount(1);
-	await page.locator("iframe").evaluate((frame) => {
+	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame) => {
 		const doc = (frame as HTMLIFrameElement).contentDocument!;
 		const template = doc.querySelector("single-file-note template")!;
 		template.setAttribute("shadowrootmode", "open");

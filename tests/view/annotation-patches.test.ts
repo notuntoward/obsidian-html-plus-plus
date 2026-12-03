@@ -276,7 +276,7 @@ describe("source-positioned highlight edits", () => {
 
 	it("creates a root-anchored note with a matching reference and unused ID", () => {
 		const source = readFileSync(resolve("tests", "fixtures", "singlefile-structure.html"), "utf8");
-		const result = patchNewNote(source);
+		const result = patchNewNote(source, document);
 		const doc = new DOMParser().parseFromString(result, "text/html");
 		expect(doc.documentElement.getAttribute("data-single-file-note-refs")).toBe("1 4");
 		const note = doc.querySelector<HTMLTemplateElement>('single-file-note[data-note-id="4"] template');
@@ -285,12 +285,26 @@ describe("source-positioned highlight edits", () => {
 		expect(note?.content.querySelector("header .note-anchor")).not.toBeNull();
 		expect(note?.content.querySelector("header .note-remove")).not.toBeNull();
 		expect(note?.content.querySelector(".note-resize")).not.toBeNull();
+		const style = note?.content.querySelector("style")?.textContent ?? "";
+		expect(style).toMatch(/\.note \{ all: initial;[^}]*z-index: 2147483646;/);
+		expect(style).not.toContain(":host");
 		expect(patchDeleteNote(result, "4")).toBe(source);
+	});
+
+	it("creates a note at the requested document position", () => {
+		const source = readFileSync(resolve("tests", "fixtures", "singlefile-structure.html"), "utf8");
+		const doc = new DOMParser().parseFromString(patchNewNote(source, document, undefined, undefined, { x: 40, y: 1220 }), "text/html");
+		const host = doc.querySelector<HTMLElement>('single-file-note[data-note-id="4"]');
+		expect(host?.dataset.noteOffsetX).toBe("40");
+		expect(host?.dataset.noteOffsetY).toBe("1220");
+		const panel = host?.querySelector("template")?.content.querySelector<HTMLElement>(".note");
+		expect(panel?.style.left).toBe("40px");
+		expect(panel?.style.top).toBe("1220px");
 	});
 
 	it("anchors a new note to the first fragment of the requested highlight", () => {
 		const source = '<html data-single-file-note-refs="1"><head></head><body><template><span class="single-file-highlight" data-singlefile-highlight-id="7">hidden</span></template><span class="single-file-highlight single-file-highlight-blue" data-singlefile-highlight-id="7" data-single-file-note-refs="2">first</span><span class="single-file-highlight single-file-highlight-blue" data-singlefile-highlight-id="7">second</span></body></html>';
-		const result = patchNewNote(source, "7");
+		const result = patchNewNote(source, document, "7");
 		const doc = new DOMParser().parseFromString(result, "text/html");
 
 		expect(doc.documentElement.getAttribute("data-single-file-note-refs")).toBe("1");
@@ -302,19 +316,19 @@ describe("source-positioned highlight edits", () => {
 		expect(doc.querySelector<HTMLTemplateElement>('single-file-note[data-note-id="3"] template')
 			?.content.querySelector("blockquote")?.getAttribute("cite"))
 			.toContain('[data-single-file-note-refs~="3"]');
-		expect(() => patchNewNote(source, "8")).toThrow("selected highlight was not found");
+		expect(() => patchNewNote(source, document, "8")).toThrow("selected highlight was not found");
 	});
 
 	it("preserves a comma-containing reference when creating a note", () => {
 		const source = '<html data-single-file-note-refs="1,2"><head></head><body></body></html>';
-		const result = patchNewNote(source);
+		const result = patchNewNote(source, document);
 		const doc = new DOMParser().parseFromString(result, "text/html");
 		expect(doc.documentElement.getAttribute("data-single-file-note-refs")).toBe("1,2 1");
 	});
 
 	it("creates a note in a stock-style document with omitted closing tags", () => {
 		const source = '<!doctype html><html><head></head><body><p>Page text</p>';
-		const result = patchNewNote(source);
+		const result = patchNewNote(source, document);
 		const doc = new DOMParser().parseFromString(result, "text/html");
 		expect(doc.documentElement.getAttribute("data-single-file-note-refs")).toBe("1");
 		expect(doc.body.lastElementChild?.tagName).toBe("SINGLE-FILE-NOTE");
@@ -327,6 +341,6 @@ describe("source-positioned highlight edits", () => {
 		'<html><head></head><body><div>unfinished',
 		'<html><head></head><body><p>unfinished</body></html>',
 	])("rejects note creation when inserted markup would not be a body child", (source) => {
-		expect(() => patchNewNote(source)).toThrow("cannot be inserted safely");
+		expect(() => patchNewNote(source, document)).toThrow("cannot be inserted safely");
 	});
 });

@@ -77,6 +77,21 @@
 	width: 0;
 }
 
+.hpp-frame.hpp-history-restoring {
+	pointer-events: none;
+}
+
+.hpp-frame-pending {
+	border: 0;
+	height: var(--hpp-pending-height);
+	left: var(--hpp-pending-left);
+	pointer-events: none;
+	position: absolute;
+	top: var(--hpp-pending-top);
+	visibility: hidden;
+	width: var(--hpp-pending-width);
+}
+
 .hpp-document {
 	display: flex;
 	flex: 1 1 auto;

@@ -1,6 +1,6 @@
 import { ErrorCodes, parse, type DefaultTreeAdapterMap } from "parse5";
 import { DecodingMode, EntityDecoder, htmlDecodeTree } from "entities/decode";
-import { insertHighlightsStylesheet } from "single-file-core/core/notes.js";
+import { init as initSingleFileNotes, insertHighlightsStylesheet } from "single-file-core/core/notes.js";
 import type { HighlightColorName } from "commons/color";
 import { applyBytePatches, type BytePatch } from "./byte-patches";
 import { nativeNoteCite, splitNativeNoteRefs } from "./native-notes";
@@ -73,7 +73,11 @@ function setAttribute(element: Element, name: string, value: string, source: str
 	return { start: offset, end: offset, replacement: ` ${name}="${escapeAttribute(value)}"` };
 }
 
-function applySourcePatches(source: string, patches: SourcePatch[]): string {
+function applySourcePatches(
+	source: string,
+	patches: SourcePatch[],
+	onPatches?: (patches: BytePatch[]) => void,
+): string {
 	const encoder = new TextEncoder();
 	const input = encoder.encode(source);
 	const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -100,6 +104,7 @@ function applySourcePatches(source: string, patches: SourcePatch[]): string {
 		cursor = patch.end;
 		return result;
 	});
+	onPatches?.(bytePatches);
 	return decoder.decode(applyBytePatches(input, bytePatches));
 }
 
@@ -190,6 +195,7 @@ export function patchNewHighlight(
 	range: Range,
 	color: HighlightColorName,
 	onCreated?: (id: string) => void,
+	onPatches?: (patches: BytePatch[]) => void,
 ): string {
 	const { doc } = parseLocated(source);
 	const all = elements(doc);
@@ -250,7 +256,7 @@ export function patchNewHighlight(
 		stylePatch = { start: offset, end: offset, replacement: stylesheet.outerHTML };
 		patches.push(stylePatch);
 	}
-	const result = applySourcePatches(source, patches);
+	const result = applySourcePatches(source, patches, onPatches);
 	if (stylePatch) {
 		const offset = stylePatch.start + patches
 			.filter((patch) => patch !== stylePatch && patch.start < stylePatch.start)
@@ -280,6 +286,7 @@ export function patchHighlight(
 	source: string,
 	id: string,
 	color: HighlightColorName | null,
+	onPatches?: (patches: BytePatch[]) => void,
 ): string {
 	const { doc, duplicates } = parseLocated(source);
 	const matches = nativeHighlightElements(elements(doc), id);
@@ -301,7 +308,7 @@ export function patchHighlight(
 		patches.push(replaceAttribute(element, "class", kept.length ? kept.join(" ") : null));
 		if (!color) patches.push(replaceAttribute(element, "data-singlefile-highlight-id", null));
 	}
-	return applySourcePatches(source, patches);
+	return applySourcePatches(source, patches, onPatches);
 }
 
 function findNote(all: Element[], id: string): Element {
@@ -408,7 +415,12 @@ export function canRetryNoteText(original: string, current: string, id: string):
 	return signature !== null && signature === noteRetrySignature(current, id);
 }
 
-export function patchNoteText(source: string, id: string, value: string): string {
+export function patchNoteText(
+	source: string,
+	id: string,
+	value: string,
+	onPatches?: (patches: BytePatch[]) => void,
+): string {
 	if (value.includes("\0") || value.includes("\r")) {
 		throw new Error("The note text cannot be preserved in an HTML textarea.");
 	}
@@ -429,10 +441,17 @@ export function patchNoteText(source: string, id: string, value: string): string
 		start: location.startTag.endOffset,
 		end: location.endTag.startOffset,
 		replacement: escaped,
-	}]);
+	}], onPatches);
 }
 
-export function patchNotePosition(source: string, id: string, x: number, y: number, ownerDocument: Document): string {
+export function patchNotePosition(
+	source: string,
+	id: string,
+	x: number,
+	y: number,
+	ownerDocument: Document,
+	onPatches?: (patches: BytePatch[]) => void,
+): string {
 	if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error("The note position is invalid.");
 	const { doc, duplicates } = parseLocated(source);
 	const note = findNote(elements(doc), id);
@@ -457,10 +476,45 @@ export function patchNotePosition(source: string, id: string, x: number, y: numb
 		setAttribute(note, "data-note-offset-x", String(x), source),
 		setAttribute(note, "data-note-offset-y", String(y), source),
 		replaceAttribute(panel, "style", style.cssText),
-	]);
+	], onPatches);
 }
 
-export function patchNewNote(source: string, highlightId?: string): string {
+/** Build a new note with SingleFile's own note markup and stylesheet, serialized as a declarative shadow root. */
+function createSingleFileNoteMarkup(displayDocument: Document, id: number, x: number, y: number): string {
+	const win = displayDocument.defaultView;
+	if (!win) throw new Error("The note can only be created for a displayed snapshot.");
+	const scratch = displayDocument.implementation.createHTMLDocument("");
+	// The scratch document is never rendered: it borrows the view's window and reports no notes at any point.
+	Object.defineProperty(scratch, "defaultView", { value: win });
+	Object.defineProperty(scratch, "elementsFromPoint", { value: () => [] });
+	const previous = scratch.createElement("single-file-note");
+	previous.dataset.noteId = String(id - 1);
+	scratch.body.append(previous);
+	const host = initSingleFileNotes(scratch).addNote({ color: "note-yellow" });
+	previous.remove();
+	const shadow = host.shadowRoot;
+	const panel = shadow?.querySelector<HTMLElement>(".note");
+	if (!shadow || !panel || host.dataset.noteId !== String(id)) throw new Error("SingleFile could not create the note.");
+	panel.setAttribute("style", `position: absolute; left: ${x}px; top: ${y}px;`);
+	host.dataset.noteOffsetX = String(x);
+	host.dataset.noteOffsetY = String(y);
+	const template = scratch.createElement("template");
+	template.setAttribute("shadowrootmode", "open");
+	shadow.childNodes.forEach((node) => template.content.append(node.cloneNode(true)));
+	host.append(template);
+	return host.outerHTML;
+}
+
+export function patchNewNote(
+	source: string,
+	displayDocument: Document,
+	highlightId?: string,
+	onPatches?: (patches: BytePatch[]) => void,
+	position: { x: number; y: number } = { x: 8, y: 64 },
+): string {
+	const x = Math.round(position.x);
+	const y = Math.round(position.y);
+	if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0) throw new Error("The note position is invalid.");
 	const { doc, duplicates } = parseLocated(source);
 	const all = elements(doc);
 	const root = all.find((element) => element.tagName === "html");
@@ -490,12 +544,12 @@ export function patchNewNote(source: string, highlightId?: string): string {
 	const refs = splitNativeNoteRefs(anchor.attrs.find((attr) => attr.name === "data-single-file-note-refs")?.value ?? "");
 	if (refs.includes(String(id))) throw new Error("The new note ID is already referenced.");
 	refs.push(String(id));
-	const note = `<single-file-note data-note-id="${id}" data-note-offset-x="8" data-note-offset-y="64"><template shadowrootmode="open"><style>:host{position:absolute;top:0;left:0;z-index:2147483646}.note{background:#ffff7c;color:#000;padding:.5em;box-shadow:0 2px 6px #0006}.note header{display:flex;justify-content:space-between;background:#f5f545;min-height:20px}.note header img{width:16px;height:16px;cursor:pointer}.note textarea{background:transparent;color:inherit;width:12em;max-width:calc(100vw - 96px);min-height:5em}.note-resize{height:12px;cursor:nwse-resize}</style><div class="note note-yellow" data-color="note-yellow" style="position: absolute; left: 8px; top: 64px;"><header><img class="note-anchor" alt="Anchor" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 1v12M4 5h8M3 9a5 5 0 0 0 10 0' fill='none' stroke='black'/%3E%3C/svg%3E"><img class="note-remove" alt="Remove" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 3l10 10M13 3L3 13' stroke='black'/%3E%3C/svg%3E"></header><blockquote cite="https://www.w3.org/TR/annotation-model/#selector(type=CssSelector,value=[data-single-file-note-refs~=&quot;${id}&quot;])"><textarea dir="auto"></textarea></blockquote><div class="note-resize"></div></div></template></single-file-note>`;
+	const note = createSingleFileNoteMarkup(displayDocument, id, x, y);
 	const refPatch = setAttribute(anchor, "data-single-file-note-refs", refs.join(" "), source);
 	const result = applySourcePatches(source, [
 		refPatch,
 		{ start: end, end, replacement: note },
-	]);
+	], onPatches);
 	const insertedOffset = end + refPatch.replacement.length - (refPatch.end - refPatch.start);
 	const resultElements = elements(parseLocated(result).doc);
 	const inserted = resultElements.find((element) => element.tagName === "single-file-note" &&
@@ -512,7 +566,11 @@ export function patchNewNote(source: string, highlightId?: string): string {
 	return result;
 }
 
-export function patchDeleteNote(source: string, id: string): string {
+export function patchDeleteNote(
+	source: string,
+	id: string,
+	onPatches?: (patches: BytePatch[]) => void,
+): string {
 	const { doc, duplicates } = parseLocated(source);
 	const all = elements(doc);
 	const note = findNote(all, id);
@@ -532,5 +590,5 @@ export function patchDeleteNote(source: string, id: string): string {
 		const remaining = ids.filter((value) => value !== id);
 		patches.push(replaceAttribute(element, ref.name, remaining.length ? remaining.join(" ") : null));
 	}
-	return applySourcePatches(source, patches);
+	return applySourcePatches(source, patches, onPatches);
 }

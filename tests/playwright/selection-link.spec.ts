@@ -55,7 +55,7 @@ const bundle = buildSync({
 						value: { writeText: async () => { throw new Error("iframe document is not focused"); } },
 					});
 					toolbar.querySelector("button").addEventListener("click", () => {
-						void view.createSelectionLink("green");
+						void view.copyAnnotationLink("#hl=7", view.selectedQuote?.exact ?? "", "green", "7");
 					});
 				},
 				flash() {
@@ -280,7 +280,7 @@ test("backlink double-click keeps the selection palette hidden without losing th
 });
 
 for (const external of [false, true]) {
-test(`selection in a script-disabled ${external ? "external" : "vault"} snapshot copies a quote link`, async ({ page }) => {
+test(`selection in a script-disabled ${external ? "external" : "vault"} snapshot shows the palette and copies an annotation link`, async ({ page }) => {
 	await page.setContent(`
 		<div id="view" style="position:relative">
 			<iframe sandbox="allow-same-origin"></iframe>
@@ -313,12 +313,12 @@ test(`selection in a script-disabled ${external ? "external" : "vault"} snapshot
 	await expect(page.locator("#toolbar")).toBeVisible({ timeout: 2000 });
 	await page.getByRole("button", { name: "Green" }).click();
 	await expect.poll(() => page.evaluate(() => window.htmlSelectionTest.copied))
-		.toContain(external ? "obsidian://html-plus-plus?" : "[[example.html#q=documentation");
+		.toContain(external ? "obsidian://html-plus-plus?" : "[[example.html#hl=7");
 	if (external) {
 		const copied = await page.evaluate(() => window.htmlSelectionTest.copied);
 		const url = new URL(copied.slice(copied.indexOf("(") + 1, -1));
 		expect(url.searchParams.get("file")).toBe("file:C:/Examples/example.html");
-		expect(url.searchParams.get("subpath")).toContain("#q=documentation");
+		expect(url.searchParams.get("subpath")).toBe("#hl=7");
 	}
 	await page.evaluate(() => window.htmlSelectionTest.flash());
 	const flashing = () => page.locator("iframe").evaluate((frame: HTMLIFrameElement) => {

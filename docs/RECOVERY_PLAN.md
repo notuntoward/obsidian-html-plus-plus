@@ -511,6 +511,17 @@ and state whether history survives close or restart rather than implying it
 does. Test concurrent views, stale-file refusal, note drafts, undo/redo order,
 and the size limit.
 
+The user selected shared, per-file history across open views and pop-outs,
+stored in memory and cleared when the final view closes or an external change
+makes restoration unsafe. Reversible byte patches retain only the source
+changes, not before/after copies of the complete HTML document. Limits are 10
+edits per snapshot and approximately 16 MiB across HTML++ history. Ctrl/Cmd+Z
+undoes and Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y redoes in the snapshot/view, while
+native note-input text undo remains untouched. Before evicting history, explain
+the memory and undo-step reductions and offer cancel, minimum eviction, or
+global cleanup; an individually oversized edit requires an explicit
+save-without-undo choice.
+
 **10b — Single model.** Before changing interaction, confirm the highlighting
 style default and how existing settings and command/hotkey bindings migrate.
 Remove the edit-mode toggle only when the replacement is ready: on supported
@@ -533,6 +544,21 @@ guidance in `AGENTS.md` and the README when the behavior actually changes.
 **Exit:** tests and real-Obsidian checks demonstrate non-writing copy, safe
 writes and refusal, multi-step undo/redo, and note recovery in main and pop-out
 windows. The user accepts the interaction and migration.
+
+**User decisions (2026-12-02), superseding parts of 10b above:** read mode,
+the edit-mode toggle, the `edit-html-annotations` command, and the write-free
+**Copy link to selection** action with its temporary `#q=` highlight were
+removed. Existing `#q=` and `#hl=` links still navigate. Remove the internal
+`ANNOTATION_WRITES_READY` switch and its "editing unavailable" paths; there is
+no read-only setting. Replace HTML++'s note controls with SingleFile's
+`core/notes.js` controller and its compact controls, converting its DOM
+results into byte patches; this replaces the "compact icons" item.
+
+**Status (2026-12-02):** 10a is complete. In 10b, read mode and selection-link
+removal, SingleFile-built new notes, queued undo, flash-free re-renders and
+note reach limits are complete. Still open: write-switch removal, the
+`notes.js` controller, visual acceptance of the undo-capacity dialog, and user
+acceptance.
 
 #### Phase 11 — Minimal top bar
 

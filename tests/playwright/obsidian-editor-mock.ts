@@ -21,6 +21,8 @@ export class FileView {
 export class Notice {
 	static messages: string[] = [];
 	constructor(message: string, _timeout?: number) { Notice.messages.push(message); }
+	setMessage(message: string): this { Notice.messages.push(message); return this; }
+	hide(): void {}
 }
 
 export class Modal {
@@ -30,12 +32,21 @@ export class Modal {
 		this.app = app;
 		this.contentEl = document.createElement("div");
 	}
-	setTitle(_title: string): void {}
+	setTitle(title: string): void {
+		const heading = document.createElement("h2");
+		heading.textContent = title;
+		this.contentEl.append(heading);
+	}
 	open(): void {
 		document.body.append(this.contentEl);
 		this.onOpen();
 	}
+	close(): void {
+		this.contentEl.remove();
+		this.onClose();
+	}
 	onOpen(): void {}
+	onClose(): void {}
 }
 
 export class TFile {}

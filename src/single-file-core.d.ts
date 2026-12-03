@@ -1,5 +1,8 @@
 declare module "single-file-core/core/notes.js" {
 	export function insertHighlightsStylesheet(doc: Document): void;
+	export function init(doc: Document, options?: { editable?: boolean; onUpdate?: (reset: boolean) => void }): {
+		addNote(options: { color: string }): HTMLElement;
+	};
 }
 
 declare module "single-file-core/single-file.js" {

@@ -23,6 +23,11 @@ import { focusLeafAndWindow } from "commons/workspace";
 import { reconcileAnnotationSelectors, type AnnotationSelectorRecord } from "./annotation-selector-recovery";
 import { createAnnotationSidebar, type AnnotationSidebar, type AnnotationSidebarItem } from "./annotation-sidebar";
 import {
+	getAnnotationHistory,
+	type AnnotationHistory,
+	type PreparedHistoryWrite,
+} from "./annotation-history";
+import {
 	canRetryCreation,
 	canRetryHighlight,
 	canRetryNoteText,
@@ -33,7 +38,8 @@ import {
 	patchNotePosition,
 	patchNoteText,
 } from "./annotation-patches";
-import { writeAnnotationPatch } from "./annotation-write";
+import type { BytePatch } from "./byte-patches";
+import { AnnotationWriteCancelledError, writeAnnotationPatch } from "./annotation-write";
 import { createDocumentTextIndex, type DocumentTextIndex } from "./document-text";
 import { externalAnnotationUrl } from "./external-link";
 import { addPreviewHeader, markMarkdownReference, openMarkdownReference } from "./hover-preview";
@@ -42,9 +48,17 @@ import {
 	SnapshotFind,
 	type NativeFindBar,
 } from "./native-find";
-import { findUnanchoredNativeNotes, nativeNoteCite, splitNativeNoteRefs } from "./native-notes";
+import {
+	findUnanchoredNativeNotes, nativeNoteCite, newNativeNotePosition, splitNativeNoteRefs,
+} from "./native-notes";
 import { resolveSubpathRange, setDocumentHighlight, targetHighlightColor } from "./navigation";
-import { NoteDraftRecoveryModal, removeNoteDraft, storeNoteDraft, type NoteDraft } from "./note-draft-recovery";
+import {
+	NoteDraftRecoveryModal,
+	readNoteDrafts,
+	removeNoteDraft,
+	storeNoteDraft,
+	type NoteDraft,
+} from "./note-draft-recovery";
 import { createSandboxedDocumentHtml } from "./sandbox";
 
 const VIEW_TYPE = "html-plus-plus";
@@ -129,6 +143,44 @@ export function forwardIframeKeydown(ownerDocument: Document, event: KeyboardEve
 	return delivered;
 }
 
+export function annotationHistoryShortcut(event: KeyboardEvent): "undo" | "redo" | undefined {
+	if (event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return undefined;
+	const editableSelector = "input, textarea, select, [contenteditable]:not([contenteditable='false'])";
+	if (event.composedPath().some((target) => {
+		const element = target as Element;
+		return typeof element.matches === "function" && element.matches(editableSelector);
+	})) {
+		return undefined;
+	}
+	const key = event.key.toLowerCase();
+	if (key === "z") return event.shiftKey ? "redo" : "undo";
+	if (key === "y" && !event.shiftKey) return "redo";
+	return undefined;
+}
+
+function clamp(value: number, min: number, max: number): number {
+	return Math.min(Math.max(value, min), max);
+}
+
+/** Allowed drag offsets that keep a note's top control row inside the page. */
+export function noteMoveBounds(panel: HTMLElement, win: Window): { minX: number; maxX: number; minY: number; maxY: number } {
+	const rect = panel.getBoundingClientRect();
+	const controls = panel.querySelector<HTMLElement>("[data-hpp-note-controls]")?.getBoundingClientRect();
+	const page = panel.ownerDocument.documentElement;
+	const pageWidth = Math.max(page.scrollWidth, win.innerWidth);
+	const pageHeight = Math.max(page.scrollHeight, win.innerHeight);
+	const left = rect.left + win.scrollX;
+	const top = rect.top + win.scrollY;
+	const reachableWidth = Math.min(rect.width, pageWidth);
+	const reachableHeight = Math.min(controls ? controls.bottom - rect.top : rect.height, pageHeight);
+	return {
+		minX: -left,
+		maxX: Math.max(-left, pageWidth - left - reachableWidth),
+		minY: -top,
+		maxY: Math.max(-top, pageHeight - top - reachableHeight),
+	};
+}
+
 export class HtmlPlusPlusView extends FileView {
 	readonly plugin: HtmlViewPlugin;
 	private frame: HTMLIFrameElement | null = null;
@@ -138,7 +190,13 @@ export class HtmlPlusPlusView extends FileView {
 	private textIndex: DocumentTextIndex | null = null;
 	private sourceHtml = "";
 	private pendingSubpath = "";
+	private pendingScrollRestore: { x: number; y: number } | null = null;
+	private renderedPath: string | null = null;
 	private frameReady = false;
+	// Same-snapshot re-renders load here, hidden, and replace the visible frame only once ready.
+	private pendingFrame: HTMLIFrameElement | null = null;
+	private pendingFramePath: string | null = null;
+	private frameReadyWaiters: Array<() => void> = [];
 	private findBarOpen = false;
 	private searchableContentRequested = false;
 	private loadGeneration = 0;
@@ -155,7 +213,14 @@ export class HtmlPlusPlusView extends FileView {
 	private selectorRecords: AnnotationSelectorRecord[] = [];
 	private selectorError: string | undefined;
 	private lastHoveredSubpath = "";
-	private editorMode = false;
+	/** HTML++ has no separate read mode: supported snapshots are always annotatable. */
+	private editorMode = ANNOTATION_WRITES_READY;
+	private readonly collapsedNotes = new Set<string>();
+	private historyRestoring: Promise<void> | null = null;
+	private readonly historyRequests: Array<"undo" | "redo"> = [];
+	private historyProgress: Notice | null = null;
+	private deferHistoryRender = false;
+	private historyRenderPending = false;
 	private editorBar: HTMLDivElement | null = null;
 	private annotationToolbar: HTMLDivElement | null = null;
 	private pendingEditorWrite: Promise<void> = Promise.resolve();
@@ -164,11 +229,13 @@ export class HtmlPlusPlusView extends FileView {
 	private closingDrafts: Promise<void> | null = null;
 	private modificationGeneration = 0;
 	private editorReloadRequired = false;
-	private lastEditorWrite: { file: TFile; before: string; after: string } | null = null;
+	private readonly annotationHistory: AnnotationHistory;
+	private historyFile: TFile | null = null;
 
 	constructor(leaf: WorkspaceLeaf, plugin: HtmlViewPlugin) {
 		super(leaf);
 		this.plugin = plugin;
+		this.annotationHistory = getAnnotationHistory(plugin, this.app);
 		this.navigation = true;
 	}
 
@@ -202,16 +269,11 @@ export class HtmlPlusPlusView extends FileView {
 			new Notice("Select text in the HTML snapshot first.");
 			return;
 		}
-		if (this.editorMode) await this.addNativeSelectionHighlight(color);
-		else await this.createSelectionLink(color);
-	}
-
-	async copySelectionLink(): Promise<void> {
-		if (!this.selectedRange || !this.selectedQuote) {
-			new Notice("Select text in the HTML snapshot first.");
+		if (!ANNOTATION_WRITES_READY) {
+			new Notice(EDITOR_UNAVAILABLE);
 			return;
 		}
-		await this.createSelectionLink(this.plugin.settings.defaultHighlightColor ?? DEFAULT_COLOR);
+		await this.addNativeSelectionHighlight(color);
 	}
 
 	navigateAnnotation(direction: "next" | "previous"): void {
@@ -268,8 +330,12 @@ export class HtmlPlusPlusView extends FileView {
 	}
 
 	override async onLoadFile(file: TFile): Promise<void> {
+		this.collapsedNotes.clear();
 		this.closingDrafts = null;
+		this.releaseHistoryFile();
 		this.file = file;
+		this.historyFile = file;
+		this.annotationHistory.registerView(file, this, () => this.hasUnsavedNotes());
 		this.frameReady = false;
 		this.selectorRecords = [];
 		this.navigationAnnotation = null;
@@ -290,7 +356,7 @@ export class HtmlPlusPlusView extends FileView {
 	private applyLoadedSource(source: string, file: TFile): void {
 		this.sourceHtml = source;
 		this.editorReloadRequired = false;
-		this.lastEditorWrite = null;
+		this.annotationHistory.acceptLoadedSource(file, source);
 		if (file.stat.size > 50 * 1024 * 1024) {
 			new Notice("This HTML snapshot is over 50 MB; opening it may take a while.");
 		}
@@ -306,9 +372,9 @@ export class HtmlPlusPlusView extends FileView {
 		}
 		if (this.file?.path !== file.path) return;
 		this.loadGeneration++;
-		this.lastEditorWrite = null;
 		this.clearFrame();
 		this.file = null;
+		this.releaseHistoryFile();
 	}
 
 	override async onRename(file: TFile): Promise<void> {
@@ -322,13 +388,7 @@ export class HtmlPlusPlusView extends FileView {
 		this.contentEl.empty();
 		this.contentEl.addClass("hpp-view");
 		const documentEl = this.contentEl.createDiv({ cls: "hpp-document" });
-		this.frame = documentEl.createEl("iframe", {
-			cls: "hpp-frame",
-			attr: {
-				title: "HTML snapshot",
-				sandbox: "allow-same-origin",
-			},
-		});
+		this.frame = this.createSnapshotFrame(documentEl, "hpp-frame");
 		this.sidebar = createAnnotationSidebar(documentEl, (error) =>
 			new Notice("HTML++ could not prepare the dragged link: " + String(error)));
 		this.addAction("list", "Toggle annotations and backlinks", () => this.toggleAnnotationSidebar());
@@ -347,18 +407,10 @@ export class HtmlPlusPlusView extends FileView {
 				: "light";
 			button.style.setProperty("--hpp-selection-color", getHighlightColor(color.name, theme));
 			button.style.setProperty("--hpp-selection-text-color", getHighlightTextColor(color.name, theme));
-			button.addEventListener("click", () => {
-				if (this.editorMode) void this.addNativeSelectionHighlight(color.name);
-				else void this.createSelectionLink(color.name);
-			});
+			button.addEventListener("click", () => void this.highlightSelection(color.name));
 		}
 		this.editorBar = documentEl.createDiv({ cls: "hpp-editor-bar", attr: { "data-hpp-ui": "" } });
 		this.editorBar.hide();
-		const editButton = this.editorBar.createEl("button", {
-			text: "Edit annotations",
-			attr: { type: "button", "aria-label": "Edit SingleFile annotations" },
-		});
-		editButton.addEventListener("click", () => this.toggleEditorMode());
 		const addNoteButton = this.editorBar.createEl("button", {
 			text: "Add note",
 			attr: { type: "button", "aria-label": "Add SingleFile note" },
@@ -370,7 +422,6 @@ export class HtmlPlusPlusView extends FileView {
 		});
 		this.annotationToolbar.hide();
 		this.createFindBar();
-		this.frame.addEventListener("load", () => this.onFrameLoad());
 		this.registerEvent(this.app.metadataCache.on("changed", () => this.refreshBacklinks()));
 		this.registerEvent(this.app.metadataCache.on("resolved", () => this.refreshBacklinks()));
 		this.registerEvent(this.app.vault.on("rename", () => this.refreshBacklinks()));
@@ -393,6 +444,7 @@ export class HtmlPlusPlusView extends FileView {
 		} catch (error) {
 			if (this.frame?.contentDocument) throw error;
 		}
+		this.releaseHistoryFile();
 		this.clearFrame();
 		this.toolbar?.remove();
 		this.toolbar = null;
@@ -436,28 +488,48 @@ export class HtmlPlusPlusView extends FileView {
 		if (returnFocus) this.frame?.focus();
 	}
 
-	public toggleEditorMode(): void {
-		if (!ANNOTATION_WRITES_READY) {
-			new Notice(EDITOR_UNAVAILABLE);
+	public async restoreUnsavedNoteDraft(draft: NoteDraft): Promise<void> {
+		const file = this.file;
+		if (!file || file.path !== draft.path) throw new Error("The draft belongs to a different snapshot.");
+		if (!ANNOTATION_WRITES_READY) throw new Error(EDITOR_UNAVAILABLE);
+		if (this.editorReloadRequired) throw new Error("Reopen the snapshot before restoring this draft.");
+		await this.waitForFrameReady();
+		if (this.file !== file) throw new Error("The snapshot changed before the draft could be restored.");
+
+		const doc = this.frame?.contentDocument;
+		if (!doc) throw new Error("HTML++ could not access the snapshot note.");
+		const matches = Array.from(doc.querySelectorAll<HTMLElement>("single-file-note"))
+			.filter((host) => host.dataset.noteId === draft.noteId);
+		if (matches.length !== 1) {
+			throw new Error(matches.length ? "The note ID is not unique in this snapshot." : "The note no longer exists in this snapshot.");
+		}
+		const textarea = matches[0].shadowRoot?.querySelector<HTMLTextAreaElement>("textarea");
+		if (!textarea) throw new Error("HTML++ could not access the note editor.");
+		const storedDraft = readNoteDrafts(this.app).find((entry) => entry.token === draft.token);
+		if (!storedDraft && textarea.value === draft.text && textarea.value === textarea.defaultValue) return;
+		if (!storedDraft || storedDraft.path !== draft.path || storedDraft.noteId !== draft.noteId || storedDraft.text !== draft.text) {
+			throw new Error("The saved draft changed before it could be restored.");
+		}
+		if (this.hasUnsavedNotes() && textarea.value !== draft.text) {
+			throw new Error("Another unsaved note edit is already open in this snapshot.");
+		}
+		if (textarea.value === draft.text && textarea.value === textarea.defaultValue) {
+			removeNoteDraft(this.app, draft.token, draft.text);
 			return;
 		}
-		this.editorMode = !this.editorMode;
-		this.editorBar?.querySelector("button")?.setText(this.editorMode ? "Done editing" : "Edit annotations");
-		this.annotationToolbar?.hide();
-		this.toolbar?.hide();
-		if (this.editorMode && this.frame?.contentDocument) {
-			this.installEditorControls(this.frame.contentDocument);
-		} else if (!this.editorMode && this.frame?.contentDocument) {
-			this.frame.contentDocument.querySelectorAll("single-file-note").forEach((host) => {
-				host.shadowRoot?.querySelector("[data-hpp-note-controls]")?.remove();
-				host.shadowRoot?.querySelector<HTMLElement>(".note")?.removeAttribute("hidden");
-				const textarea = host.shadowRoot?.querySelector<HTMLTextAreaElement>("textarea");
-				if (textarea) textarea.readOnly = true;
-			});
+
+		if (!this.noteEditors.has(textarea)) this.installNoteControls(matches[0]);
+		const editor = this.noteEditors.get(textarea);
+		if (!editor) throw new Error("HTML++ could not enable the note editor.");
+		editor.token = draft.token;
+		textarea.value = draft.text;
+		this.persistNoteDraft(textarea);
+		if (editor.persisted !== draft.text) throw new Error("HTML++ could not preserve the restored draft locally.");
+		if (!await this.updateNativeNote(draft.noteId, draft.text, textarea, true)) {
+			throw new Error("The draft remains in the note editor and recovery storage because it could not be saved.");
 		}
-		new Notice(this.editorMode
-			? "Annotation editor enabled. Select text to highlight or use Add note."
-			: "Annotation editor closed.");
+		textarea.focus();
+		textarea.setSelectionRange(draft.text.length, draft.text.length);
 	}
 
 	private installEditorControls(doc: Document): void {
@@ -519,7 +591,10 @@ export class HtmlPlusPlusView extends FileView {
 		const panel = shadow.querySelector<HTMLElement>(".note");
 		if (!panel) return;
 		let controls = shadow.querySelector<HTMLElement>("[data-hpp-note-controls]");
-		if (controls) return;
+		if (controls) {
+			this.refreshNoteControls(host);
+			return;
+		}
 		controls = host.ownerDocument.createElement("div");
 		controls.dataset.hppNoteControls = "";
 		controls.className = "hpp-note-controls";
@@ -529,7 +604,6 @@ export class HtmlPlusPlusView extends FileView {
 
 		const textarea = shadow.querySelector<HTMLTextAreaElement>("textarea");
 		if (textarea) {
-			textarea.readOnly = false;
 			if (!this.noteEditors.has(textarea)) {
 				this.noteEditors.set(textarea, {
 					id, token: Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-"), persisted: null,
@@ -565,16 +639,19 @@ export class HtmlPlusPlusView extends FileView {
 
 		const closeButton = host.ownerDocument.createElement("button");
 		closeButton.type = "button";
-		closeButton.textContent = "Close";
+		closeButton.dataset.hppNoteAction = "close";
 		closeButton.addEventListener("click", (event) => {
+			event.preventDefault();
 			event.stopPropagation();
-			if (!this.editorMode) return;
-			panel.hidden = true;
+			if (panel.hasAttribute("data-hpp-collapsed")) this.collapsedNotes.delete(id);
+			else this.collapsedNotes.add(id);
+			this.refreshNoteControls(host);
 		});
 		controls.append(closeButton);
 
 		const deleteButton = host.ownerDocument.createElement("button");
 		deleteButton.type = "button";
+		deleteButton.dataset.hppNoteAction = "delete";
 		deleteButton.textContent = "Delete";
 		deleteButton.addEventListener("click", (event) => {
 			event.stopPropagation();
@@ -585,9 +662,49 @@ export class HtmlPlusPlusView extends FileView {
 
 		const dragHandle = host.ownerDocument.createElement("button");
 		dragHandle.type = "button";
+		dragHandle.dataset.hppNoteAction = "move";
 		dragHandle.textContent = "Move";
 		dragHandle.addEventListener("pointerdown", (event) => this.beginNoteMove(event, host, id));
 		controls.append(dragHandle);
+		this.refreshNoteControls(host);
+		this.bringNoteIntoReach(host, panel);
+	}
+
+	/** Shift a note saved outside the page (display only) so its controls can be reached; the next move saves it. */
+	private bringNoteIntoReach(host: HTMLElement, panel: HTMLElement): void {
+		const win = host.ownerDocument.defaultView;
+		const left = parseFloat(panel.style.left);
+		const top = parseFloat(panel.style.top);
+		if (!win || !Number.isFinite(left) || !Number.isFinite(top)) return;
+		const bounds = noteMoveBounds(panel, win);
+		const dx = clamp(0, bounds.minX, bounds.maxX);
+		const dy = clamp(0, bounds.minY, bounds.maxY);
+		if (!dx && !dy) return;
+		panel.style.left = `${left + dx}px`;
+		panel.style.top = `${top + dy}px`;
+		host.dataset.noteOffsetX = String(Number(host.dataset.noteOffsetX ?? 0) + dx);
+		host.dataset.noteOffsetY = String(Number(host.dataset.noteOffsetY ?? 0) + dy);
+	}
+
+	/** Close/Open note is view-only and works in both modes; editing actions need edit mode. */
+	private refreshNoteControls(host: HTMLElement): void {
+		const shadow = host.shadowRoot;
+		const panel = shadow?.querySelector<HTMLElement>(".note");
+		const id = host.dataset.noteId;
+		if (!shadow || !panel || !id) return;
+		const collapsed = this.collapsedNotes.has(id);
+		panel.toggleAttribute("data-hpp-collapsed", collapsed);
+		const textarea = shadow.querySelector<HTMLTextAreaElement>("textarea");
+		if (textarea) textarea.readOnly = !this.editorMode;
+		shadow.querySelectorAll<HTMLButtonElement>("[data-hpp-note-controls] button").forEach((button) => {
+			const action = button.dataset.hppNoteAction;
+			if (action === "close") {
+				button.textContent = collapsed ? "Open note" : "Close";
+				button.setAttribute("aria-expanded", String(!collapsed));
+			} else {
+				button.hidden = collapsed || !this.editorMode;
+			}
+		});
 	}
 
 	private beginNoteMove(event: PointerEvent, host: HTMLElement, id: string): void {
@@ -607,11 +724,12 @@ export class HtmlPlusPlusView extends FileView {
 			new Notice("The note position cannot be mapped safely.");
 			return;
 		}
+		const bounds = noteMoveBounds(panel, win);
 		let nextX = initialX;
 		let nextY = initialY;
 		const move = (moveEvent: PointerEvent): void => {
-			nextX = initialX + moveEvent.clientX - startX;
-			nextY = initialY + moveEvent.clientY - startY;
+			nextX = initialX + clamp(moveEvent.clientX - startX, bounds.minX, bounds.maxX);
+			nextY = initialY + clamp(moveEvent.clientY - startY, bounds.minY, bounds.maxY);
 			host.dataset.noteOffsetX = String(nextX);
 			host.dataset.noteOffsetY = String(nextY);
 			panel.style.left = `${initialLeft + nextX - initialX}px`;
@@ -653,6 +771,12 @@ export class HtmlPlusPlusView extends FileView {
 			return textarea.value !== textarea.defaultValue &&
 				(textarea !== savedNote?.textarea || textarea.value !== savedNote.value);
 		});
+	}
+
+	private releaseHistoryFile(): void {
+		if (!this.historyFile) return;
+		this.annotationHistory.unregisterView(this.historyFile, this);
+		this.historyFile = null;
 	}
 
 	private persistNoteDraft(textarea: HTMLTextAreaElement): void {
@@ -716,11 +840,16 @@ export class HtmlPlusPlusView extends FileView {
 	}
 
 	private async saveNativeEditor(
-		mutator: (source: string) => string,
+		mutator: (source: string, recordPatches?: (patches: BytePatch[]) => void) => string,
 		savedNote?: { textarea: HTMLTextAreaElement; value: string },
 		recordUndo = true,
 		canRetry?: (original: string, current: string) => boolean,
 		preserveNoteView = false,
+		prepareHistoryChange?: (
+			before: string,
+			after: string,
+			patches?: BytePatch[],
+		) => Promise<PreparedHistoryWrite | null>,
 	): Promise<boolean> {
 		if (!ANNOTATION_WRITES_READY) {
 			new Notice(EDITOR_UNAVAILABLE);
@@ -746,16 +875,23 @@ export class HtmlPlusPlusView extends FileView {
 					(!preserveNoteView && this.hasUnsavedNotes(savedNote))) {
 					throw new Error("Save or copy unsaved note text before editing another annotation.");
 				}
+				if (this.annotationHistory.hasUnsavedNotesInOtherViews(file, this)) {
+					throw new Error("Save or copy unsaved note text in the other open snapshot view before editing.");
+				}
 				return generation === this.loadGeneration && this.file === file;
 			};
 			canWrite();
 			const original = this.sourceHtml;
-			const { before, after: updated } = await writeAnnotationPatch(
-				this.app.vault, file, original,
-				canWrite,
-				mutator,
-				canRetry,
-			);
+			const { before, after: updated, historyRecorded } = await this.annotationHistory.runExclusive(() =>
+				writeAnnotationPatch(
+					this.app.vault, file, original,
+					canWrite,
+					mutator,
+					canRetry,
+					prepareHistoryChange ?? (recordUndo
+						? (before, after, patches) => this.annotationHistory.prepareNewWrite(file, before, after, patches)
+						: undefined),
+				));
 			if (generation === this.loadGeneration && this.file === file) {
 				if (savedNote) {
 					savedNote.textarea.defaultValue = savedNote.value;
@@ -770,14 +906,15 @@ export class HtmlPlusPlusView extends FileView {
 					}
 				}
 				this.sourceHtml = updated;
-				if (before !== original) this.lastEditorWrite = null;
-				if (recordUndo && updated !== before) {
-					this.lastEditorWrite = { file, before, after: updated };
+				if (historyRecorded === false) {
+					new Notice("Annotation saved, but this edit is too large to undo within the history limit.");
 				}
 				const needsReload = updated !== original && !(preserveNoteView && savedNote && before === original);
 				if (needsReload && this.hasUnsavedNotes()) {
 					this.editorReloadRequired = true;
 					new Notice("Annotation saved. Copy unsaved note text and reopen the snapshot before editing again.");
+				} else if (needsReload && this.deferHistoryRender) {
+					this.historyRenderPending = true;
 				} else if (needsReload) {
 					this.renderSource(updated, file);
 				}
@@ -787,6 +924,10 @@ export class HtmlPlusPlusView extends FileView {
 			}
 			return true;
 		} catch (error) {
+			if (error instanceof AnnotationWriteCancelledError) {
+				new Notice("Annotation edit cancelled; the snapshot was not changed.");
+				return false;
+			}
 			new Notice("HTML++ could not save annotation changes: " + String(error));
 			return false;
 		} finally {
@@ -795,24 +936,100 @@ export class HtmlPlusPlusView extends FileView {
 	}
 
 	public async undoLastAnnotationWrite(): Promise<void> {
+		await this.restoreAnnotationHistory("undo");
+	}
+
+	public async redoLastAnnotationWrite(): Promise<void> {
+		await this.restoreAnnotationHistory("redo");
+	}
+
+	/** Undo/redo presses made while a restore is running are queued, so each press counts. */
+	private async restoreAnnotationHistory(direction: "undo" | "redo"): Promise<void> {
 		if (!ANNOTATION_WRITES_READY) {
 			new Notice(EDITOR_UNAVAILABLE);
 			return;
 		}
-		const undo = this.lastEditorWrite;
-		if (!undo || undo.file !== this.file) {
-			new Notice("There is no annotation write to undo in this snapshot.");
+		if (this.historyRestoring) {
+			this.historyRequests.push(direction);
+			this.historyProgress?.setMessage(this.historyProgressMessage());
+			return this.historyRestoring;
+		}
+		const file = this.file;
+		if (!file || !this.annotationHistory.peek(file, direction)) {
+			new Notice(`There is no annotation write to ${direction} in this snapshot.`);
 			return;
 		}
-		const restored = await this.saveNativeEditor((current) => {
-			if (this.lastEditorWrite !== undo || current !== undo.after) {
-				throw new Error("The snapshot changed since the last annotation write; undo was cancelled.");
+		const win = ownerWindow(this.contentEl);
+		if (!win) {
+			new Notice("HTML++ could not display annotation history progress.");
+			return;
+		}
+		this.historyRequests.push(direction);
+		this.historyRestoring = this.drainAnnotationHistory(file, win);
+		return this.historyRestoring;
+	}
+
+	private historyProgressMessage(): string {
+		const pending = this.historyRequests.length;
+		const action = this.historyRequests[0] === "redo" ? "Redoing" : "Undoing";
+		return pending > 1 ? `${action} annotation edits (${pending} remaining)...` : `${action} annotation edit...`;
+	}
+
+	private async drainAnnotationHistory(file: TFile, win: Window): Promise<void> {
+		const progress = new Notice(this.historyProgressMessage(), 0);
+		this.historyProgress = progress;
+		const frame = this.frame;
+		frame?.classList.add("hpp-history-restoring");
+		const completed = { undo: 0, redo: 0 };
+		try {
+			// Let the progress notice paint before the write and re-render block the window.
+			await new Promise<void>((resolve) => { win.setTimeout(resolve, 25); });
+			this.deferHistoryRender = true;
+			for (let direction = this.historyRequests[0]; direction; direction = this.historyRequests[0]) {
+				progress.setMessage(this.historyProgressMessage());
+				const entry = this.file === file ? this.annotationHistory.peek(file, direction) : undefined;
+				if (!entry) {
+					new Notice(`There is no further annotation write to ${direction} in this snapshot.`);
+					break;
+				}
+				const { expected, target } = this.annotationHistory.getRestoreSources(file, direction, entry);
+				const restored = await this.saveNativeEditor((current) => {
+					if (current !== expected) {
+						throw new Error(`The snapshot changed since the last annotation ${direction}; ${direction} was cancelled.`);
+					}
+					return target;
+				}, undefined, false, undefined, false, async (before, after) =>
+					this.annotationHistory.prepareRestore(file, direction, entry, before, after));
+				if (!restored) break;
+				completed[direction]++;
+				this.historyRequests.shift();
 			}
-			return undo.before;
-		}, undefined, false);
-		if (restored) {
-			if (this.lastEditorWrite === undo) this.lastEditorWrite = null;
-			new Notice("Last annotation write undone.");
+		} catch (error) {
+			new Notice("HTML++ could not restore annotation history: " + String(error));
+		} finally {
+			this.historyRequests.length = 0;
+			this.deferHistoryRender = false;
+		}
+		try {
+			if (this.historyRenderPending && this.file === file) {
+				this.historyRenderPending = false;
+				progress.setMessage("Showing the restored snapshot...");
+				this.renderSource(this.sourceHtml, file);
+				await this.waitForFrameReady();
+			}
+			for (const direction of ["undo", "redo"] as const) {
+				const count = completed[direction];
+				const done = direction === "undo" ? "undone" : "redone";
+				if (count) new Notice(count === 1 ? `Annotation edit ${done}.` : `${count} annotation edits ${done}.`);
+			}
+		} catch (error) {
+			new Notice("HTML++ could not show the restored snapshot: " + String(error));
+		} finally {
+			this.historyRenderPending = false;
+			frame?.classList.remove("hpp-history-restoring");
+			progress.hide();
+			this.historyProgress = null;
+			this.historyRestoring = null;
 		}
 	}
 
@@ -832,8 +1049,9 @@ export class HtmlPlusPlusView extends FileView {
 				void this.refreshModifiedSnapshot(file);
 				return;
 			}
+			this.annotationHistory.acceptModifiedSource(file, source);
 			if (source === this.sourceHtml) return;
-			if (this.hasUnsavedNotes()) {
+			if (this.hasUnsavedNotes() || this.annotationHistory.hasUnsavedNotesInOtherViews(file, this)) {
 				new Notice("The snapshot changed externally. Copy unsaved note text before reopening it.");
 				return;
 			}
@@ -853,7 +1071,8 @@ export class HtmlPlusPlusView extends FileView {
 		const text = this.selectedQuote?.exact ?? range.toString();
 		let id = "";
 		const saved = await this.saveNativeEditor(
-			(source) => patchNewHighlight(source, range, color, (createdId) => { id = createdId; }),
+			(source, recordPatches) =>
+				patchNewHighlight(source, range, color, (createdId) => { id = createdId; }, recordPatches),
 			undefined, true, canRetryCreation,
 		);
 		this.toolbar?.hide();
@@ -882,8 +1101,8 @@ export class HtmlPlusPlusView extends FileView {
 	private async changeNativeHighlight(id: string, color: HighlightColorName): Promise<void> {
 		let changed = false;
 		const saved = await this.saveNativeEditor(
-			(source) => {
-				const updated = patchHighlight(source, id, color);
+			(source, recordPatches) => {
+				const updated = patchHighlight(source, id, color, recordPatches);
 				changed = updated !== source;
 				return updated;
 			}, undefined, true,
@@ -896,7 +1115,7 @@ export class HtmlPlusPlusView extends FileView {
 
 	private async removeNativeHighlight(id: string): Promise<void> {
 		const saved = await this.saveNativeEditor(
-			(source) => patchHighlight(source, id, null), undefined, true,
+			(source, recordPatches) => patchHighlight(source, id, null, recordPatches), undefined, true,
 			(original, current) => canRetryHighlight(original, current, id),
 		);
 		this.annotationToolbar?.hide();
@@ -952,13 +1171,15 @@ export class HtmlPlusPlusView extends FileView {
 				new Notice("HTML++ could not open the note attached to this highlight.");
 				return;
 			}
-			panel.hidden = false;
+			const open = panel.querySelector<HTMLButtonElement>("[data-hpp-note-controls] button");
+			if (open?.textContent === "Open note") open.click();
 			textarea.focus();
 			textarea.select();
 			return;
 		}
 		const saved = await this.saveNativeEditor(
-			(source) => patchNewNote(source, highlightId), undefined, true, canRetryCreation,
+			(source, recordPatches) => patchNewNote(source, this.containerEl.ownerDocument, highlightId, recordPatches),
+			undefined, true, canRetryCreation,
 		);
 		new Notice(saved ? "Note added to the highlight and saved." : "A note could not be added to the highlight.");
 	}
@@ -984,9 +1205,11 @@ export class HtmlPlusPlusView extends FileView {
 			new Notice(EDITOR_UNAVAILABLE);
 			return;
 		}
-		if (!this.editorMode) this.editorMode = true;
+		const doc = this.frame?.contentDocument;
+		const position = doc ? newNativeNotePosition(doc) : undefined;
 		const saved = await this.saveNativeEditor(
-			(source) => patchNewNote(source), undefined, true, canRetryCreation,
+			(source, recordPatches) => patchNewNote(source, this.containerEl.ownerDocument, undefined, recordPatches, position),
+			undefined, true, canRetryCreation,
 		);
 		new Notice(saved ? "Note added and saved." : "The note could not be added.");
 	}
@@ -998,7 +1221,7 @@ export class HtmlPlusPlusView extends FileView {
 		automatic = false,
 	): Promise<boolean> {
 		const saved = await this.saveNativeEditor(
-			(source) => patchNoteText(source, id, text),
+			(source, recordPatches) => patchNoteText(source, id, text, recordPatches),
 			{ textarea, value: text },
 			true,
 			(original, current) => !this.hasUnsavedNotes({ textarea, value: text }) &&
@@ -1011,7 +1234,7 @@ export class HtmlPlusPlusView extends FileView {
 
 	private async moveNativeNote(id: string, x: number, y: number, doc: Document): Promise<boolean> {
 		const saved = await this.saveNativeEditor(
-			(source) => patchNotePosition(source, id, x, y, doc), undefined, true,
+			(source, recordPatches) => patchNotePosition(source, id, x, y, doc, recordPatches), undefined, true,
 			(original, current) => canRetryNoteText(original, current, id),
 		);
 		if (!saved) new Notice("The note position could not be saved.");
@@ -1020,7 +1243,7 @@ export class HtmlPlusPlusView extends FileView {
 
 	private async deleteNativeNote(id: string): Promise<void> {
 		const saved = await this.saveNativeEditor(
-			(source) => patchDeleteNote(source, id), undefined, true,
+			(source, recordPatches) => patchDeleteNote(source, id, recordPatches), undefined, true,
 			(original, current) => canRetryNoteText(original, current, id),
 		);
 		new Notice(saved ? "Note deleted and saved." : "The note could not be deleted.");
@@ -1040,6 +1263,17 @@ export class HtmlPlusPlusView extends FileView {
 
 	private renderSource(source: string, file: TFile): void {
 		const frame = this.frame;
+		const frameWindow = frame?.contentWindow;
+		// Annotation writes re-render the same snapshot; keep the reader where they were.
+		this.pendingScrollRestore = this.pendingFrame && this.pendingFramePath === file.path
+			? this.pendingScrollRestore
+			: this.frameReady && this.renderedPath === file.path && frameWindow
+				? { x: frameWindow.scrollX, y: frameWindow.scrollY }
+				: null;
+		this.pendingFrame?.remove();
+		this.pendingFrame = null;
+		this.renderedPath = null;
+		this.frameReady = false;
 		this.searchableContentRequested = false;
 		frame?.removeAttribute("data-commons-searchable");
 		const parentWindow = frame ? ownerWindow(frame) as HtmlParserWindow | null : null;
@@ -1051,14 +1285,54 @@ export class HtmlPlusPlusView extends FileView {
 		const html = createSandboxedDocumentHtml(source, file.path, Parser, (vaultPath) => {
 			const abstractFile = this.app.vault.getAbstractFileByPath(vaultPath);
 			return abstractFile instanceof TFile ? this.app.vault.getResourcePath(abstractFile) : null;
-		});
+		}, this.noteShadowCss() ?? undefined);
 		if (html === null) {
 			new Notice("Self-extracting SingleFile archives are read-only and are not supported by this viewer yet.");
 			frame.srcdoc = "";
 			return;
 		}
 		this.searchableContentRequested = true;
+		if (this.pendingScrollRestore && frame.parentElement) {
+			const pending = this.createSnapshotFrame(frame.parentElement, "hpp-frame-pending");
+			pending.setCssProps({
+				"--hpp-pending-left": `${frame.offsetLeft}px`,
+				"--hpp-pending-top": `${frame.offsetTop}px`,
+				"--hpp-pending-width": `${frame.offsetWidth}px`,
+				"--hpp-pending-height": `${frame.offsetHeight}px`,
+			});
+			frame.after(pending);
+			this.pendingFrame = pending;
+			this.pendingFramePath = file.path;
+			pending.srcdoc = html;
+			return;
+		}
 		frame.srcdoc = html;
+	}
+
+	private createSnapshotFrame(parent: HTMLElement, cls: string): HTMLIFrameElement {
+		const frame = parent.createEl("iframe", {
+			cls,
+			attr: {
+				title: "HTML snapshot",
+				sandbox: "allow-same-origin",
+			},
+		});
+		frame.addEventListener("load", () => {
+			if (frame === this.pendingFrame) this.swapInPendingFrame(frame);
+			else if (frame === this.frame) this.onFrameLoad();
+		});
+		return frame;
+	}
+
+	private swapInPendingFrame(pending: HTMLIFrameElement): void {
+		const old = this.frame;
+		const hadFocus = !!old && old.ownerDocument.activeElement === old;
+		this.pendingFrame = null;
+		this.frame = pending;
+		this.onFrameLoad();
+		pending.className = "hpp-frame";
+		old?.remove();
+		if (hadFocus) pending.focus();
 	}
 
 	private onFrameLoad(): void {
@@ -1078,6 +1352,12 @@ export class HtmlPlusPlusView extends FileView {
 			return;
 		}
 		this.frameReady = true;
+		this.renderedPath = this.file.path;
+		const noteIds = new Set(Array.from(doc.querySelectorAll<HTMLElement>("single-file-note"))
+			.map((host) => host.dataset.noteId));
+		for (const id of this.collapsedNotes) {
+			if (!noteIds.has(id)) this.collapsedNotes.delete(id);
+		}
 		const textIndex = createDocumentTextIndex(doc.body);
 		this.textIndex = textIndex;
 		try {
@@ -1099,53 +1379,86 @@ export class HtmlPlusPlusView extends FileView {
 			new Notice(`SingleFile notes without matching anchors: ${listed}${remaining}. Their content remains in the snapshot.`);
 		}
 		if (this.editorMode) this.installEditorControls(doc);
-		else doc.querySelectorAll("single-file-note").forEach((host) => {
-			const textarea = host.shadowRoot?.querySelector<HTMLTextAreaElement>("textarea");
-			if (textarea) textarea.readOnly = true;
-		});
+		else doc.querySelectorAll<HTMLElement>("single-file-note").forEach((host) => this.installNoteControls(host));
 		this.editorBar?.show();
 		this.refreshBacklinks();
-		this.navigateToPendingSubpath();
+		const scroll = this.pendingScrollRestore;
+		this.pendingScrollRestore = null;
+		if (scroll) win.scrollTo(scroll.x, scroll.y);
+		else this.navigateToPendingSubpath();
 		frame.setAttribute("data-commons-searchable", "html");
 		if (this.findBarOpen && this.nativeFindBar?.input.value.trim()) {
 			this.runNativeFind(this.nativeFindBar.input.value, false);
 		}
+		const waiters = this.frameReadyWaiters;
+		this.frameReadyWaiters = [];
+		for (const waiter of waiters) waiter();
+	}
+
+	private async waitForFrameReady(): Promise<void> {
+		if (this.frameReady) return;
+		const win = ownerWindow(this.contentEl);
+		if (!this.frame || !win) throw new Error("The snapshot frame is not ready.");
+		await new Promise<void>((resolve, reject) => {
+			let cancelTimeout = (): void => {};
+			const onReady = (): void => {
+				cancelTimeout();
+				resolve();
+			};
+			this.frameReadyWaiters.push(onReady);
+			cancelTimeout = setTimeoutIn(win, () => {
+				this.frameReadyWaiters = this.frameReadyWaiters.filter((waiter) => waiter !== onReady);
+				reject(new Error("The snapshot did not finish loading in time."));
+			}, 10_000);
+		});
 	}
 
 	private updateNoteStyles(): void {
 		const doc = this.frame?.contentDocument;
-		const win = ownerWindow(this.contentEl);
-		if (!doc || !win) return;
-		const theme = this.containerEl.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
-		const computed = win.getComputedStyle(this.containerEl);
-		const properties = [
-			"--background-secondary", "--background-modifier-border", "--text-normal",
-			"--interactive-normal", "--radius-m", "--shadow-s", "--font-interface",
-		];
+		const css = this.noteShadowCss();
+		if (!doc || css === null) return;
 		doc.querySelectorAll<HTMLElement>("single-file-note").forEach((host) => {
 			const shadow = host.shadowRoot;
 			if (!shadow) return;
-			for (const property of properties) {
-				host.style.setProperty(property, computed.getPropertyValue(property).trim());
-			}
 			let style = shadow.querySelector<HTMLStyleElement>("style[data-hpp-note-style]");
 			if (!style) {
 				style = doc.createElement("style");
 				style.dataset.hppNoteStyle = "";
 				shadow.append(style);
 			}
-			style.textContent = [
-				".note-anchor, .note-remove, .note-resize { display: none !important; }",
-				".note { background: var(--background-secondary, #eee) !important; color: var(--text-normal, #222) !important; border: 1px solid var(--background-modifier-border, #888); border-left-width: 4px; border-radius: var(--radius-m, 6px); box-shadow: var(--shadow-s, 0 1px 3px #0003) !important; box-sizing: border-box; font-family: var(--font-interface, sans-serif); max-width: calc(100vw - 16px); }",
-				...HIGHLIGHT_PALETTE.map((color) =>
-					`.note.note-${color.name} { border-left-color: ${getHighlightColor(color.name, theme)}; }`),
-				".note header { display: none !important; }",
-				".note blockquote { background: transparent !important; color: inherit !important; margin: 0; }",
-				".note textarea { background: transparent !important; color: inherit !important; border: 0; box-sizing: border-box; font: inherit; max-width: 100%; }",
-				".hpp-note-controls { display: flex; flex-wrap: wrap; gap: 4px; }",
-				".hpp-note-controls button { background: var(--interactive-normal, transparent); color: inherit; border: 1px solid var(--background-modifier-border, #888); border-radius: var(--radius-m, 6px); font: inherit; padding: 2px 6px; }",
-			].join("\n");
+			style.textContent = css;
 		});
+	}
+
+	private noteShadowCss(): string | null {
+		const win = ownerWindow(this.contentEl);
+		if (!win) return null;
+		const theme = this.containerEl.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
+		const computed = win.getComputedStyle(this.containerEl);
+		const properties = [
+			"--background-secondary", "--background-modifier-border", "--text-normal",
+			"--interactive-normal", "--radius-m", "--shadow-s", "--font-interface",
+		];
+		const variables = properties
+			.map((property) => [property, computed.getPropertyValue(property).trim()] as const)
+			.filter(([, value]) => value && !/[;{}]/.test(value))
+			.map(([property, value]) => `${property}: ${value};`)
+			.join(" ");
+		return [
+			`:host { ${variables} }`,
+			".note-anchor, .note-remove, .note-resize { display: none !important; }",
+			".note { z-index: 2147483646; width: max-content; height: auto; padding: 0.5em; background: var(--background-secondary, #eee) !important; color: var(--text-normal, #222) !important; border: 1px solid var(--background-modifier-border, #888); border-left-width: 4px; border-radius: var(--radius-m, 6px); box-shadow: var(--shadow-s, 0 1px 3px #0003) !important; box-sizing: border-box; font-family: var(--font-interface, sans-serif); max-width: calc(100vw - 16px); }",
+			...HIGHLIGHT_PALETTE.map((color) =>
+				`.note.note-${color.name} { border-left-color: ${getHighlightColor(color.name, theme)}; }`),
+			".note header { display: none !important; }",
+			".note blockquote { background: transparent !important; color: inherit !important; font: inherit; margin: 0; }",
+			".note textarea { background: transparent !important; color: inherit !important; border: 0; box-sizing: border-box; font: inherit; width: 12em; min-height: 5em; max-width: 100%; }",
+			".hpp-note-controls { display: flex; flex-wrap: wrap; gap: 4px; }",
+			".hpp-note-controls button { background: var(--interactive-normal, transparent); color: inherit; border: 1px solid var(--background-modifier-border, #888); border-radius: var(--radius-m, 6px); font: inherit; padding: 2px 6px; }",
+			".note[data-hpp-collapsed] { display: flex !important; width: max-content !important; min-width: 0 !important; height: auto !important; min-height: 0 !important; }",
+			".note[data-hpp-collapsed] .hpp-note-controls button { white-space: nowrap; }",
+			".note[data-hpp-collapsed] blockquote, .hpp-note-controls button[hidden] { display: none !important; }",
+		].join("\n");
 	}
 
 	private installFrameStyles(doc: Document): void {
@@ -1162,7 +1475,6 @@ export class HtmlPlusPlusView extends FileView {
 		style.textContent = [
 			"@property --hpp-navigation-flash-opacity { syntax: '<number>'; inherits: true; initial-value: 0.55; }",
 			...HIGHLIGHT_PALETTE.flatMap((color) => [
-				`::highlight(hpp-selection-${color.name}) { background-color: ${getHighlightColor(color.name, theme)}; color: ${getHighlightTextColor(color.name, theme)}; }`,
 				`::highlight(hpp-backlink-${color.name}) { background-color: ${getHighlightColor(color.name, theme)}; color: ${getHighlightTextColor(color.name, theme)}; }`,
 			]),
 			...HIGHLIGHT_PALETTE.map((color) =>
@@ -1205,6 +1517,14 @@ export class HtmlPlusPlusView extends FileView {
 			return;
 		}
 		const onKeydown = (event: KeyboardEvent): void => {
+			const historyAction = annotationHistoryShortcut(event);
+			if (historyAction) {
+				event.preventDefault();
+				event.stopPropagation();
+				if (historyAction === "undo") void this.undoLastAnnotationWrite();
+				else void this.redoLastAnnotationWrite();
+				return;
+			}
 			forwardIframeKeydown(this.containerEl.ownerDocument, event);
 		};
 		const onPointerDown = (): void => {
@@ -1314,43 +1634,6 @@ export class HtmlPlusPlusView extends FileView {
 		toolbar.style.left = `${Math.max(0, frameRect.left + rangeRect.left - contentRect.left)}px`;
 		toolbar.style.top = `${Math.max(0, frameRect.top + rangeRect.top - contentRect.top - 40)}px`;
 		toolbar.show();
-	}
-
-	private async createSelectionLink(color: HighlightColorName): Promise<void> {
-		const range = this.selectedRange;
-		const quote = this.selectedQuote;
-		if (!range || !quote || !this.file) return;
-		const win = ownerWindow(this.contentEl);
-		if (!win) {
-			new Notice("HTML++ could not access the snapshot's containing window.");
-			return;
-		}
-		const subpath = buildAnnotationSubpath({ type: "quote", quote, color });
-		let rendered: string;
-		try {
-			rendered = this.renderAnnotationLink(subpath, quote.exact, color, "");
-		} catch (error) {
-			new Notice("HTML++ could not render the link template: " + String(error));
-			this.toolbar?.hide();
-			return;
-		}
-		const highlighted = this.setHighlight(`hpp-selection-${color}`, [range]);
-		let copied: boolean;
-		try {
-			copied = await writeClipboardIn(win, rendered);
-		} catch (error) {
-			new Notice("HTML++ could not copy the annotation link: " + String(error));
-			this.toolbar?.hide();
-			return;
-		}
-		if (!copied) {
-			new Notice("HTML++ could not access the clipboard in this window.");
-		} else if (highlighted) {
-			new Notice("Highlight created in this view and link copied.");
-		} else {
-			new Notice("Text highlights are unavailable in this window; the quote link was copied.");
-		}
-		this.toolbar?.hide();
 	}
 
 	private async copyAnnotationLink(
@@ -1686,10 +1969,7 @@ export class HtmlPlusPlusView extends FileView {
 		this.cancelFlashTimer?.();
 		this.cancelFlashTimer = null;
 		for (const color of HIGHLIGHT_PALETTE) this.setHighlight(`hpp-flash-${color.name}`, []);
-		for (const color of HIGHLIGHT_PALETTE) {
-			this.setHighlight(`hpp-selection-${color.name}`, []);
-			this.setHighlight(`hpp-backlink-${color.name}`, []);
-		}
+		for (const color of HIGHLIGHT_PALETTE) this.setHighlight(`hpp-backlink-${color.name}`, []);
 		this.frameReady = false;
 		this.textIndex = null;
 		this.selectedRange = null;
@@ -1701,6 +1981,8 @@ export class HtmlPlusPlusView extends FileView {
 		this.lastHoveredSubpath = "";
 		this.searchableContentRequested = false;
 		this.frame?.removeAttribute("data-commons-searchable");
+		this.pendingFrame?.remove();
+		this.pendingFrame = null;
 		if (this.frame) this.frame.srcdoc = "";
 	}
 }

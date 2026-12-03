@@ -8,10 +8,10 @@ import { launchObsidian, PLUGIN_ID, type ObsidianRun } from "./harness";
 
 const REPO = path.resolve(__dirname, "..", "..");
 const COMMANDS = [
-	"recover-note-drafts", "find-in-html", "insert-annotation-link", "toggle-annotation-sidebar", "edit-html-annotations",
-	"undo-annotation-write", "save-web-page-as-html", "cancel-save-page", "reveal-last-capture",
+	"recover-note-drafts", "find-in-html", "insert-annotation-link", "toggle-annotation-sidebar",
+	"undo-annotation-write", "redo-annotation-write", "save-web-page-as-html", "cancel-save-page", "reveal-last-capture",
 	"highlight-selection-yellow", "highlight-selection-pink", "highlight-selection-blue", "highlight-selection-green",
-	"highlight-selection-default", "copy-selection-link", "next-annotation", "previous-annotation",
+	"highlight-selection-default", "next-annotation", "previous-annotation",
 ];
 
 let run: ObsidianRun;
@@ -122,7 +122,7 @@ test("opens a stock SingleFile snapshot in the HTML++ view", async () => {
 	});
 	const view = run.page.locator(".workspace-leaf.mod-active .hpp-view");
 	await expect(view).toBeVisible();
-	await expect(view.frameLocator("iframe").locator(".single-file-highlight").first()).toBeVisible();
+	await expect(view.frameLocator(".hpp-frame").locator(".single-file-highlight").first()).toBeVisible();
 });
 
 test("keeps section links in the snapshot in real Obsidian", async () => {
@@ -132,7 +132,7 @@ test("keeps section links in the snapshot in real Obsidian", async () => {
 			'<html><body><nav><a href="#section%20two"><span>Jump to section</span></a></nav><div style="height:1200px"></div><h2 id="section two">Target section</h2></body></html>');
 		await app.workspace.getLeaf(true).openFile(file);
 	});
-	const frame = run.page.frameLocator(".workspace-leaf.mod-active .hpp-view iframe");
+	const frame = run.page.frameLocator(".workspace-leaf.mod-active .hpp-view iframe.hpp-frame");
 	await frame.getByText("Jump to section").click();
 	await expect(frame.getByRole("heading", { name: "Target section" })).toBeInViewport();
 	await expect(frame.getByRole("heading", { name: "Target section" })).toBeVisible();
@@ -152,7 +152,7 @@ test("opens web links without navigating the snapshot in real Obsidian", async (
 		}) as typeof window.open;
 	});
 	try {
-		const frame = run.page.frameLocator(".workspace-leaf.mod-active .hpp-view iframe");
+		const frame = run.page.frameLocator(".workspace-leaf.mod-active .hpp-view iframe.hpp-frame");
 		await frame.getByText("Getting started").click();
 		expect(await run.page.evaluate(() => (window as any).__hppOpenedLinks)).toEqual([
 			{ url: "https://example.test/guide", target: "_blank", features: "noopener,noreferrer" },
@@ -176,7 +176,7 @@ test("probes section navigation in an explicitly supplied snapshot", async () =>
 		const file = await app.vault.create("Navigation probe.html", html);
 		await app.workspace.getLeaf(true).openFile(file);
 	}, source);
-	const frame = run.page.frameLocator(".workspace-leaf.mod-active .hpp-view iframe");
+	const frame = run.page.frameLocator(".workspace-leaf.mod-active .hpp-view iframe.hpp-frame");
 	const link = frame.locator('nav.--sidebar-body a[href="#animated-figures-in-dash"]');
 	await expect(link).toBeVisible();
 	await link.click();
@@ -225,8 +225,17 @@ test("capture settings persist and configure preparation and the default folder"
 	const folder = settingsPage.getByLabel("Capture folder", { exact: true });
 	await expect(folder).toHaveValue("HTML++ Captures");
 	await folder.fill("Settings cap");
-	const suggestion = settingsPage.locator(".suggestion-item").filter({ hasText: "Settings captures" });
-	await expect(suggestion).toBeVisible();
+	let suggestion = settingsPage.locator(".suggestion-item").filter({ hasText: "Settings captures" });
+	await expect.poll(async () => {
+		for (const page of run.page.context().pages()) {
+			const candidate = page.locator(".suggestion-item").filter({ hasText: "Settings captures" });
+			if (await candidate.isVisible()) {
+				suggestion = candidate;
+				return true;
+			}
+		}
+		return false;
+	}).toBe(true);
 	await suggestion.click();
 	await expect.poll(() => run.page.evaluate((id) => (window as any).app.plugins.plugins[id].settings.captureFolder, PLUGIN_ID))
 		.toBe("Settings captures");
@@ -242,9 +251,13 @@ test("capture settings persist and configure preparation and the default folder"
 		.toBe(true);
 	expect(await run.page.evaluate(async (id) => (await (window as any).app.plugins.plugins[id].loadData()).captureFolder, PLUGIN_ID))
 		.toBe("Settings captures");
+	const settingsClosed = settingsPage === run.page
+		? folder.waitFor({ state: "hidden" })
+		: settingsPage.waitForEvent("close");
+	await run.page.evaluate(() => (window as any).app.setting.close());
+	await settingsClosed;
 	await run.page.evaluate((id) => {
 		const app = (window as any).app;
-		app.setting.close();
 		Object.defineProperty(navigator.clipboard, "readText", { configurable: true, value: async () => "" });
 		app.commands.executeCommandById(`${id}:save-web-page-as-html`);
 	}, PLUGIN_ID);
@@ -473,7 +486,7 @@ test("opens a saved capture in a new tab from a pop-out", async () => {
 	let popout: typeof run.page | undefined;
 	await expect.poll(async () => {
 		for (const page of run.page.context().pages()) {
-			if (page !== run.page && await page.locator(".hpp-view iframe").count()) {
+			if (page !== run.page && await page.locator(".hpp-view iframe.hpp-frame").count()) {
 				popout = page;
 				return true;
 			}
@@ -489,9 +502,376 @@ test("opens a saved capture in a new tab from a pop-out", async () => {
 			content: "<html><body>Popout capture</body></html>",
 		}, window);
 	}, PLUGIN_ID);
-	await expect(popout.frameLocator(".workspace-leaf.mod-active .hpp-view iframe").locator("body"))
+	await expect(popout.frameLocator(".workspace-leaf.mod-active .hpp-view iframe.hpp-frame").locator("body"))
 		.toContainText("Popout capture");
 	await popout.evaluate(() => (window as any).close());
+});
+
+test("undo and redo shortcuts work in the active HTML++ snapshot", async () => {
+	const filePath = "Undo-shortcut.html";
+	try {
+		await run.page.evaluate(async (path) => {
+			const app = (window as any).app;
+			const file = await app.vault.create(path, "<html><body><p>Undo shortcut</p></body></html>");
+			await app.workspace.getLeaf(false).openFile(file);
+		}, filePath);
+		const saved = await run.page.evaluate(async () => {
+			const app = (window as any).app;
+			const view = app.workspace.activeLeaf.view;
+			const save = Reflect.get(view, "saveNativeEditor");
+			const write = (source: string, recordPatches: (
+				patches: Array<{ start: number; expected: Uint8Array; replacement: Uint8Array }>,
+			) => void) => {
+				const addition = "\n<!-- shortcut undo test -->";
+				recordPatches([{
+					start: new TextEncoder().encode(source).length,
+					expected: new Uint8Array(),
+					replacement: new TextEncoder().encode(addition),
+				}]);
+				return source + addition;
+			};
+			const wrote = await Reflect.apply(save, view, [write]);
+			return { wrote, source: await app.vault.cachedRead(view.file) };
+		});
+		expect(saved.wrote).toBe(true);
+		const frame = run.page.frameLocator(".workspace-leaf.mod-active .hpp-view iframe.hpp-frame");
+		await frame.locator("body").click();
+		await run.page.keyboard.press("Control+z");
+		await expect.poll(() => run.page.evaluate(async (path) => {
+			const app = (window as any).app;
+			return await app.vault.cachedRead(app.vault.getAbstractFileByPath(path));
+		}, filePath)).toBe(saved.source.slice(0, saved.source.indexOf("\n<!-- shortcut undo test -->")));
+		await frame.locator("body").click();
+		await run.page.keyboard.press("Control+Shift+z");
+		await expect.poll(() => run.page.evaluate(async (path) => {
+			const app = (window as any).app;
+			return await app.vault.cachedRead(app.vault.getAbstractFileByPath(path));
+		}, filePath)).toBe(saved.source);
+	} finally {
+		await run.page.evaluate(async (path) => {
+			const app = (window as any).app;
+			const snapshot = app.vault.getAbstractFileByPath("Snapshot.html");
+			if (snapshot) await app.workspace.getLeaf(false).openFile(snapshot);
+			const file = app.vault.getAbstractFileByPath(path);
+			if (file) await app.vault.delete(file);
+		}, filePath);
+	}
+});
+
+test("recovers and saves an unsaved note draft in real Obsidian", async () => {
+	const filePath = "Draft-recovery.html";
+	const source = readFileSync(path.join(REPO, "tests", "fixtures", "singlefile-structure.html"), "utf8");
+	const draft = {
+		token: "obsidian-recovery-test",
+		path: filePath,
+		noteId: "1",
+		text: "Recovered note text",
+	};
+	try {
+		await run.page.evaluate(async ({ path, source }) => {
+			const app = (window as any).app;
+			const file = await app.vault.create(path, source);
+			await app.workspace.getLeaf(false).openFile(file);
+		}, { path: filePath, source });
+		const textarea = run.page.frameLocator(".workspace-leaf.mod-active .hpp-view iframe.hpp-frame")
+			.locator('single-file-note[data-note-id="1"] textarea');
+		await expect(textarea).toHaveValue("Example note");
+		await run.page.evaluate(async () => {
+			const app = (window as any).app;
+			await app.workspace.getLeaf(false).openFile(app.vault.getAbstractFileByPath("Snapshot.html"));
+		});
+
+		await run.page.evaluate(({ draft, id }) => {
+			const app = (window as any).app;
+			app.saveLocalStorage("html-plus-plus-note-drafts", [draft]);
+			app.commands.executeCommandById(`${id}:recover-note-drafts`);
+		}, { draft, id: PLUGIN_ID });
+
+		await expect(textarea).toHaveValue(draft.text);
+		await expect(textarea).toBeEditable();
+		await expect.poll(async () => run.page.evaluate(async (path) => {
+			const app = (window as any).app;
+			return app.vault.cachedRead(app.vault.getAbstractFileByPath(path));
+		}, filePath)).toContain(draft.text);
+		await expect(run.page.locator(".hpp-draft-recovery")).toHaveCount(0);
+	} finally {
+		await run.page.evaluate(async (path) => {
+			const app = (window as any).app;
+			app.saveLocalStorage("html-plus-plus-note-drafts", null);
+			const snapshot = app.vault.getAbstractFileByPath("Snapshot.html");
+			if (snapshot) await app.workspace.getLeaf(false).openFile(snapshot);
+			const file = app.vault.getAbstractFileByPath(path);
+			if (file) await app.vault.delete(file);
+		}, filePath);
+	}
+});
+
+test("reopens a closed note after annotation undo in real Obsidian", async () => {
+	const filePath = "Note-close-undo.html";
+	try {
+		await run.page.evaluate(async (path) => {
+			const app = (window as any).app;
+			const file = await app.vault.create(path, '<html><body><p><a href="https://example.test/">Link</a></p><p>Snapshot</p></body></html>');
+			await app.workspace.getLeaf(false).openFile(file);
+		}, filePath);
+		const view = run.page.locator(".workspace-leaf.mod-active .hpp-view");
+		await view.getByRole("button", { name: "Add SingleFile note" }).click();
+		const frame = view.frameLocator(".hpp-frame");
+		const note = frame.locator("single-file-note");
+		await note.getByRole("button", { name: "Close", exact: true }).click();
+		await expect(note.getByRole("button", { name: "Open note" })).toBeVisible();
+		await run.page.evaluate(async () => {
+			const view = (window as any).app.workspace.activeLeaf.view;
+			const save = Reflect.get(view, "saveNativeEditor");
+			const write = (source: string, record: (patches: Array<{
+				start: number; expected: Uint8Array; replacement: Uint8Array;
+			}>) => void) => {
+				const addition = "\n<!-- note close undo test -->";
+				record([{
+					start: new TextEncoder().encode(source).length,
+					expected: new Uint8Array(),
+					replacement: new TextEncoder().encode(addition),
+				}]);
+				return source + addition;
+			};
+			if (!await Reflect.apply(save, view, [write])) throw new Error("Could not save the test annotation.");
+		});
+		await expect(note.getByRole("button", { name: "Open note" })).toBeVisible();
+		await run.page.evaluate((id) => (window as any).app.commands.executeCommandById(`${id}:undo-annotation-write`), PLUGIN_ID);
+		await expect.poll(() => run.page.evaluate(async (path) => {
+			const app = (window as any).app;
+			return app.vault.cachedRead(app.vault.getAbstractFileByPath(path));
+		}, filePath)).not.toContain("note close undo test");
+		await expect(view.locator(".hpp-frame")).not.toHaveCSS("pointer-events", "none");
+		await expect(note.getByRole("button", { name: "Open note" })).toBeVisible();
+		await note.getByRole("button", { name: "Open note" }).click();
+		await expect(note.locator("textarea")).toBeEditable();
+	} finally {
+		await run.page.evaluate(async (path) => {
+			const app = (window as any).app;
+			const snapshot = app.vault.getAbstractFileByPath("Snapshot.html");
+			if (snapshot) await app.workspace.getLeaf(false).openFile(snapshot);
+			const file = app.vault.getAbstractFileByPath(path);
+			if (file) await app.vault.delete(file);
+		}, filePath);
+	}
+});
+
+test("undoing mixed note and highlight edits restores the original snapshot", async () => {
+	const filePath = "Mixed-undo.html";
+	const original = '<html><head></head><body><p><a href="https://example.test/">Link</a></p><p>Alpha beta gamma delta epsilon</p></body></html>';
+	const readFile = () => run.page.evaluate(async (path) => {
+		const app = (window as any).app;
+		return app.vault.cachedRead(app.vault.getAbstractFileByPath(path)) as Promise<string>;
+	}, filePath);
+	const undoDepth = () => run.page.evaluate((path) => {
+		const app = (window as any).app;
+		const view = app.workspace.activeLeaf.view;
+		const history = Reflect.get(view, "annotationHistory");
+		return history.files.get(app.vault.getAbstractFileByPath(path))?.undo.length ?? 0;
+	}, filePath);
+	try {
+		await run.page.evaluate(async ({ path, html }) => {
+			const app = (window as any).app;
+			const file = await app.vault.create(path, html);
+			await app.workspace.getLeaf(false).openFile(file);
+		}, { path: filePath, html: original });
+		const view = run.page.locator(".workspace-leaf.mod-active .hpp-view");
+		const frame = view.frameLocator(".hpp-frame");
+		const notes = frame.locator("single-file-note");
+		const steps: Array<{ step: string; depth: number }> = [];
+		await expect(view.locator(".hpp-frame")).toBeVisible();
+		const initialNotes = await notes.count();
+		await view.getByRole("button", { name: "Add SingleFile note" }).click();
+		await expect(notes).toHaveCount(initialNotes + 1);
+		const firstNote = notes.nth(initialNotes);
+		steps.push({ step: "add note 1", depth: await undoDepth() });
+		const move = firstNote.getByRole("button", { name: "Move", exact: true });
+		const box = await move.boundingBox();
+		if (!box) throw new Error("The note move handle is not visible.");
+		await run.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+		await run.page.mouse.down();
+		await run.page.mouse.move(box.x + 120, box.y + 90, { steps: 5 });
+		await run.page.mouse.up();
+		await expect.poll(undoDepth).toBe(2);
+		steps.push({ step: "move note 1", depth: await undoDepth() });
+		await firstNote.getByRole("button", { name: "Close", exact: true }).click();
+		await view.getByRole("button", { name: "Add SingleFile note" }).click();
+		await expect(notes).toHaveCount(initialNotes + 2);
+		steps.push({ step: "add note 2", depth: await undoDepth() });
+		await notes.nth(initialNotes + 1).getByRole("button", { name: "Close", exact: true }).click();
+		for (const word of ["beta", "delta"]) {
+			await run.page.evaluate(async (target) => {
+				const view = (window as any).app.workspace.activeLeaf.view;
+				await Reflect.apply(Reflect.get(view, "waitForFrameReady"), view, []);
+				const doc = view.frame.contentDocument as Document;
+				const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+				let text: Node | null = null;
+				while (!text && walker.nextNode()) {
+					if (walker.currentNode.textContent?.includes(`${target} `) &&
+						walker.currentNode.parentElement?.textContent?.includes("Alpha beta gamma delta")) text = walker.currentNode;
+				}
+				if (!text) throw new Error(`The word ${target} is unavailable.`);
+				const start = text.textContent!.indexOf(target);
+				const range = doc.createRange();
+				range.setStart(text, start);
+				range.setEnd(text, start + target.length);
+				const selection = doc.defaultView!.getSelection()!;
+				selection.removeAllRanges();
+				selection.addRange(range);
+				doc.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+				await new Promise((resolve) => setTimeout(resolve, 50));
+				await view.addNativeSelectionHighlight("yellow");
+			}, word);
+			steps.push({ step: `highlight ${word}`, depth: await undoDepth() });
+		}
+		const edited = await readFile();
+		expect(edited).toContain("single-file-highlight");
+		// The visible snapshot must never go blank while undo re-renders it.
+		await run.page.evaluate(() => {
+			const win = window as any;
+			win.hppBlankSamples = 0;
+			win.hppSampling = true;
+			const sample = (): void => {
+				const doc = win.app.workspace.activeLeaf.view.frame?.contentDocument as Document | undefined;
+				if (!doc?.body?.textContent?.includes("Alpha beta gamma delta")) win.hppBlankSamples++;
+				if (win.hppSampling) requestAnimationFrame(sample);
+			};
+			requestAnimationFrame(sample);
+		});
+		// Rapid presses while the large snapshot re-renders must each undo one edit.
+		await run.page.evaluate(({ id, count }) => {
+			for (let press = 0; press < count; press++) {
+				(window as any).app.commands.executeCommandById(`${id}:undo-annotation-write`);
+			}
+		}, { id: PLUGIN_ID, count: await undoDepth() });
+		await expect.poll(undoDepth, { timeout: 60_000 }).toBe(0);
+		await expect.poll(() => run.page.evaluate(() =>
+			Reflect.get((window as any).app.workspace.activeLeaf.view, "historyRestoring")), { timeout: 60_000 }).toBeNull();
+		expect({ steps, file: await readFile() }).toEqual({
+			steps: [
+				{ step: "add note 1", depth: 1 },
+				{ step: "move note 1", depth: 2 },
+				{ step: "add note 2", depth: 3 },
+				{ step: "highlight beta", depth: 4 },
+				{ step: "highlight delta", depth: 5 },
+			],
+			file: original,
+		});
+		await expect(notes).toHaveCount(initialNotes);
+		expect(await run.page.evaluate(() => {
+			const win = window as any;
+			win.hppSampling = false;
+			return win.hppBlankSamples as number;
+		})).toBe(0);
+		const savedClipboard = await run.page.evaluate(() => (window as any).require("electron").clipboard.readText() as string);
+		try {
+			await run.page.evaluate(() => (window as any).require("electron").clipboard.writeText("HPP sentinel"));
+			await frame.getByText("gamma", { exact: false }).dblclick({ position: { x: 5, y: 5 } });
+			const selection = await frame.locator("body").evaluate((body) => body.ownerDocument.getSelection()?.toString());
+			expect(selection?.trim()).toBeTruthy();
+			await run.page.keyboard.press("Control+C");
+			await expect.poll(() => run.page.evaluate(() => (window as any).require("electron").clipboard.readText()))
+				.toBe(selection);
+		} finally {
+			await run.page.evaluate((text) => (window as any).require("electron").clipboard.writeText(text), savedClipboard);
+		}
+	} finally {
+		await run.page.evaluate(async (path) => {
+			const app = (window as any).app;
+			const snapshot = app.vault.getAbstractFileByPath("Snapshot.html");
+			if (snapshot) await app.workspace.getLeaf(false).openFile(snapshot);
+			const file = app.vault.getAbstractFileByPath(path);
+			if (file) await app.vault.delete(file);
+		}, filePath);
+	}
+});
+
+test("shares annotation undo and redo history between main and pop-out views", async () => {
+	const filePath = "Undo-redo.html";
+	await run.page.evaluate(async (path) => {
+		const app = (window as any).app;
+		const file = await app.vault.create(path, "<html><body>Undo and redo</body></html>");
+		await app.workspace.getLeaf(false).openFile(file);
+	}, filePath);
+	let popout: typeof run.page | undefined;
+	try {
+		await run.page.evaluate(async (path) => {
+			const app = (window as any).app;
+			const leaf = app.workspace.getLeaf("window");
+			await leaf.openFile(app.vault.getAbstractFileByPath(path));
+			app.workspace.setActiveLeaf(leaf, { focus: true });
+		}, filePath);
+		await expect.poll(async () => {
+			for (const page of run.page.context().pages()) {
+				if (page !== run.page && await page.locator(".hpp-view iframe.hpp-frame").count()) {
+					popout = page;
+					return true;
+				}
+			}
+			return false;
+		}).toBe(true);
+		if (!popout) throw new Error("The annotation pop-out did not open.");
+		await expect.poll(() => popout!.evaluate(() =>
+			(window as any).app.workspace.activeLeaf?.view.file?.path)).toBe(filePath);
+
+		const writes = await run.page.evaluate(async () => {
+			const app = (window as any).app;
+			const view = app.workspace.activeLeaf.view;
+			const save = Reflect.get(view, "saveNativeEditor");
+			const append = (label: string) => (
+				source: string,
+				recordPatches: (patches: Array<{ start: number; expected: Uint8Array; replacement: Uint8Array }>) => void,
+			) => {
+				const addition = `\n<!-- ${label} -->`;
+				recordPatches([{
+					start: new TextEncoder().encode(source).length,
+					expected: new Uint8Array(),
+					replacement: new TextEncoder().encode(addition),
+				}]);
+				return source + addition;
+			};
+			const first = await Reflect.apply(save, view, [append("phase10a-one")]);
+			const second = await Reflect.apply(save, view, [append("phase10a-two")]);
+			return {
+				first,
+				second,
+				source: await app.vault.cachedRead(view.file),
+			};
+		});
+		expect(writes.first).toBe(true);
+		expect(writes.second).toBe(true);
+		expect(writes.source).toContain("phase10a-two");
+
+		const afterUndo = await popout.evaluate(async () => {
+			const app = (window as any).app;
+			const view = app.workspace.activeLeaf.view;
+			await view.undoLastAnnotationWrite();
+			return await app.vault.cachedRead(view.file);
+		});
+		expect(afterUndo).not.toContain("phase10a-two");
+		expect(afterUndo).toContain("phase10a-one");
+		await expect.poll(() => run.page.evaluate(() =>
+			Reflect.get((window as any).app.workspace.activeLeaf.view, "sourceHtml"))).toContain("phase10a-one");
+
+		const afterRedo = await run.page.evaluate(async () => {
+			const app = (window as any).app;
+			const view = app.workspace.activeLeaf.view;
+			await view.redoLastAnnotationWrite();
+			return await app.vault.cachedRead(view.file);
+		});
+		expect(afterRedo).toContain("phase10a-two");
+		await expect.poll(() => popout!.evaluate(() =>
+			Reflect.get((window as any).app.workspace.activeLeaf.view, "sourceHtml"))).toContain("phase10a-two");
+	} finally {
+		await popout?.evaluate(() => (window as any).close());
+		await run.page.evaluate(async (path) => {
+			const app = (window as any).app;
+			await app.workspace.getLeaf(false).openFile(app.vault.getAbstractFileByPath("Snapshot.html"));
+			const file = app.vault.getAbstractFileByPath(path);
+			if (file) await app.vault.delete(file);
+		}, filePath);
+	}
 });
 
 test("captures the desktop-sized responsive image", async () => {
@@ -514,7 +894,7 @@ test("captures the desktop-sized responsive image", async () => {
 	await modalPage.getByRole("button", { name: "Prepare" }).click();
 	await expect(modalPage.getByLabel("Filename")).toHaveValue("Responsive image fixture.html", { timeout: 30_000 });
 	await modalPage.getByRole("button", { name: "Save", exact: true }).click();
-	const frame = run.page.frameLocator(".workspace-leaf.mod-active .hpp-view iframe");
+	const frame = run.page.frameLocator(".workspace-leaf.mod-active .hpp-view iframe.hpp-frame");
 	const image = frame.locator("picture img");
 	await expect(image).toBeVisible();
 	await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1280);
@@ -671,7 +1051,7 @@ test("opens, searches, and closes standalone Find in the main window", async () 
 	await expect(input).toBeVisible();
 	await input.fill("This domain");
 	await expect(run.page.getByRole("status")).toHaveText(/\d+ of \d+ match(?:es)?/);
-	const layout = await run.page.locator(".hpp-find-bar").evaluate((bar) => {
+	const layout = await run.page.locator("[data-hpp-test-snapshot] .hpp-find-bar").evaluate((bar) => {
 		const status = bar.querySelector(".hpp-find-status")!;
 		const close = bar.querySelector(".hpp-find-close")!;
 		const inputEl = bar.querySelector("input")!;
@@ -687,11 +1067,11 @@ test("opens, searches, and closes standalone Find in the main window", async () 
 	expect(layout.closeRightGap).toBeGreaterThanOrEqual(6);
 	expect(layout.statusRight).toBeLessThanOrEqual(layout.inputLeft);
 	await run.page.evaluate(() => {
-		const frame = document.querySelector<HTMLIFrameElement>("[data-hpp-test-snapshot] .hpp-view iframe")!;
+		const frame = document.querySelector<HTMLIFrameElement>("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame")!;
 		frame.style.setProperty("--color-accent", "rgb(16, 110, 150)");
 		(window as any).app.workspace.trigger("css-change");
 	});
-	await expect.poll(() => run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe").locator("html").evaluate((html) => {
+	await expect.poll(() => run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame").locator("html").evaluate((html) => {
 		const marker = html.querySelector("[data-hpp-find-overlay]")?.shadowRoot?.querySelector<HTMLElement>("[data-current]");
 		return marker ? html.ownerDocument.defaultView!.getComputedStyle(marker).backgroundColor : null;
 	})).toBe("color(srgb 0.0627451 0.431373 0.588235 / 0.22)");
@@ -699,8 +1079,8 @@ test("opens, searches, and closes standalone Find in the main window", async () 
 	await expect(run.page.getByRole("status")).toHaveText(/\d+ of \d+ match(?:es)?/);
 	await input.press("Escape");
 	await expect(input).not.toBeVisible();
-	await expect(run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe").locator("[data-hpp-find-overlay]")).toHaveCount(0);
-	await run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe").locator("body").click();
+	await expect(run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame").locator("[data-hpp-find-overlay]")).toHaveCount(0);
+	await run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame").locator("body").click();
 	await run.page.keyboard.press("Control+Alt+5");
 	await expect(input).toBeVisible();
 	await input.press("Escape");
@@ -742,7 +1122,7 @@ test("clicking an HTML snapshot activates it after searching a neighboring PDF",
 	await expect(pdfSearch).toBeFocused();
 	await pdfSearch.fill("PDF");
 	await expect(pdfView.locator(".textLayer .highlight.selected")).toHaveCount(1);
-	await run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe").locator("body").click();
+	await run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame").locator("body").click();
 	await expect.poll(() => run.page.evaluate(() => (window as any).app.workspace.activeLeaf?.view.file?.path)).toBe("Snapshot.html");
 	await run.page.keyboard.press("Control+F");
 	const input = run.page.getByRole("searchbox", { name: "Find in HTML snapshot" });
@@ -751,7 +1131,7 @@ test("clicking an HTML snapshot activates it after searching a neighboring PDF",
 	await expect(run.page.getByRole("status")).toHaveText(/\d+ of \d+ match(?:es)?/);
 	await input.press("Escape");
 	await pdfSearch.click();
-	const text = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe").getByText("documentation", { exact: true });
+	const text = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame").getByText("documentation", { exact: true });
 	await text.dblclick();
 	await expect.poll(() => text.evaluate((element) => element.ownerDocument.defaultView?.getSelection()?.toString())).toContain("document");
 	const errorsBeforePalette = run.errors.length;
@@ -768,18 +1148,18 @@ test("clicking an HTML snapshot activates it after searching a neighboring PDF",
 	expect(await run.page.evaluate((id) =>
 		(window as any).app.commands.commands[`${id}:next-annotation`].checkCallback(true), PLUGIN_ID)).toBe(true);
 	await run.page.keyboard.press("Control+Alt+7");
-	await expect.poll(() => run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe").locator("body").evaluate((body) => {
+	await expect.poll(() => run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame").locator("body").evaluate((body) => {
 		const registry = body.ownerDocument.defaultView?.CSS.highlights as (HighlightRegistry & { has(name: string): boolean }) | undefined;
 		return registry?.has("hpp-flash-yellow") ?? false;
 	})).toBe(true);
 	await pdfView.locator(".view-header-title-container").click();
-	await run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe").locator("body").evaluate((body) => {
+	await run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame").locator("body").evaluate((body) => {
 		const field = body.ownerDocument.createElement("input");
 		field.id = "focus-test-input";
 		field.style.cssText = "position:fixed;top:10px;left:10px;z-index:100";
 		body.prepend(field);
 	});
-	const field = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe").locator("#focus-test-input");
+	const field = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame").locator("#focus-test-input");
 	await field.click({ timeout: 5000 });
 	await field.pressSequentially("typing remains in the snapshot");
 	await expect(field).toBeFocused();
@@ -805,7 +1185,7 @@ test("the core search command opens Find in a pop-out", async () => {
 	let popout: typeof run.page | undefined;
 	await expect.poll(async () => {
 		for (const page of run.page.context().pages()) {
-			if (page !== run.page && await page.locator(".hpp-view iframe").count()) {
+			if (page !== run.page && await page.locator(".hpp-view iframe.hpp-frame").count()) {
 				popout = page;
 				return true;
 			}
@@ -820,7 +1200,7 @@ test("the core search command opens Find in a pop-out", async () => {
 	await expect(input).toBeVisible();
 	await input.fill("This domain");
 	await expect(popout.getByRole("status")).toHaveText(/\d+ of \d+ match(?:es)?/);
-	await expect(popout.frameLocator(".hpp-view iframe").locator("[data-hpp-find-overlay]")).toHaveCount(1);
+	await expect(popout.frameLocator(".hpp-view iframe.hpp-frame").locator("[data-hpp-find-overlay]")).toHaveCount(1);
 	await input.press("Escape");
 	await expect(input).not.toBeVisible();
 	await popout.evaluate(() => (window as any).close());
@@ -882,7 +1262,7 @@ test("inserts an annotation link from the shared picker in a Markdown editor", a
 
 test("navigates a saved annotation through its registered command", async () => {
 	await openSnapshot();
-	const frame = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe");
+	const frame = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame");
 	await run.page.evaluate((id) => {
 		const command = (window as any).app.commands.commands[`${id}:next-annotation`];
 		if (!command?.checkCallback?.(false)) throw new Error("The annotation navigation command is unavailable.");
@@ -903,7 +1283,7 @@ test("dispatches an assigned annotation hotkey from the view header", async () =
 	await run.page.bringToFront();
 	await run.page.locator("[data-hpp-test-snapshot] .view-header-title-container").click();
 	await run.page.keyboard.press("Control+Alt+9");
-	const frame = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe");
+	const frame = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame");
 	await expect.poll(() => frame.locator("body").evaluate((body) => {
 		const css = body.ownerDocument.defaultView?.CSS as (typeof CSS & { highlights?: { has(name: string): boolean } }) | undefined;
 		return css?.highlights?.has("hpp-flash-yellow") ?? false;
@@ -917,7 +1297,7 @@ test("dispatches an assigned annotation hotkey while the snapshot iframe has foc
 		app.setting.close();
 		app.hotkeyManager.setHotkeys(`${id}:next-annotation`, [{ modifiers: ["Ctrl", "Alt"], key: "7" }]);
 	}, PLUGIN_ID);
-	const frame = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe");
+	const frame = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame");
 	await frame.locator("body").click();
 	await run.page.keyboard.press("Control+Alt+7");
 	await expect.poll(() => frame.locator("body").evaluate((body) => {
@@ -926,14 +1306,14 @@ test("dispatches an assigned annotation hotkey while the snapshot iframe has foc
 	})).toBe(true);
 });
 
-test("keeps a snapshot selection available to a copy hotkey from the view header", async () => {
+test("keeps a snapshot selection available to a highlight hotkey from the view header", async () => {
 	await openSnapshot();
 	await run.page.evaluate((id) => {
 		const app = (window as any).app;
 		app.setting.close();
-		app.hotkeyManager.setHotkeys(`${id}:copy-selection-link`, [{ modifiers: ["Ctrl", "Alt"], key: "8" }]);
+		app.hotkeyManager.setHotkeys(`${id}:highlight-selection-default`, [{ modifiers: ["Ctrl", "Alt"], key: "8" }]);
 		const view = app.workspace.activeLeaf.view;
-		view.createSelectionLink = async (color: string) => {
+		view.addNativeSelectionHighlight = async (color: string) => {
 			(window as any).copiedSelection = { color, quote: view.selectedQuote?.exact };
 		};
 		const doc = view.frame.contentDocument as Document;
@@ -957,34 +1337,43 @@ test("keeps a snapshot selection available to a copy hotkey from the view header
 		quote: "This domain",
 	});
 	await run.page.evaluate(() => {
-		delete (window as any).app.workspace.activeLeaf.view.createSelectionLink;
+		delete (window as any).app.workspace.activeLeaf.view.addNativeSelectionHighlight;
 		delete (window as any).copiedSelection;
 	});
 });
 
 test("copies selected snapshot text despite a conflicting Ctrl+C command", async () => {
-	test.skip(process.env.HPP_TEST_CLIPBOARD !== "1" || process.platform !== "win32",
-		"Set HPP_TEST_CLIPBOARD=1 on Windows to allow replacing the system clipboard.");
-	await openSnapshot();
-	await run.page.evaluate(() => {
-		const app = (window as any).app;
-		app.setting.close();
-		app.plugins.plugins["html-plus-plus"].addCommand({
-			id: "copy-probe", name: "Copy probe",
-			checkCallback: (checking: boolean) => { if (!checking) Reflect.set(window, "copyProbeFired", true); return true; },
+	test.skip(process.platform !== "win32", "The clipboard round trip is verified on Windows.");
+	// The system clipboard is shared with the user's session, so its text is restored afterwards.
+	const savedClipboard = await run.page.evaluate(() => (window as any).require("electron").clipboard.readText() as string);
+	try {
+		await openSnapshot();
+		await run.page.evaluate(() => {
+			const app = (window as any).app;
+			app.setting.close();
+			app.plugins.plugins["html-plus-plus"].addCommand({
+				id: "copy-probe", name: "Copy probe",
+				checkCallback: (checking: boolean) => { if (!checking) Reflect.set(window, "copyProbeFired", true); return true; },
+			});
+			app.hotkeyManager.setHotkeys("html-plus-plus:copy-probe", [{ modifiers: ["Ctrl"], key: "C" }]);
+			(window as any).require("electron").clipboard.writeText("HTML++ clipboard test sentinel");
 		});
-		app.hotkeyManager.setHotkeys("html-plus-plus:copy-probe", [{ modifiers: ["Ctrl"], key: "C" }]);
-		(window as any).require("electron").clipboard.writeText("HTML++ clipboard test sentinel");
-	});
-	await run.page.bringToFront();
-	const frame = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe");
-	await frame.getByText("documentation", { exact: true }).dblclick();
-	const selection = await frame.locator("body").evaluate((body) => body.ownerDocument.getSelection()?.toString());
-	if (!selection?.trim()) throw new Error("Mouse selection is empty.");
-	await run.page.keyboard.press("Control+C");
-	await expect.poll(() => run.page.evaluate(() => (window as any).require("electron").clipboard.readText()))
-		.toBe(selection);
-	expect(await run.page.evaluate(() => Reflect.get(window, "copyProbeFired"))).toBeUndefined();
+		await run.page.bringToFront();
+		const frame = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame");
+		await frame.getByText("documentation", { exact: true }).dblclick();
+		const selection = await frame.locator("body").evaluate((body) => body.ownerDocument.getSelection()?.toString());
+		if (!selection?.trim()) throw new Error("Mouse selection is empty.");
+		await run.page.keyboard.press("Control+C");
+		await expect.poll(() => run.page.evaluate(() => (window as any).require("electron").clipboard.readText()))
+			.toBe(selection);
+		expect(await run.page.evaluate(() => Reflect.get(window, "copyProbeFired"))).toBeUndefined();
+	} finally {
+		await run.page.evaluate((text) => {
+			const app = (window as any).app;
+			app.hotkeyManager.setHotkeys("html-plus-plus:copy-probe", []);
+			(window as any).require("electron").clipboard.writeText(text);
+		}, savedClipboard);
+	}
 });
 
 test("hides standalone JavaScript warnings without changing the saved snapshot", async () => {
@@ -994,7 +1383,7 @@ test("hides standalone JavaScript warnings without changing the saved snapshot",
 		const file = await app.vault.create("Warning-probe.html", html);
 		await app.workspace.getLeaf(true).openFile(file);
 	}, source);
-	const frame = run.page.frameLocator(".workspace-leaf.mod-active .hpp-view iframe");
+	const frame = run.page.frameLocator(".workspace-leaf.mod-active .hpp-view iframe.hpp-frame");
 	await expect(frame.getByText("Saved article content")).toBeVisible();
 	await expect(frame.locator("#nojs-banner")).toHaveCount(0);
 	const saved = await run.page.evaluate(async () => {
@@ -1004,13 +1393,16 @@ test("hides standalone JavaScript warnings without changing the saved snapshot",
 	expect(saved).toBe(source);
 });
 
-test("dispatches an assigned copy hotkey while the snapshot iframe has focus", async () => {
+test("dispatches an assigned highlight hotkey while the snapshot iframe has focus", async () => {
 	await openSnapshot();
 	await run.page.evaluate((id) => {
 		const app = (window as any).app;
 		app.setting.close();
-		app.hotkeyManager.setHotkeys(`${id}:copy-selection-link`, [{ modifiers: ["Ctrl", "Alt"], key: "6" }]);
+		app.hotkeyManager.setHotkeys(`${id}:highlight-selection-default`, [{ modifiers: ["Ctrl", "Alt"], key: "6" }]);
 		const view = app.workspace.activeLeaf.view;
+		view.addNativeSelectionHighlight = async (color: string) => {
+			(window as any).highlightedSelection = { color, quote: view.selectedQuote?.exact };
+		};
 		const doc = view.frame.contentDocument as Document;
 		const text = doc.querySelector('[data-singlefile-highlight-id="1"]')?.firstChild;
 		if (!text || text.nodeType !== Node.TEXT_NODE) throw new Error("The snapshot text is unavailable.");
@@ -1023,16 +1415,17 @@ test("dispatches an assigned copy hotkey while the snapshot iframe has focus", a
 		selection.addRange(range);
 		doc.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
 	}, PLUGIN_ID);
-	const frame = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe");
+	const frame = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame");
 	await frame.locator("body").click();
 	await run.page.keyboard.press("Control+Alt+6");
-	await expect.poll(() => run.page.evaluate(async () => {
-		try {
-			return await navigator.clipboard.readText();
-		} catch {
-			return "";
-		}
-	})).toContain("This domain");
+	await expect.poll(() => run.page.evaluate(() => (window as any).highlightedSelection)).toEqual({
+		color: "yellow",
+		quote: "This domain",
+	});
+	await run.page.evaluate(() => {
+		delete (window as any).app.workspace.activeLeaf.view.addNativeSelectionHighlight;
+		delete (window as any).highlightedSelection;
+	});
 });
 
 test("filters and jumps to annotations, then opens a backlink on double-click", async () => {
@@ -1057,7 +1450,7 @@ test("filters and jumps to annotations, then opens a backlink on double-click", 
 	await sidebar.getByRole("searchbox").clear();
 	await annotation.click();
 
-	const snapshotFrame = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe");
+	const snapshotFrame = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame");
 	await expect.poll(() => snapshotFrame.locator("body").evaluate((body) => {
 		const css = body.ownerDocument.defaultView?.CSS as (typeof CSS & { highlights?: { has(name: string): boolean } }) | undefined;
 		return css?.highlights?.has("hpp-flash-blue") ?? false;
@@ -1162,7 +1555,9 @@ async function openSnapshot(): Promise<void> {
 		const leaf = view.contentEl.closest(".workspace-leaf");
 		if (!leaf) throw new Error("The active workspace leaf is unavailable.");
 		leaf.setAttribute("data-hpp-test-snapshot", "");
+		// Reopening the same file re-renders it into a hidden frame that replaces the visible one when ready.
+		await Reflect.apply(Reflect.get(view, "waitForFrameReady"), view, []);
 	});
 	await expect(run.page.locator("[data-hpp-test-snapshot] .hpp-view")).toBeVisible();
-	await expect(run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe").locator('[data-singlefile-highlight-id="1"]')).toBeVisible();
+	await expect(run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame").locator('[data-singlefile-highlight-id="1"]')).toBeVisible();
 }

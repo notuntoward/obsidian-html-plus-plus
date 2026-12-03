@@ -41,7 +41,7 @@ describe("stock SingleFile round trip", () => {
 		));
 		expect(patchNoteText(recolored, "1", "Edited after stock save"))
 			.toBe(recolored.replace(">HTML++ round-trip note<", ">Edited after stock save<"));
-		const withNote = patchNewNote(recolored);
+		const withNote = patchNewNote(recolored, document);
 		expect(inventory(withNote).notes).toHaveLength(3);
 		expect(inventory(withNote).highlights).toEqual(inventory(recolored).highlights);
 	});

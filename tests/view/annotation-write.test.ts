@@ -2,7 +2,10 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { TFile, Vault } from "obsidian";
 import { describe, expect, it, vi } from "vitest";
-import { writeAnnotationPatch } from "../../src/view/annotation-write";
+import {
+	AnnotationWriteCancelledError,
+	writeAnnotationPatch,
+} from "../../src/view/annotation-write";
 
 describe("annotation write transaction", () => {
 	const file = { path: "snapshot.html" } as TFile;
@@ -35,6 +38,54 @@ describe("annotation write transaction", () => {
 		await expect(writeAnnotationPatch(vault, file, source, () => true, (current) => current))
 			.resolves.toEqual({ before: source, after: source });
 		expect(save).not.toHaveBeenCalled();
+	});
+
+	it("asks for history capacity before writing and commits history only after the save succeeds", async () => {
+		const source = "original";
+		const order: string[] = [];
+		const prepared = { commit: vi.fn(() => { order.push("history"); return true; }) };
+		const vault = vaultWith(new TextEncoder().encode(source), source);
+		vault.process = vi.fn(async (_file, callback) => {
+			order.push("write");
+			return callback(source);
+		});
+
+		await expect(writeAnnotationPatch(vault, file, source, () => true,
+			(current) => current + " edit", undefined, async (before, after) => {
+				expect(before).toBe(source);
+				expect(after).toBe("original edit");
+				order.push("prepare");
+				return prepared;
+			})).resolves.toMatchObject({ historyRecorded: true });
+
+		expect(order).toEqual(["prepare", "write", "history"]);
+	});
+
+	it("does not write or mutate history when capacity is declined", async () => {
+		const source = "original";
+		const vault = vaultWith(new TextEncoder().encode(source), source);
+		const commit = vi.fn();
+
+		await expect(writeAnnotationPatch(vault, file, source, () => true,
+			(current) => current + " edit", undefined, async () => null))
+			.rejects.toBeInstanceOf(AnnotationWriteCancelledError);
+
+		expect(vault.process).not.toHaveBeenCalled();
+		expect(commit).not.toHaveBeenCalled();
+	});
+
+	it("does not commit an undo entry if the snapshot write fails", async () => {
+		const source = "original";
+		const failure = new Error("storage failure");
+		const vault = vaultWith(new TextEncoder().encode(source), source);
+		vault.process = vi.fn(async () => { throw failure; });
+		const prepared = { commit: vi.fn(() => true) };
+
+		await expect(writeAnnotationPatch(vault, file, source, () => true,
+			(current) => current + " edit", undefined, async () => prepared))
+			.rejects.toBe(failure);
+
+		expect(prepared.commit).not.toHaveBeenCalled();
 	});
 
 	it.each(["singlefile-structure.html", "shadow-template.html"])(

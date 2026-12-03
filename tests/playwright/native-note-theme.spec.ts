@@ -8,7 +8,7 @@ const bundle = buildSync({
 			import { HtmlPlusPlusView } from "./src/view/html-view";
 			import { patchNewNote, patchNoteText } from "./src/view/annotation-patches";
 			globalThis.noteThemeTest = {
-				makeSource(source) { return patchNoteText(patchNewNote(source), "1", "An Obsidian note"); },
+				makeSource(source) { return patchNoteText(patchNewNote(source, document), "1", "An Obsidian note"); },
 				mount(frame) {
 					const view = new HtmlPlusPlusView({ app: {} }, { settings: { linkTemplate: "{{link}}", debugLogging: false } });
 					view.contentEl = document.querySelector(".hpp-view");
@@ -51,10 +51,10 @@ for (const theme of ["light", "dark"] as const) {
 				const api = Reflect.get(window, "noteThemeTest");
 				return Reflect.apply(Reflect.get(api, "makeSource"), api, ["<html><head></head><body><p>Snapshot</p></body></html>"]) as string;
 			});
-			await page.locator("iframe").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
-			const frame = page.frameLocator("iframe");
+			await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
+			const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 			await expect(frame.locator("single-file-note textarea")).toBeVisible();
-			await page.locator("iframe").evaluate((element) => {
+			await page.locator("iframe:not(.hpp-frame-pending)").evaluate((element) => {
 				const api = Reflect.get(window, "noteThemeTest");
 				Reflect.apply(Reflect.get(api, "mount"), api, [element]);
 			});
@@ -90,13 +90,42 @@ test("stock SingleFile note backgrounds follow the Obsidian theme", async ({ pag
 		<style>.note-blue blockquote { background-color: #95d0ff; }</style>
 		<div class="note note-blue"><blockquote><textarea>Stock note</textarea></blockquote></div>
 	</template></single-file-note></body></html>`;
-	await page.locator("iframe").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
-	const frame = page.frameLocator("iframe");
+	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	await expect(frame.locator("single-file-note textarea")).toBeVisible();
-	await page.locator("iframe").evaluate((element) => {
+	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((element) => {
 		const api = Reflect.get(window, "noteThemeTest");
 		Reflect.apply(Reflect.get(api, "mount"), api, [element]);
 	});
 	await expect(frame.locator("single-file-note blockquote")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
 	await expect(frame.locator("single-file-note textarea")).toHaveCSS("color", "rgb(238, 238, 238)");
 });
+
+const legacyNote = `<single-file-note data-note-id="9"><template shadowrootmode="open"><style>:host{position:absolute;top:0;left:0;z-index:2147483646}</style><div class="note note-yellow" style="position: absolute; left: 20px; top: 20px;"><blockquote><textarea>Legacy</textarea></blockquote></div></template></single-file-note>`;
+for (const kind of ["new", "legacy"] as const) {
+	test(`${kind} notes stay clickable above a fixed page sidebar`, async ({ page }) => {
+		await page.setContent(`<body><div class="hpp-view"><iframe sandbox="allow-same-origin" style="width: 500px; height: 400px;"></iframe></div></body>`);
+		await page.addScriptTag({ content: bundle });
+		const snapshot = `<html><head><style>single-file-note { all: initial !important; }
+			aside { position: fixed; z-index: 1; left: 0; top: 0; width: 300px; height: 300px; background: #111; }
+			aside a { display: block; height: 300px; }</style></head><body><aside><a href="https://example.com/">logo</a></aside>${kind === "legacy" ? legacyNote : ""}</body></html>`;
+		const source = kind === "new"
+			? await page.evaluate((html) => {
+				const api = Reflect.get(window, "noteThemeTest");
+				return Reflect.apply(Reflect.get(api, "makeSource"), api, [html]) as string;
+			}, snapshot)
+			: snapshot;
+		await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
+		await expect(page.frameLocator("iframe:not(.hpp-frame-pending)").locator("single-file-note textarea")).toBeVisible();
+		await page.locator("iframe:not(.hpp-frame-pending)").evaluate((element) => {
+			const api = Reflect.get(window, "noteThemeTest");
+			Reflect.apply(Reflect.get(api, "mount"), api, [element]);
+		});
+		const hit = await page.locator("iframe:not(.hpp-frame-pending)").evaluate((element) => {
+			const doc = (element as HTMLIFrameElement).contentDocument!;
+			const rect = doc.querySelector("single-file-note")!.shadowRoot!.querySelector(".note")!.getBoundingClientRect();
+			return doc.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)?.tagName;
+		});
+		expect(hit).toBe("SINGLE-FILE-NOTE");
+	});
+}

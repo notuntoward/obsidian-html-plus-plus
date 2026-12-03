@@ -3,6 +3,7 @@ import { MockMenu } from "commons/testing/obsidian-mock";
 import { describe, expect, it, vi } from "vitest";
 import { HtmlPlusPlusView } from "../../src/view/html-view";
 import { createDocumentTextIndex } from "../../src/view/document-text";
+import { readNoteDrafts, removeNoteDraft } from "../../src/view/note-draft-recovery";
 
 describe("editor controls in a second document", () => {
 	it("does not offer actions for a stale id without a native highlight", () => {
@@ -156,6 +157,140 @@ describe("editor controls in a second document", () => {
 		expect(shadow.querySelector("[data-hpp-note-controls]")).not.toBeNull();
 	});
 
+	it("lets a note be closed and reopened, with edit actions available by default", () => {
+		const doc = document.implementation.createHTMLDocument("pop-out");
+		const host = doc.createElement("single-file-note");
+		host.dataset.noteId = "1";
+		const shadow = host.attachShadow({ mode: "open" });
+		const panel = doc.createElement("div");
+		panel.className = "note";
+		panel.append(doc.createElement("textarea"));
+		shadow.append(panel);
+		doc.body.append(host);
+		const view = new HtmlPlusPlusView(
+			new App().workspace.getLeaf("tab"),
+			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+		);
+		view["installNoteControls"](host);
+		const buttons = (action: string) =>
+			shadow.querySelector<HTMLButtonElement>(`[data-hpp-note-action="${action}"]`);
+
+		expect(shadow.querySelector("textarea")?.readOnly).toBe(false);
+		expect(buttons("delete")?.hidden).toBe(false);
+		buttons("close")?.click();
+		expect(panel.hasAttribute("data-hpp-collapsed")).toBe(true);
+		expect(buttons("close")?.textContent).toBe("Open note");
+		expect(buttons("delete")?.hidden).toBe(true);
+
+		buttons("close")?.click();
+		expect(panel.hasAttribute("data-hpp-collapsed")).toBe(false);
+		expect(buttons("delete")?.hidden).toBe(false);
+	});
+
+	it("restores and saves a persisted draft in the editable note", async () => {
+		const app = new App();
+		const draft = { token: "saved-draft", path: "page.html", noteId: "1", text: "restored note" };
+		let storage: unknown = [draft];
+		vi.spyOn(app, "loadLocalStorage").mockImplementation(() => storage);
+		vi.spyOn(app, "saveLocalStorage").mockImplementation((_key, value) => { storage = value; });
+		const doc = document.implementation.createHTMLDocument("snapshot");
+		Object.defineProperty(doc, "defaultView", { value: window });
+		const host = doc.createElement("single-file-note");
+		host.dataset.noteId = draft.noteId;
+		const panel = doc.createElement("div");
+		panel.className = "note";
+		const textarea = doc.createElement("textarea");
+		textarea.defaultValue = "saved note";
+		panel.append(textarea);
+		host.attachShadow({ mode: "open" }).append(panel);
+		doc.body.append(host);
+		const frame = document.createElement("iframe");
+		Object.defineProperty(frame, "contentDocument", { value: doc });
+		const view = new HtmlPlusPlusView(
+			app.workspace.getLeaf("tab"),
+			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+		);
+		view.app = app;
+		view.file = Object.assign(new TFile(), { path: draft.path });
+		view["frame"] = frame;
+		view["frameReady"] = true;
+		const save = vi.fn(async (_id: string, text: string, savedTextarea: HTMLTextAreaElement, automatic: boolean) => {
+			expect(automatic).toBe(true);
+			savedTextarea.defaultValue = text;
+			removeNoteDraft(app, draft.token, text);
+			const editor = view["noteEditors"].get(savedTextarea);
+			if (editor) editor.persisted = null;
+			return true;
+		});
+		view["updateNativeNote"] = save;
+
+		await view.restoreUnsavedNoteDraft(draft);
+
+		expect(textarea.value).toBe(draft.text);
+		expect(textarea.readOnly).toBe(false);
+		expect(save).toHaveBeenCalledWith(draft.noteId, draft.text, textarea, true);
+		expect(readNoteDrafts(app)).toEqual([]);
+		expect(view["noteEditors"].get(textarea)).toMatchObject({ token: draft.token, persisted: null });
+		view["clearFrameListeners"]();
+	});
+
+	it("retains the recovery copy when restoring the note cannot be saved", async () => {
+		const app = new App();
+		const draft = { token: "saved-draft", path: "page.html", noteId: "1", text: "restored note" };
+		let storage: unknown = [draft];
+		vi.spyOn(app, "loadLocalStorage").mockImplementation(() => storage);
+		vi.spyOn(app, "saveLocalStorage").mockImplementation((_key, value) => { storage = value; });
+		const doc = document.implementation.createHTMLDocument("snapshot");
+		Object.defineProperty(doc, "defaultView", { value: window });
+		const host = doc.createElement("single-file-note");
+		host.dataset.noteId = draft.noteId;
+		const panel = doc.createElement("div");
+		panel.className = "note";
+		const textarea = doc.createElement("textarea");
+		textarea.defaultValue = "saved note";
+		panel.append(textarea);
+		host.attachShadow({ mode: "open" }).append(panel);
+		doc.body.append(host);
+		const frame = document.createElement("iframe");
+		Object.defineProperty(frame, "contentDocument", { value: doc });
+		const view = new HtmlPlusPlusView(
+			app.workspace.getLeaf("tab"),
+			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+		);
+		view.app = app;
+		view.file = Object.assign(new TFile(), { path: draft.path });
+		view["frame"] = frame;
+		view["frameReady"] = true;
+		view["updateNativeNote"] = vi.fn().mockResolvedValue(false);
+
+		await expect(view.restoreUnsavedNoteDraft(draft)).rejects.toThrow("remains in the note editor");
+		expect(textarea.value).toBe(draft.text);
+		expect(readNoteDrafts(app)).toEqual([draft]);
+		view["clearFrameListeners"]();
+	});
+
+	it("keeps a draft untouched when its note cannot be identified", async () => {
+		const app = new App();
+		const draft = { token: "saved-draft", path: "page.html", noteId: "missing", text: "recover me" };
+		let storage: unknown = [draft];
+		vi.spyOn(app, "loadLocalStorage").mockImplementation(() => storage);
+		vi.spyOn(app, "saveLocalStorage").mockImplementation((_key, value) => { storage = value; });
+		const doc = document.implementation.createHTMLDocument("snapshot");
+		const frame = document.createElement("iframe");
+		Object.defineProperty(frame, "contentDocument", { value: doc });
+		const view = new HtmlPlusPlusView(
+			app.workspace.getLeaf("tab"),
+			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+		);
+		view.file = Object.assign(new TFile(), { path: draft.path });
+		view["frame"] = frame;
+		view["frameReady"] = true;
+
+		await expect(view.restoreUnsavedNoteDraft(draft)).rejects.toThrow("note no longer exists");
+		expect(readNoteDrafts(app)).toEqual([draft]);
+		expect(app.saveLocalStorage).not.toHaveBeenCalled();
+	});
+
 	it("cancels a pop-out note drag without saving or leaving a moved preview", () => {
 		const doc = document.implementation.createHTMLDocument("pop-out");
 		Object.defineProperty(doc, "defaultView", { value: window });
@@ -247,7 +382,7 @@ describe("editor controls in a second document", () => {
 		view["frame"] = frame;
 		view["updateNoteStyles"]();
 		expect(getComputedStyle).toHaveBeenCalledWith(view.containerEl);
-		expect(host.style.getPropertyValue("--background-secondary")).toBe("#292929");
-		expect(host.shadowRoot?.querySelector("style[data-hpp-note-style]")).not.toBeNull();
+		expect(host.shadowRoot?.querySelector("style[data-hpp-note-style]")?.textContent)
+			.toContain(":host { --background-secondary: #292929; }");
 	});
 });

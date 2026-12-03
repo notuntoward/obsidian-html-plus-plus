@@ -4,6 +4,7 @@ import { App, MarkdownView, SettingDefinitionGroup, TFile, type Editor, type Wor
 import { MockNotice } from "commons/testing/obsidian-mock";
 import { HtmlPlusPlusView } from "../src/view/html-view";
 import { AnnotationSuggest } from "../src/view/annotation-suggest";
+import { NoteDraftRecoveryModal, readNoteDrafts } from "../src/view/note-draft-recovery";
 
 function setEmptyViewRegistry(app: App): void {
 	Object.defineProperty(app, "viewRegistry", {
@@ -86,6 +87,75 @@ describe("HTML++ plugin", () => {
 		expect(registrations.protocolHandlers).toContain("html-plus-plus");
 	});
 
+	it("restores saved note drafts into their already open HTML++ views", async () => {
+		const app = new App();
+		setEmptyViewRegistry(app);
+		const file = Object.assign(new TFile(), { path: "page.html" });
+		const draft = { token: "draft-token", path: file.path, noteId: "1", text: "unsaved text" };
+		let storage: unknown = [draft];
+		vi.spyOn(app, "loadLocalStorage").mockImplementation(() => storage);
+		vi.spyOn(app, "saveLocalStorage").mockImplementation((_key, value) => { storage = value; });
+		Object.defineProperty(app.vault, "getAbstractFileByPath", {
+			configurable: true,
+			value: () => file,
+		});
+		const view = new HtmlPlusPlusView(app.workspace.getLeaf("tab"), {
+			settings: { linkTemplate: "{{link}}", debugLogging: false },
+		});
+		view.file = file;
+		const restore = vi.spyOn(view, "restoreUnsavedNoteDraft").mockResolvedValue();
+		Object.defineProperty(app.workspace, "getLeavesOfType", {
+			configurable: true,
+			value: () => [{ view } as unknown as WorkspaceLeaf],
+		});
+		const plugin = new HtmlPlusPlusPlugin(app, { id: "html-plus-plus", name: "HTML++" } as any);
+		await plugin.onload();
+		const command = (plugin as unknown as {
+			commands: Array<{ id: string; callback?: () => Promise<void> }>;
+		}).commands.find(({ id }) => id === "recover-note-drafts");
+
+		await command?.callback?.();
+
+		expect(restore).toHaveBeenCalledWith(draft);
+		expect(MockNotice.notices.map((notice: { message: string }) => notice.message)).toContain(
+			"Recovered and saved 1 unsaved note draft.",
+		);
+	});
+
+	it("does not choose between conflicting drafts for the same note", async () => {
+		const app = new App();
+		setEmptyViewRegistry(app);
+		const drafts = [
+			{ token: "draft-one", path: "page.html", noteId: "1", text: "first version" },
+			{ token: "draft-two", path: "page.html", noteId: "1", text: "second version" },
+		];
+		let storage: unknown = drafts;
+		vi.spyOn(app, "loadLocalStorage").mockImplementation(() => storage);
+		vi.spyOn(app, "saveLocalStorage").mockImplementation((_key, value) => { storage = value; });
+		const view = new HtmlPlusPlusView(app.workspace.getLeaf("tab"), {
+			settings: { linkTemplate: "{{link}}", debugLogging: false },
+		});
+		view.file = Object.assign(new TFile(), { path: "page.html" });
+		const restore = vi.spyOn(view, "restoreUnsavedNoteDraft").mockResolvedValue();
+		Object.defineProperty(app.workspace, "getLeavesOfType", {
+			configurable: true,
+			value: () => [{ view } as unknown as WorkspaceLeaf],
+		});
+		const openModal = vi.spyOn(NoteDraftRecoveryModal.prototype, "open").mockImplementation(() => {});
+		const plugin = new HtmlPlusPlusPlugin(app, { id: "html-plus-plus", name: "HTML++" } as any);
+		await plugin.onload();
+		const command = (plugin as unknown as {
+			commands: Array<{ id: string; callback?: () => Promise<void> }>;
+		}).commands.find(({ id }) => id === "recover-note-drafts");
+
+		await command?.callback?.();
+
+		expect(restore).not.toHaveBeenCalled();
+		expect(readNoteDrafts(app)).toEqual(drafts);
+		expect(openModal).toHaveBeenCalledOnce();
+		openModal.mockRestore();
+	});
+
 	it.each(["html", "htm"])("does not register a conflicting .%s extension", async (extension) => {
 		const app = new App();
 		Object.defineProperty(app, "viewRegistry", {
@@ -151,7 +221,7 @@ describe("HTML++ plugin", () => {
 		expect(openFind).toHaveBeenCalledOnce();
 	});
 
-	it("offers annotation undo only in an HTML++ view", async () => {
+	it("offers annotation undo and redo only in an HTML++ view", async () => {
 		const app = new App();
 		setEmptyViewRegistry(app);
 		const view = new HtmlPlusPlusView(
@@ -159,6 +229,7 @@ describe("HTML++ plugin", () => {
 			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
 		);
 		const undo = vi.spyOn(view, "undoLastAnnotationWrite").mockResolvedValue();
+		const redo = vi.spyOn(view, "redoLastAnnotationWrite").mockResolvedValue();
 		let activeView: HtmlPlusPlusView | null = null;
 		Object.defineProperty(app.workspace, "getActiveViewOfType", {
 			configurable: true,
@@ -170,16 +241,23 @@ describe("HTML++ plugin", () => {
 			minAppVersion: "1.14.0", description: "Test plugin",
 		});
 		await plugin.onload();
-		const command = (plugin as unknown as {
+		const commands = (plugin as unknown as {
 			commands: Array<{ id: string; checkCallback?: (checking: boolean) => boolean }>;
-		}).commands.find(({ id }) => id === "undo-annotation-write");
+		}).commands;
+		const undoCommand = commands.find(({ id }) => id === "undo-annotation-write");
+		const redoCommand = commands.find(({ id }) => id === "redo-annotation-write");
 
-		expect(command?.checkCallback?.(true)).toBe(false);
+		expect(undoCommand?.checkCallback?.(true)).toBe(false);
+		expect(redoCommand?.checkCallback?.(true)).toBe(false);
 		activeView = view;
-		expect(command?.checkCallback?.(true)).toBe(true);
+		expect(undoCommand?.checkCallback?.(true)).toBe(true);
+		expect(redoCommand?.checkCallback?.(true)).toBe(true);
 		expect(undo).not.toHaveBeenCalled();
-		expect(command?.checkCallback?.(false)).toBe(true);
+		expect(redo).not.toHaveBeenCalled();
+		expect(undoCommand?.checkCallback?.(false)).toBe(true);
+		expect(redoCommand?.checkCallback?.(false)).toBe(true);
 		expect(undo).toHaveBeenCalledOnce();
+		expect(redo).toHaveBeenCalledOnce();
 	});
 
 	it("routes assignable annotation commands to the active HTML view", async () => {
@@ -189,7 +267,6 @@ describe("HTML++ plugin", () => {
 			settings: { linkTemplate: "{{link}}", debugLogging: false },
 		});
 		const highlight = vi.spyOn(view, "highlightSelection").mockResolvedValue();
-		const copy = vi.spyOn(view, "copySelectionLink").mockResolvedValue();
 		const navigate = vi.spyOn(view, "navigateAnnotation").mockImplementation(() => {});
 		let activeView: HtmlPlusPlusView | null = null;
 		Object.defineProperty(app.workspace, "getActiveViewOfType", { value: () => activeView });
@@ -210,11 +287,9 @@ describe("HTML++ plugin", () => {
 		expect(highlight).not.toHaveBeenCalled();
 		invoke("highlight-selection-blue", false);
 		invoke("highlight-selection-default", false);
-		invoke("copy-selection-link", false);
 		invoke("next-annotation", false);
 		invoke("previous-annotation", false);
 		expect(highlight.mock.calls).toEqual([["blue"], ["green"]]);
-		expect(copy).toHaveBeenCalledOnce();
 		expect(navigate.mock.calls).toEqual([["next"], ["previous"]]);
 	});
 

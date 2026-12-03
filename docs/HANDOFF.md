@@ -1,10 +1,134 @@
 # HTML++ handoff
 
-## Next session — Phase 10
+## Next session — finish Phase 10b
+
+Read Phase 10 and its "User decisions (2026-12-02)" in
+[RECOVERY_PLAN.md](./RECOVERY_PLAN.md). Work on branch `commons-adoption`.
+Decisions are already made, so no confirmation is needed for these tasks:
+
+1. **Remove the write switch.** Delete `ANNOTATION_WRITES_READY` in
+   `src/view/html-view.ts`, the `EDITOR_UNAVAILABLE` paths and the
+   `editorMode` field that mirrors it. Snapshots are always writable, and
+   there is no read-only setting. Update the tests that cover "editing
+   unavailable", plus `AGENTS.md` ("Selection links versus annotation
+   editing") and the README.
+2. **Use SingleFile's note controller.** Replace HTML++'s note controls
+   (`installNoteControls`, `refreshNoteControls`, `beginNoteMove`,
+   `bringNoteIntoReach`, the Close/Delete/Move text buttons and the
+   `collapsedNotes` state) with single-file-core's `core/notes.js` behavior:
+   add, drag/anchor, reflow, collapse and remove. Convert its DOM results into
+   reversible byte patches (`src/view/annotation-patches.ts`) so that
+   undo/redo, the history limits and draft recovery keep working. The look
+   should stay consistent with stock Obsidian. Keep these regression tests
+   passing:
+   - the note-reach test in `tests/playwright/annotation-editor-flow.spec.ts`;
+   - the mixed note/highlight undo test, the blank-frame sampling and the
+     copy-after-undo check in `tests/obsidian-app/plugin.spec.ts`;
+   - the note theme screenshots.
+3. **Ask the user to accept** the undo-capacity dialog visually and the whole
+   Phase 10 interaction (main window and pop-out). Phase 11 follows.
+
+Known facts:
+- Undo history is in memory only and is lost on plugin reload.
+- A re-render of the user's 2.4 MB test file takes about 1.5 s.
+- The real-Obsidian Ctrl+C test now runs by default.
+
+## Notes stay within reach
+
+- A note could be dragged above or left of the page. Its Move and Close controls were then unreachable, so it could not be moved back or closed.
+- `beginNoteMove` now limits the drag using `noteMoveBounds`, which keeps the note's control row inside the document's scroll area.
+- `bringNoteIntoReach` runs when note controls are installed. If a saved note is out of reach, it shifts the displayed position and `data-note-offset-x/y` without writing the file. The corrected position is saved the next time the note is moved.
+- Browser regression test: "notes cannot be dragged out of reach, and notes saved out of reach are brought back". Without the change, a dragged note ended up at left -2994px.
+
+## Re-renders no longer blank the snapshot
+
+- Every annotation write, undo and redo re-renders the snapshot. Replacing the visible iframe's `srcdoc` blanked and repainted the whole view, so each undo flashed the entire screen.
+- Re-renders of the same file now load into a hidden `.hpp-frame-pending` iframe sized like the visible one. When it loads it is initialized, scrolled, swapped in and given focus if the old frame had it. A newer render replaces an unfinished pending frame and keeps its scroll target. `waitForFrameReady` uses a waiter list, so it no longer depends on the frame element.
+- Test locators target `.hpp-frame` or exclude `.hpp-frame-pending`. `openSnapshot` waits for the frame to be ready, because reopening the same file goes through the pending path.
+- Real-Obsidian regression: the mixed-undo test samples the visible frame on every animation frame (one blank sample without the change). It also checks that Ctrl+C copies a mouse selection after undo.
+- The Ctrl+C test ("copies selected snapshot text despite a conflicting Ctrl+C command") used to be skipped unless `HPP_TEST_CLIPBOARD=1`. It now runs by default and restores the clipboard. The user's report that Ctrl+C failed after undo has not been reproduced: a real key event in their session copied correctly.
+- commons: the test mock now polyfills `setCssProps`.
+
+## Rapid undo/redo presses are queued
+
+- Undo/redo pressed while a restore was still writing or re-rendering used to be dropped with a brief "still restoring" notice. On a large snapshot (about 1.5 s per re-render) quick Ctrl+Z presses therefore left earlier notes and highlights in the file, which looked like undo had stopped working.
+- Presses are now queued and applied in order; the restore writes run back to back and the snapshot re-renders once at the end. One progress notice shows how many steps remain.
+- Real-Obsidian regression: "undoing mixed note and highlight edits restores the original snapshot" (fails with five rapid undos leaving four entries without the queue).
+
+## New notes use SingleFile's markup
+
+- `patchNewNote` now builds the note with SingleFile's own `addNote()` (single-file-core `core/notes.js`) in an unrendered scratch document and serializes its shadow root as a declarative template. The hand-written HTML++ note template is gone.
+- The old template put `z-index` on `:host`, which SingleFile's page reset (`single-file-note { all: initial !important }`) cancels, so those notes rendered under fixed page sidebars and clicks reached links beneath them. The view's note CSS now gives `.note` the stock z-index, so notes saved with the old template are clickable too.
+- The view's note CSS is injected into each note template before the snapshot is first painted, so a re-render after a write no longer flashes SingleFile's yellow note.
+- Remaining planned work: replace HTML++ note controls with SingleFile's `notes.js` controller.
+
+## Read mode removed
+
+At the user's request, the view no longer has a read mode. The **Edit
+annotations**/**Done editing** button, the `edit-html-annotations` command
+and `toggleEditorMode` are gone. `editorMode` now just mirrors
+`ANNOTATION_WRITES_READY`: when writes are enabled, choosing a highlight color
+saves a native highlight, and notes are always editable with Close, Delete
+and Move. The **Copy link to selection** command (`copy-selection-link`) and
+its temporary, write-free quote-link highlight were removed too; existing
+`#q=` links still navigate. Next, HTML++'s custom note controls are to be
+replaced by SingleFile's own `core/notes.js` controller (add, drag/anchor,
+reflow, collapse and remove), converting its DOM results into byte patches.
+
+## Note draft recovery correction
+
+The **Recover unsaved note drafts** command now opens or reuses each matching
+HTML++ snapshot and saves text back into the corresponding note. The
+local-storage recovery copy is retained if the guarded save fails.
+If the snapshot or note cannot be matched safely, the existing copyable
+recovery dialog remains as a fallback. This local-storage mechanism is separate
+from the in-memory annotation undo/redo history.
+
+## Phase 10a record
 
 Phases 8 and 9 are complete. [RECOVERY_PLAN.md](./RECOVERY_PLAN.md) contains
-the revised Phases 9–18; begin Phase 10 with its undo/redo contract and the
-explicit interaction/migration decisions before changing annotation behavior.
+the revised Phases 9–18. Phase 10a's shared, bounded in-memory undo/redo
+contract is implemented and validated below.
+
+### Undo-memory and shortcut correction
+
+The original history entries retained complete before/after HTML strings, so
+two small edits to a multi-megabyte snapshot could exceed the 16 MiB cap. They
+now retain the exact reversible byte patches generated by each annotation
+mutation. The snapshot view handles Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z and Ctrl/Cmd+Y;
+editable note controls are excluded so their native text undo remains intact.
+Focused regression coverage includes a 2.4 MB document with two tiny edits,
+multi-patch offset reversal, and browser-driven keyboard undo/redo.
+
+### Phase 10a — undo/redo foundation
+
+Undo/redo history is shared by open views of the same `TFile` identity,
+including pop-outs; same-file writes are serialized. New edits invalidate redo.
+History is held only in memory, cleared when the final view closes, and cleared
+on an external source change. Restores verify exact source contents before
+writing. Unsaved note drafts in other views block edits, and native undo inside
+note inputs remains untouched.
+
+History retains changed byte patches and is limited to 10 edits per snapshot
+and an estimated 16 MiB across HTML++ history. A capacity modal reports
+current and incoming memory, counts affected undo/redo steps, and the
+reductions for minimum eviction versus clearing all history. A single
+oversized edit can only be saved after an explicit choice to clear history; it
+is then not undoable. The existing
+`undo-annotation-write` command ID is retained for existing hotkeys; redo uses
+the new `redo-annotation-write` command.
+
+Validation after the memory fix: `npm run build` passed (lint, community
+review, typecheck, README check, 23 unit files / 205 tests, and bundle);
+`npm run test:browser` passed 58 tests. The disposable Obsidian suite excluding
+one clipboard-hotkey spec passed 34 tests with five existing opt-in skips,
+including real-Obsidian shortcut coverage and the main-window/pop-out shared
+history integration. The full
+Obsidian suite still has that clipboard-hotkey failure: it returns a filesystem
+path rather than the expected selected text, and it reproduces when run alone.
+`npm run verify -- "The annotation change could not be recorded safely for
+undo."` verified the rebuilt `main.js`. The capacity dialog still needs a
+visual acceptance check in Obsidian.
 
 ### Phase 9 live check — passed
 
@@ -37,19 +161,32 @@ tests. Saver's `npm run check`, `npm test` (58 files / 1,035 tests), and
 `npm run test:browser` (11 tests) passed earlier on the unchanged Saver
 baseline above. The focused harness-safety test passed one test.
 
-The full `npm run test:obsidian` run also passed the Saver integration spec,
-but exposed a separate order-dependent failure in the existing capture-folder
-picker test: it passes alone, but the suggestion is absent after earlier tests
-in `plugin.spec.ts`. The serial file stopped there, so later tests in that
-file did not run. This did not affect the Phase 9 check and is not represented
-as a passing full suite.
+The initial full `npm run test:obsidian` run passed the Saver integration spec,
+but stopped at an order-dependent capture-folder picker assertion. This was
+resolved on 2026-12-02 without runtime or commons changes:
 
-Later phases require decisions before implementation, especially the default
-highlighting style and migration, the undo/redo contract, destructive deletion
-with notes, and the element-capture feasibility spike. The existing edit-mode
-behavior and instructions remain in force until Phase 10 changes them. This
-phase changed no `src/` runtime inputs; `npm run build` regenerated the root
-`main.js`.
+- A read-only probe found the native suggestions in the main vault page while
+  the input was in the separate Settings page. The test now finds the visible
+  suggestion across the browser context's pages, matching the existing modal
+  discovery pattern.
+- The test waits for Settings to finish closing before opening the capture
+  dialog, avoiding a race with the closing Settings window.
+- Once later tests could run, Find's layout assertion matched bars in six
+  retained tabs. It now targets the explicitly marked snapshot view.
+
+The five-test capture-settings sequence passed three consecutive runs (15
+tests). The final `npm run test:obsidian` passed 33 tests with five existing
+opt-in skips: supplied-snapshot navigation, cross-origin image and iframe
+capture, supplied-URL capture, and system-clipboard replacement. `npm run check`
+passed. The real-Obsidian spec is outside the configured ESLint scope; a direct
+lint attempt reported it as ignored, not validated. No source or build inputs
+changed, so the existing root bundle was reused.
+
+The Phase 10a undo/redo contract is now selected and implemented. Later phases
+still need decisions before implementation, especially Phase 10b's default
+highlight style and settings/command migration, destructive deletion with
+notes, and the element-capture feasibility spike. The existing edit-mode
+behavior and instructions remain in force until Phase 10b changes them.
 
 Deferred work includes iframe capture and rendering, animation support, and
 secure capture of cross-origin resources. New-capture round trips through the

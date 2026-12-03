@@ -1,17 +1,17 @@
 # HTML++
 
-HTML++ opens `.html` and `.htm` files in a native Obsidian view. It renders a sanitized copy in a sandboxed frame and lets you create quote-anchored Obsidian links with temporary highlights in the viewer.
+HTML++ opens `.html` and `.htm` files in a native Obsidian view. It renders a sanitized copy in a sandboxed frame and lets you save SingleFile-compatible highlights and notes and link to them from Obsidian notes.
 
 ## Current scope
 
 - HTML and embedded CSS are rendered in an iframe without script permission. Active scripts and remote resources are blocked.
 - In-page section links work inside the snapshot. Saved Plotly SVG charts are made responsive where possible, but JavaScript-dependent controls and animations do not run.
-- Selecting text exposes four highlight colors. Choosing one copies an Obsidian link with an exact quote and context anchor; the highlight is only shown in the current viewer and does not modify the HTML file.
-- For snapshots outside the vault, copied selection links use an HTML++ Obsidian URI and include the absolute file path. They require HTML++ to be enabled; Obsidian cannot update them when the external file moves or provide normal backlink previews for them.
-- Markdown links to an HTML snapshot show matching quote highlights when the snapshot is open. Backlinks are discovered from indexed Markdown links.
+- Selecting text exposes four highlight colors. Choosing one saves a highlight in the snapshot and copies an Obsidian link to it.
+- For snapshots outside the vault, copied annotation links use an HTML++ Obsidian URI and include the absolute file path. They require HTML++ to be enabled; Obsidian cannot update them when the external file moves or provide normal backlink previews for them.
+- Markdown links to an HTML snapshot show matching highlights when the snapshot is open. Existing quote links (`#q=...`) still open and highlight their passage. Backlinks are discovered from indexed Markdown links.
 - Use the view header's **Toggle annotations and backlinks** action or command to browse, filter, jump to, and drag links for annotations and backlinks. Missing native marks appear as orphans; a matching quote is only a candidate and never recreates a deleted mark. Ambiguous or unresolved candidates cannot be dragged.
 - In a Markdown editor, at `[[page.html#`, run **Insert annotation link** to choose active annotations cached from snapshots previously opened on this device. Double-clicking a backlink highlight opens its source; overlapping sources offer a choice.
-- The color-specific and default **Highlight selection**, **Copy link to selection**, and **Next/Previous saved annotation** commands can be assigned Obsidian hotkeys. Assigned shortcuts work from the view header and while keyboard focus is inside the snapshot, including in pop-out windows. Color commands follow the current edit mode; copying a selection always creates a read-only quote link. Navigation visits saved highlights and anchored notes in document order and wraps at either end.
+- The color-specific and default **Highlight selection** and **Next/Previous saved annotation** commands can be assigned Obsidian hotkeys. Assigned shortcuts work from the view header and while keyboard focus is inside the snapshot, including in pop-out windows. Navigation visits saved highlights and anchored notes in document order and wraps at either end.
 - Embed an annotation with `![[page.html#hl=...]]` or a quote link to display its text and an **Open annotation** button in reading and Live Preview modes.
 - Opening an annotation link briefly fades a translucent theme-accent highlight over its target; with reduced motion enabled, it stays steady until it clears.
 - Annotation previews identify their target and offer an open button that reuses an existing tab when possible, preferring the current window; a backlink preview also identifies the referring Markdown link.
@@ -20,15 +20,15 @@ HTML++ opens `.html` and `.htm` files in a native Obsidian view. It renders a sa
 
 ## Edit SingleFile annotations
 
-Choose **Edit annotations** to enable writes to supported snapshots. Selecting text and choosing a color saves a SingleFile-compatible highlight and copies its annotation link. Right-click a highlight in edit mode to recolor it, add or edit an attached note, copy its link, or delete it. Outside edit mode, selection links remain temporary and do not modify the snapshot.
+Supported snapshots are always editable; there is no separate read mode. Selecting text and choosing a color saves a SingleFile-compatible highlight and copies its annotation link. Use **Add note** to add a note. Right-click a highlight to recolor it, add or edit an attached note, copy its link, or delete it.
 
 In HTML++ settings, choose a default highlight color and a plain link, quote and link, HTML callout, or custom link template.
 
-The guarded editor keeps unsaved note text in vault-specific local storage so it can be recovered after a failed save or closing a view. Use **Recover unsaved note drafts** to copy it; remove a recovery copy only after it is no longer needed. If local storage fails, HTML++ warns and offers the current draft in a recovery dialog instead.
+The guarded editor keeps unsaved note text in vault-specific local storage so it can be recovered after a failed save or closing a view. **Recover unsaved note drafts** opens the matching snapshot and saves each draft back into its note. The recovery copy is retained if automatic saving fails. If the snapshot or note cannot be matched safely, HTML++ opens a copyable recovery dialog instead.
 
-In the HTML++ view, note panels follow the Obsidian theme without changing the saved snapshot.
+In the HTML++ view, note panels follow the Obsidian theme without changing the saved snapshot. New notes appear near the top-left of the part of the page you are viewing, offset from any note already there, and the page keeps its scroll position after each annotation edit. **Close** collapses a note to an **Open note** button; reopening it restores the note. **Delete** removes it and **Move** drags it.
 
-The **Undo last annotation write** command covers the last changed write in the current view. Its history is cleared when the snapshot is reopened or externally reloaded; it refuses to overwrite a changed file.
+Use **Undo annotation edit** and **Redo annotation edit** for recent writes. In the snapshot, Ctrl/Cmd+Z undoes and Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y redoes; text editing inside note inputs keeps its native undo behavior. A notice shows while the snapshot is being restored. Existing undo hotkeys are preserved; **Redo annotation edit** is a new command. History stores reversible annotation patches rather than whole HTML snapshots, so small edits to large snapshots use memory proportional to the changed bytes. History is shared across open views and pop-outs of the same snapshot, stays in memory, and is cleared when the last view closes, the plugin reloads, or an external file change makes restoration unsafe. It is limited to 10 edits per snapshot and about 16 MiB across HTML++ history. Before an edit exceeds either limit, HTML++ explains how much memory and how many undo steps each cleanup choice would remove. An edit larger than the entire limit can be saved only after clearing existing history, and it will not be undoable. Unsaved note drafts remain separately recoverable.
 
 ## Search
 

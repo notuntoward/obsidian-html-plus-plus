@@ -4,7 +4,7 @@ import { buildAnnotationSubpath } from "commons/links";
 import { MockMenu, MockNotice } from "commons/testing/obsidian-mock";
 import { createTextQuoteSelector } from "commons/text-anchor";
 import * as workspace from "commons/workspace";
-import { forwardIframeKeydown, HtmlPlusPlusView } from "../../src/view/html-view";
+import { annotationHistoryShortcut, forwardIframeKeydown, HtmlPlusPlusView } from "../../src/view/html-view";
 import { createDocumentTextIndex } from "../../src/view/document-text";
 import { resolveSubpathRange, targetHighlightColor } from "../../src/view/navigation";
 
@@ -155,6 +155,49 @@ describe("HTML++ quote navigation", () => {
 		expect(forwardIframeKeydown(popout, event)).toBe(false);
 	});
 
+	it.each([
+		["Control+z", "undo"],
+		["Meta+z", "undo"],
+		["Control+Shift+z", "redo"],
+		["Meta+Shift+z", "redo"],
+		["Control+y", "redo"],
+	] as const)("maps %s to annotation history without overriding note input undo", (key, action) => {
+		const event = new KeyboardEvent("keydown", {
+			key: key.endsWith("y") ? "y" : "z",
+			ctrlKey: key.startsWith("Control"),
+			metaKey: key.startsWith("Meta"),
+			shiftKey: key.includes("Shift"),
+		});
+		expect(annotationHistoryShortcut(event)).toBe(action);
+
+		const textarea = document.createElement("textarea");
+		let inputAction: string | undefined;
+		textarea.addEventListener("keydown", (inputEvent) => {
+			inputAction = annotationHistoryShortcut(inputEvent as KeyboardEvent);
+		});
+		textarea.dispatchEvent(event);
+		expect(inputAction).toBeUndefined();
+	});
+
+	it("preserves native undo in a note textarea retargeted through shadow DOM", () => {
+		const note = document.createElement("single-file-note");
+		const textarea = note.attachShadow({ mode: "open" }).appendChild(document.createElement("textarea"));
+		document.body.append(note);
+		let action: string | undefined;
+		document.addEventListener("keydown", (event) => {
+			action = annotationHistoryShortcut(event as KeyboardEvent);
+		}, { once: true });
+		const event = new KeyboardEvent("keydown", {
+			key: "z", ctrlKey: true, bubbles: true, composed: true,
+		});
+
+		textarea.dispatchEvent(event);
+
+		expect(event.target).toBe(note);
+		expect(action).toBeUndefined();
+		note.remove();
+	});
+
 	it("resolves the flash accent from the host's pop-out window", () => {
 		const popout = document.implementation.createHTMLDocument("pop-out");
 		const host = popout.createElement("div");
@@ -215,63 +258,20 @@ describe("HTML++ quote navigation", () => {
 		expect(resolveSubpathRange(index, "#q=missing&p=&s=")).toBeNull();
 	});
 
-	it("does not highlight a selection when the link template is invalid", async () => {
-		const view = new HtmlPlusPlusView(
-			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{unknown}}", debugLogging: false } },
-		);
-		const text = document.createTextNode("phrase");
-		const range = document.createRange();
-		range.selectNodeContents(text);
-		view.file = new TFile();
-		view.file.path = "page.html";
-		view["selectedRange"] = range;
-		view["selectedQuote"] = { exact: "phrase", prefix: "", suffix: "" };
-		const highlight = vi.fn();
-		view["setHighlight"] = highlight;
-		MockNotice.notices.length = 0;
-
-		await view["createSelectionLink"]("blue");
-
-		expect(highlight).not.toHaveBeenCalled();
-		expect(MockNotice.notices.map((notice: { message: string }) => notice.message))
-			.toEqual([expect.stringContaining("could not render the link template")]);
-	});
-
-	it("copies selected text read-only in editor mode using the configured default color", async () => {
-		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
-			settings: { linkTemplate: "{{link}}", debugLogging: false, defaultHighlightColor: "green" },
-		});
-		view["editorMode"] = true;
-		view["selectedRange"] = document.createRange();
-		view["selectedQuote"] = { exact: "phrase", prefix: "", suffix: "" };
-		const copy = vi.fn(view["createSelectionLink"]).mockImplementation(async () => {});
-		const save = vi.fn(view["addNativeSelectionHighlight"]).mockImplementation(async () => {});
-		view["createSelectionLink"] = copy;
-		view["addNativeSelectionHighlight"] = save;
-		await view.copySelectionLink();
-		expect(copy).toHaveBeenCalledWith("green");
-		expect(save).not.toHaveBeenCalled();
-	});
-
-	it("routes the color action according to edit mode and reports a missing selection", async () => {
+	it("saves a native highlight for a color choice and reports a missing selection", async () => {
 		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
 			settings: { linkTemplate: "{{link}}", debugLogging: false },
 		});
-		const copy = vi.fn(view["createSelectionLink"]).mockImplementation(async () => {});
 		const save = vi.fn(view["addNativeSelectionHighlight"]).mockImplementation(async () => {});
-		view["createSelectionLink"] = copy;
 		view["addNativeSelectionHighlight"] = save;
 		MockNotice.notices.length = 0;
 		await view.highlightSelection("pink");
 		expect(MockNotice.notices.map((notice: { message: string }) => notice.message))
 			.toContain("Select text in the HTML snapshot first.");
+		expect(save).not.toHaveBeenCalled();
 		view["selectedRange"] = document.createRange();
 		view["selectedQuote"] = { exact: "phrase", prefix: "", suffix: "" };
-		await view.highlightSelection("pink");
-		view["editorMode"] = true;
 		await view.highlightSelection("blue");
-		expect(copy).toHaveBeenCalledWith("pink");
 		expect(save).toHaveBeenCalledWith("blue");
 	});
 

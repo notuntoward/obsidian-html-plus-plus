@@ -28,7 +28,7 @@ import { openExternalAnnotation } from "./view/external-link";
 import { registerHtmlHoverPreviews } from "./view/hover-preview";
 import { AnnotationSuggest } from "./view/annotation-suggest";
 import { registerAnnotationEmbeds } from "./view/annotation-embed";
-import { NoteDraftRecoveryModal, readNoteDrafts } from "./view/note-draft-recovery";
+import { NoteDraftRecoveryModal, readNoteDrafts, removeNoteDraft, type NoteDraft } from "./view/note-draft-recovery";
 
 const VIEW_TYPE = "html-plus-plus";
 
@@ -64,7 +64,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		await this.loadSettings();
 		try {
 			if (readNoteDrafts(this.app).length) {
-				new Notice("HTML++ has unsaved note drafts. Use the Recover unsaved note drafts command to copy them.", 0);
+				new Notice("HTML++ has unsaved note drafts. Use Recover unsaved note drafts to restore them to their notes.", 0);
 			}
 		} catch (error) {
 			new Notice("HTML++ could not read saved note drafts: " + String(error), 0);
@@ -74,7 +74,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		this.addCommand({
 			id: "recover-note-drafts",
 			name: "Recover unsaved note drafts",
-			callback: () => new NoteDraftRecoveryModal(this.app).open(),
+			callback: () => this.recoverNoteDrafts(),
 		});
 		this.addCommand({
 			id: "insert-annotation-link",
@@ -108,16 +108,6 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				return true;
 			},
 		});
-		this.addCommand({
-			id: "edit-html-annotations",
-			name: "Toggle SingleFile annotation editor",
-			checkCallback: (checking) => {
-				const view = this.app.workspace.getActiveViewOfType(HtmlPlusPlusView);
-				if (!view) return false;
-				if (!checking) view.toggleEditorMode();
-				return true;
-			},
-		});
 		for (const color of HIGHLIGHT_PALETTE) {
 			this.addCommand({
 				id: `highlight-selection-${color.name}`,
@@ -140,16 +130,6 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				return true;
 			},
 		});
-		this.addCommand({
-			id: "copy-selection-link",
-			name: "Copy link to selection",
-			checkCallback: (checking) => {
-				const view = this.app.workspace.getActiveViewOfType(HtmlPlusPlusView);
-				if (!view) return false;
-				if (!checking) void view.copySelectionLink();
-				return true;
-			},
-		});
 		for (const direction of ["next", "previous"] as const) {
 			this.addCommand({
 				id: `${direction}-annotation`,
@@ -164,11 +144,21 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		}
 		this.addCommand({
 			id: "undo-annotation-write",
-			name: "Undo last annotation write",
+			name: "Undo annotation edit",
 			checkCallback: (checking) => {
 				const view = this.app.workspace.getActiveViewOfType(HtmlPlusPlusView);
 				if (!view) return false;
 				if (!checking) void view.undoLastAnnotationWrite();
+				return true;
+			},
+		});
+		this.addCommand({
+			id: "redo-annotation-write",
+			name: "Redo annotation edit",
+			checkCallback: (checking) => {
+				const view = this.app.workspace.getActiveViewOfType(HtmlPlusPlusView);
+				if (!view) return false;
+				if (!checking) void view.redoLastAnnotationWrite();
 				return true;
 			},
 		});
@@ -303,6 +293,69 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			frontmatter["source"] = url.toString();
 			frontmatter["captured"] = new Date().toISOString();
 		});
+	}
+
+	private async recoverNoteDrafts(): Promise<void> {
+		let drafts: NoteDraft[];
+		try {
+			drafts = readNoteDrafts(this.app);
+		} catch (error) {
+			new Notice("HTML++ could not read saved note drafts: " + String(error), 0);
+			return;
+		}
+		if (!drafts.length) {
+			new Notice("There are no saved HTML++ note drafts to restore.");
+			return;
+		}
+
+		let restored = 0;
+		const unresolved: NoteDraft[] = [];
+		const byNote = new Map<string, NoteDraft[]>();
+		for (const draft of drafts) {
+			const key = JSON.stringify([draft.path, draft.noteId]);
+			byNote.set(key, [...(byNote.get(key) ?? []), draft]);
+		}
+		for (const draftsForNote of byNote.values()) {
+			if (new Set(draftsForNote.map((draft) => draft.text)).size > 1) {
+				unresolved.push(...draftsForNote);
+				new Notice(`HTML++ found conflicting saved drafts for note ${draftsForNote[0].noteId} in ${draftsForNote[0].path}.`);
+				continue;
+			}
+			const draft = draftsForNote[0];
+			try {
+				const file = this.app.vault.getAbstractFileByPath(draft.path);
+				if (!(file instanceof TFile)) throw new Error("The snapshot file no longer exists.");
+				let view = this.findHtmlView(draft.path);
+				if (!view) {
+					await openFileInLeaf(this.app, file, { newLeaf: "tab", reuseExisting: true });
+					view = this.findHtmlView(draft.path);
+				}
+				if (!view) throw new Error("HTML++ could not open the snapshot view.");
+				await view.restoreUnsavedNoteDraft(draft);
+				restored++;
+				for (const duplicate of draftsForNote.slice(1)) {
+					try {
+						removeNoteDraft(this.app, duplicate.token, duplicate.text);
+					} catch (error) {
+						unresolved.push(duplicate);
+						new Notice(`HTML++ could not remove a duplicate recovery copy for note ${draft.noteId}: ${String(error)}`, 0);
+					}
+				}
+			} catch (error) {
+				unresolved.push(...draftsForNote);
+				new Notice(`HTML++ could not restore note ${draft.noteId} in ${draft.path}: ${String(error)}`, 0);
+			}
+		}
+		if (restored) {
+			new Notice(`Recovered and saved ${restored} unsaved note draft${restored === 1 ? "" : "s"}.`);
+		}
+		if (unresolved.length) new NoteDraftRecoveryModal(this.app, unresolved, false).open();
+	}
+
+	private findHtmlView(path: string): HtmlPlusPlusView | undefined {
+		return this.app.workspace.getLeavesOfType(VIEW_TYPE)
+			.map((leaf) => leaf.view)
+			.find((view): view is HtmlPlusPlusView => view instanceof HtmlPlusPlusView && view.file?.path === path);
 	}
 
 	private cancelCapture(): void {

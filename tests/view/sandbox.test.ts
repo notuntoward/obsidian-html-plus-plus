@@ -24,6 +24,14 @@ describe("HTML++ sandbox document preparation", () => {
 			.toBeNull();
 	});
 
+	it("styles SingleFile notes inside their shadow templates before first paint", () => {
+		const source = '<html><body><single-file-note data-note-id="1"><template shadowrootmode="open"><style>.note{background:#ffff7c}</style><div class="note"></div></template></single-file-note></body></html>';
+		const html = createSandboxedDocumentHtml(source, "page.html", window.DOMParser, () => null, ".note { color: red; }") ?? "";
+		const template = new DOMParser().parseFromString(html, "text/html").querySelector("template");
+
+		expect(template?.content.querySelector("style:last-of-type")?.textContent).toBe(".note { color: red; }");
+	});
+
 	it("removes refresh redirects from the display-only copy", () => {
 		const html = createSandboxedDocumentHtml(
 			'<html><head><meta http-equiv="Refresh" content="0;url=https://example.com"></head><body>page</body></html>',
