@@ -10,10 +10,13 @@ import { createServer } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { chromium, type Browser, type Page } from "@playwright/test";
+import { shouldReportMainVaultChanges } from "./harness-config";
 
 export const PLUGIN_ID = "html-plus-plus";
 const PLUGIN_DIR = "obsidian-html-plus-plus";
 const PLUGIN_FILES = ["main.js", "manifest.json", "styles.css"];
+const SAVER_PLUGIN_ID = "perplexity-saver";
+const SAVER_PLUGIN_DIR = "perplexity-saver";
 const REPO = path.resolve(__dirname, "..", "..");
 const VAULT_ID = "a1b2c3d4e5f60718";
 // Obsidian's own ResizeObserver warning, and Chromium reporting that the snapshot
@@ -24,6 +27,7 @@ export interface ObsidianRun {
 	page: Page;
 	vault: string;
 	linkMode: string;
+	saverPort?: number;
 	errors: string[];
 	close(): Promise<void>;
 }
@@ -59,12 +63,20 @@ function assertInsideTemp(target: string): void {
 // Same layout as the user's Main vault (plugin files point at this checkout),
 // but only the loaded files are linked, so the instance's data.json stays in
 // the temporary vault instead of the repository Main shares.
-function linkPluginFiles(pluginDir: string, repo = REPO): string {
+function linkPluginFiles(pluginDir: string, repo = REPO, serverPort?: number): string {
 	const modes = new Set<string>();
 	for (const name of PLUGIN_FILES) {
 		const source = path.join(repo, name);
 		if (!fs.existsSync(source)) throw new Error(`${source} is missing; run npm run bundle first.`);
 		const target = path.join(pluginDir, name);
+		if (name === "main.js" && serverPort !== undefined) {
+			const bundle = fs.readFileSync(source, "utf8");
+			const matches = [...bundle.matchAll(/([A-Za-z_$][\w$]*)=27124(?=;)/g)];
+			if (matches.length !== 1) throw new Error(`Expected one bundled Saver HTTP port, found ${matches.length}.`);
+			fs.writeFileSync(target, bundle.replace(matches[0][0], `${matches[0][1]}=${serverPort}`));
+			modes.add("temporary-port-remap");
+			continue;
+		}
 		try {
 			fs.symlinkSync(source, target, "file");
 			modes.add("symlink");
@@ -201,14 +213,14 @@ function compileHiddenDesktopLauncher(root: string): string {
 	return exe;
 }
 
-export async function launchObsidian(options: { incrementalSearchRepo?: string } = {}): Promise<ObsidianRun> {
+export async function launchObsidian(options: { incrementalSearchRepo?: string; perplexitySaverRepo?: string } = {}): Promise<ObsidianRun> {
 	const userConfigDir = realUserData();
 	const userConfig = userConfigDir ? path.join(userConfigDir, "obsidian.json") : null;
 	const userConfigHash = userConfig ? fileHash(userConfig) : null;
-	const mainVault = process.env.HPP_REPORT_MAIN_CHANGES === "1" ? mainVaultPath(userConfigDir) : null;
+	const mainVault = shouldReportMainVaultChanges(process.env) ? mainVaultPath(userConfigDir) : null;
 	const mainWarning = checkMainLink(mainVault);
 	if (mainWarning) console.warn(`[obsidian-app] ${mainWarning}`);
-	const mainBefore = process.env.HPP_REPORT_MAIN_CHANGES === "1" && mainVault ? snapshotFiles(mainVault) : null;
+	const mainBefore = shouldReportMainVaultChanges(process.env) && mainVault ? snapshotFiles(mainVault) : null;
 
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "hpp-obsidian-"));
 	assertInsideTemp(root);
@@ -222,6 +234,13 @@ export async function launchObsidian(options: { incrementalSearchRepo?: string }
 		const pluginDir = path.join(vault, ".obsidian", "plugins", "incremental-search");
 		fs.mkdirSync(pluginDir);
 		linkPluginFiles(pluginDir, options.incrementalSearchRepo);
+	}
+	const saverPort = options.perplexitySaverRepo ? await freePort() : undefined;
+	if (options.perplexitySaverRepo && saverPort !== undefined) {
+		const pluginDir = path.join(vault, ".obsidian", "plugins", SAVER_PLUGIN_DIR);
+		fs.mkdirSync(pluginDir);
+		linkPluginFiles(pluginDir, options.perplexitySaverRepo, saverPort);
+		fs.writeFileSync(path.join(pluginDir, "data.json"), JSON.stringify({ litNotesFolder: "lit" }));
 	}
 	fs.writeFileSync(path.join(userData, "obsidian.json"), JSON.stringify({ vaults: { [VAULT_ID]: { path: vault, ts: Date.now(), open: true } } }));
 	// Run the same app version as the user's Obsidian instead of the older installer copy.
@@ -292,7 +311,18 @@ export async function launchObsidian(options: { incrementalSearchRepo?: string }
 			await plugins.enablePluginAndSave(id);
 		}, PLUGIN_ID);
 		await waitFor("plugin load", () => page.evaluate((id) => !!(window as any).app.plugins.plugins[id], PLUGIN_ID), 15_000);
-		return { page, vault, linkMode, errors, close };
+		if (saverPort !== undefined) {
+			await page.evaluate(async (id) => {
+				const plugins = (window as any).app.plugins;
+				await plugins.enablePluginAndSave(id);
+			}, SAVER_PLUGIN_ID);
+			await waitFor("Saver plugin load", () => page.evaluate((id) => !!(window as any).app.plugins.plugins[id], SAVER_PLUGIN_ID), 15_000);
+			await waitFor("Saver lit-note listener", async () => {
+				const response = await fetch(`http://127.0.0.1:${saverPort}/lit-notes`).catch(() => null);
+				return response?.ok ? true : null;
+			}, 15_000);
+		}
+		return { page, vault, linkMode, ...(saverPort === undefined ? {} : { saverPort }), errors, close };
 	} catch (error) {
 		await close().catch(() => undefined);
 		throw error;

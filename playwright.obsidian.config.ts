@@ -4,6 +4,7 @@ import { defineConfig } from "@playwright/test";
 // Kept out of `test`, `test:browser` and `build` so commons consumer checks never launch Obsidian.
 export default defineConfig({
 	testDir: "./tests/obsidian-app",
+	testMatch: "**/*.spec.ts",
 	timeout: 90_000,
 	workers: 1,
 	fullyParallel: false,

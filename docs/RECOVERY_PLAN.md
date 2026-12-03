@@ -52,7 +52,7 @@ independently verified in Obsidian.
 | **Rudimentary in-view search** | Standalone Find uses Obsidian's Search current file command and has focused unit, browser and disposable-Obsidian coverage. The user accepted the revised Find bar layout. | Separate from Incremental Search; preserve its independent operation. See the handoff for remaining manual checks. |
 | Incremental Search adapter | Phase 6a repairs typing drift, layout collapse, match styling, live settings, nested/zoomed scrolling, cancel restoration and pop-out routing, merged match outlines and legibility-safe fills, with focused unit/browser and disposable-Obsidian coverage. | Accepted 2026-12-01; preserve basic Find independently. See the handoff. |
 | Capture new pages | Phase 7 replaced `single-file-cli` with a disposable desktop Electron webview and bundled `single-file-core`; a live throwaway-Obsidian capture and HTML++ reopen pass. Mobile and stock-editor/Zotero linked-attachment round trips remain unverified. | Accepted with limitations on 2026-12-02; do not claim full compatibility. Iframes are deferred. |
-| Saver integration | The original plan only permits narrow link-preservation tests and an optional off-by-default integration. The HTML link fixtures/tests are reported missing. | Later, and only within that narrow scope. |
+| Saver integration | Saver's S1 regression cases and the disposable real-Obsidian check cover `#hl=` and `#q=` attachment retargeting with HTML++ enabled and absent. With HTML++ enabled, both moved links opened the target and flashed. | Phases 8–9 complete; no Saver runtime change was needed. |
 | Zotero Companion work | Explicitly out of scope in the original plan. | Do not modify. |
 | AGPL release | License metadata and release assets declare AGPL-3.0-or-later and include SingleFile attribution. | Verify published assets and corresponding source before release; do not represent the current tree as release-ready. |
 
@@ -398,11 +398,11 @@ later work; proceed to Phase 8 without treating them as passed.
 
 ### Phase 8 — Narrow Saver check
 
-**Status:** in progress. Saver's original checkout and baseline were verified,
-and mocked regression tests cover both HTML++ fragments with the plugin
-registered as enabled and absent. Actual Obsidian behavior with Saver and
-HTML++ together and with HTML++ absent is not yet verified; see
-[HANDOFF.md](./HANDOFF.md). Keep this phase narrow.
+**Status:** complete on 2026-12-02. Saver's original checkout and baseline were
+verified; mocked regressions and a disposable real-Obsidian run cover both
+HTML++ fragments with the plugin enabled and absent. See [HANDOFF.md](./HANDOFF.md)
+for the live result and the temporary listener-port remap used to avoid the
+running Saver instance.
 
 **Do**
 
@@ -414,18 +414,305 @@ HTML++ together and with HTML++ absent is not yet verified; see
 - Run the required consumer checks only after the relevant upstream changes
   and HTML++ gates pass.
 
-**Exit:** affected repositories pass their required checks with HTML++ present
-and absent, including verification of actual Obsidian behavior; no unrelated
-consumer changes. Do not equate mocked plugin-registry states with a live
-integration check. The user plans to start Phase 9 in the next session; carry
-the unfinished live check forward rather than treating it as passed or blocking
-Phase 9 solely on that check.
+**Exit:** Saver's required checks pass at the recorded baseline, and actual
+Obsidian behavior with HTML++ enabled and absent is verified. No Saver runtime
+changes or unrelated consumer changes were needed.
 
 **Deferred until formal release preparation:** replace the local
 `file:../obsidian-commons` dependency with a released version, verify
 reproducible source dependencies, and check AGPL license, notice, metadata,
 release assets and compatibility claims. This is not a Phase 8 development
 gate. Do not release or tag HTML++ while its commons dependency uses `file:`.
+
+### Extension — Phases 9–18
+
+The user requested further phases and accepted the recommendations for
+revising the proposed extension on 2026-12-02. The phases below replace the
+draft extension as the roadmap. They do not establish that the proposed
+features already work or that every interaction detail and default has been
+approved. Settle the decisions called out below before implementing them.
+
+The intended direction is a single annotation workflow on safely writable
+snapshots, an explicit non-writing copy-link action, two selectable highlighting
+styles, and a minimal Obsidian-style toolbar. The familiar selection-popover
+behavior is the recommended migration default for existing users; confirm the
+default and migration before changing it. The current edit toggle, behavior,
+and `AGENTS.md` instructions remain authoritative until Phase 10 changes
+them. Keep the production write gate and per-format safety checks.
+
+For these phases:
+
+- Record the checkout, branch, baseline commit, scope, and relevant existing
+  evidence before editing. Reproduce a reported bug before fixing it. Use
+  targeted checks during iteration and run the applicable full build and
+  browser suite once at the exit gate, rather than repeating full suites at
+  both ends of every phase.
+- Verify PDF++ behavior against its source or documentation before claiming
+  parity. Verify undocumented Obsidian or Electron behavior in the target
+  runtime and fail closed when it is unavailable. Use commons for areas it
+  owns; make only justified, additive shared changes.
+- Preserve byte-identical no-op saves and the existing write, stale-file and
+  note-draft protections. Test relevant stock SingleFile fixtures. For new
+  HTML markup or a new destructive operation, require a stock SingleFile
+  open/edit/save and Zotero-open round trip before claiming compatibility.
+- Cover new behavior with focused unit and/or browser tests. Check affected
+  interactive behavior in both themes and in pop-outs; keep accepted screenshot
+  baselines until the user accepts a visual change. Use real Obsidian checks
+  where automation cannot establish the behavior, and record what was and was
+  not verified. Request user approval for behavior and visual changes.
+- When runtime inputs change, build and verify the actual root `main.js` and
+  record the checks and artifact identity in the handoff. Preserve the existing
+  viewer sandbox; never enable scripts or privileged network access in it to
+  make a feature work.
+- Phases 8–9 are complete. Do not re-run the Saver live check unless relevant
+  source or build inputs change.
+
+#### Phase 9 — Live Saver check
+
+This phase closed only the unfinished Phase 8 check. In a disposable vault with
+synthetic snapshots, exercise Saver's HTML attachment retargeting with
+`[[x.html#hl=...]]` and `[[x.html#q=...]]`, with HTML++ enabled and absent.
+Verify both fragments survive; with HTML++ enabled, verify the links open the
+intended target and flash. Fix only demonstrated failures in the narrow Saver
+scope and add regression coverage.
+
+The HTML++ disposable harness calls `mainVaultPath` only when
+`HPP_REPORT_MAIN_CHANGES=1`; `checkMainLink` returns without inspecting a path
+when none is supplied. This default was verified with a focused test. The live
+run did not inspect or modify the user's vault links or settings; mocked Saver
+tests alone were not treated as live evidence.
+
+**Exit:** the live results for both configurations and both fragments are
+recorded in [HANDOFF.md](./HANDOFF.md). Phase 8 is closed because its actual
+exit gate passed.
+
+**Status:** complete on 2026-12-02. The disposable Obsidian harness exercised
+the actual Saver bundle through its local sync API with synthetic Zotero rename
+payloads. With HTML++ enabled and absent, Saver retargeted both `#hl=1` and
+`#q=This%20domain&p=&s=` links and preserved their fragments. With HTML++
+enabled, both links opened `attachments/new.html`; the saved highlight flashed
+blue and the quote flashed yellow. A focused harness-safety test confirmed
+Main-vault reporting remains opt-in, and the smoke run used only a temporary
+user-data directory and vault. The occupied production Saver port was avoided
+by remapping the port literal in a disposable copy of its built bundle; the
+repository artifact and running listener were untouched.
+
+#### Phase 10 — Annotation safety and interaction contract
+
+**10a — Undo/redo foundation.** Design and implement bounded undo/redo for
+snapshot edits before introducing page-element deletion. The current single
+undo belongs to a view and is cleared on reload. Define file identity and
+coordination across multiple views and pop-outs, queued writes, redo
+invalidation after a new edit, external modifications, renames, and unload.
+Refuse stale restores rather than overwriting another edit. Preserve unsaved
+note drafts and their recovery path; never intercept native text editing undo
+inside note inputs. Bound memory as well as history depth for large snapshots,
+and state whether history survives close or restart rather than implying it
+does. Test concurrent views, stale-file refusal, note drafts, undo/redo order,
+and the size limit.
+
+**10b — Single model.** Before changing interaction, confirm the highlighting
+style default and how existing settings and command/hotkey bindings migrate.
+Remove the edit-mode toggle only when the replacement is ready: on supported
+writable snapshots, annotation actions are available without that toggle.
+Copying a selection or annotation link must never write the snapshot. Retain
+an explicit `#q=` selection-link action with temporary view highlighting, and
+preserve the existing persisted `#hl=` link behavior for saved highlights.
+Decide and document when highlighting copies a link; do not silently change
+the current behavior.
+
+Provide a clear read-only state for a disabled write gate or an optional
+read-only setting, with an explanation when a write is requested. A
+self-extracting archive is currently **unsupported by the viewer**, not a
+viewable read-only document; do not promise link copying from one without a
+separately approved archive-viewing feature. Use the forced read-only setting
+to test link copying. Replace oversized note controls with compact, accessible
+icons that remain available on keyboard focus. Update the selection/editing
+guidance in `AGENTS.md` and the README when the behavior actually changes.
+
+**Exit:** tests and real-Obsidian checks demonstrate non-writing copy, safe
+writes and refusal, multi-step undo/redo, and note recovery in main and pop-out
+windows. The user accepts the interaction and migration.
+
+#### Phase 11 — Minimal top bar
+
+Replace the floating in-document editor controls with a thin toolbar that
+does not cover page content. Verify PDF++ as a reference, but keep the result
+consistent with stock Obsidian. Use accessible icons and tooltips, keyboard
+operation, and an overflow menu at narrow widths. Include only controls that
+work at this stage; add later tools in their own phases instead of inactive
+placeholders. Consider pointer, color, add-note and copy-link controls, a
+read-only indicator and an overflow for less-used actions. Preserve standalone
+Find, the sidebar, and the accepted full-width Incremental Search layout. If a
+hide-toolbar setting is justified, keep commands usable while hidden.
+
+**Exit:** automated layout and keyboard checks at narrow and normal widths in
+both themes, including Incremental Search coexistence; pop-out check and user
+approval of the actual toolbar and updated screenshots.
+
+#### Phase 12 — Highlighting styles
+
+Offer a selection-popover style and a sticky highlighter-tool style, with the
+default and migration confirmed in Phase 10. The highlighter tool selects a
+color, supports repeated native drag selections, and commits a safe
+SingleFile-native highlight on release. Provide clear deactivation, a way to
+make a normal selection, and accessible selection/actions for saved highlights.
+An optional copy-after-highlighting setting can control link copying; preserve
+the confirmed migration behavior. Copying a link alone never writes.
+In highlighter-tool style, aim for a visible selected-highlight outline,
+Delete/Backspace to remove it, Escape to deselect, Ctrl/Cmd+C to copy its link,
+and a context menu for recolor, note, link and delete. Ensure a click on a
+selected mark does not implicitly recolor it. In popover style, retain the
+selection color controls and add an explicit copy-link action. Confirm any
+Alt-key bypass and optional number-key shortcuts against existing bindings.
+
+The current patcher deliberately rejects selections through existing
+highlights or note content. Do not promise those gestures will succeed or
+weaken the patcher: either safely support a case with evidence and tests or
+refuse it clearly. Protect normal clipboard behavior, text input, backlink
+double-clicks, link clicks, pending selections, Find and Incremental Search,
+and iframe/pop-out keyboard routing. Route changes through the Phase 10 undo
+mechanism.
+
+**Exit:** real-pointer browser tests cover forward/backward dragging, color
+switching, deactivation, copying, safe refusals and undo/redo; the user checks
+both styles and a pop-out and accepts the behavior.
+
+#### Phase 13 — Link formats and keyboard preview
+
+Verify PDF++ formats and template variables against its source or docs before
+claiming parity. Reconcile them with the existing plain, quote, callout and
+custom templates without losing user settings. Consider link, text quotation,
+callout, quote in callout and whole-snapshot embed formats; first prove the
+whole-snapshot embed renders and navigates in actual Obsidian. Define behavior
+for selections versus saved highlights and use the selected format consistently
+across entry points. The intended entry points are a toolbar link/format menu,
+a selection context menu and bindable commands, including per-format commands
+where useful; persist the selected default without discarding custom templates.
+
+Investigate a keyboard-triggered preview using the existing hover-preview
+integration. Prove the event payload, anchor, focus and Escape lifecycle in
+Obsidian, including pop-outs, before depending on it. Check the existing
+Markdown-side keyboard path separately.
+
+**Exit:** output, escaping, setting migration and each entry point have focused
+tests; actual pasted formats and preview behavior are checked in Obsidian.
+Report any PDF++ differences or unsupported formats.
+
+#### Phase 14 — Element and rectangle capture
+
+**14a — Feasibility spike and decision.** Independently prove (1) safe,
+isolated rendering of a selected element in a Markdown embed and (2) accurate
+desktop capture of a rectangle from the correct sandboxed frame/window. Check
+scrolling, zoom, clipping, resource handling, themes, pop-outs and mobile
+limitations. Existing annotation embeds render a stripped text projection,
+not arbitrary figures or tables. Evaluate script, CSS, SVG, links and resource
+isolation without weakening the snapshot sandbox. If either capability is not
+safe or reliable, report it and obtain a decision before implementing it.
+
+**14b — Approved capture tool.** Only after the spike, design the smallest
+usable element/rectangle interaction. The proposed tool outlines an element
+under the pointer, supports parent/child selection, uses a click for an
+element and a drag for a rectangle, and offers only applicable actions. Define
+stable element selectors and unambiguous recovery, orphan placeholders,
+navigation, previews, rename/move behavior and embed compatibility before
+introducing a subpath. Save images using Obsidian attachment-folder rules and
+link back to the snapshot. Capturing from a read-only snapshot may create a
+**vault image file**, but must not alter the snapshot; define its lifecycle
+separately from snapshot undo and never silently delete it. Optional insertion
+into a Markdown editor requires explicitly defined focus and failure behavior.
+
+**Exit:** focused selection, embed, navigation and image tests plus a real
+desktop capture in disposable Obsidian; user acceptance and explicit mobile
+limitations. Do not claim one-click operation or mobile support without proof.
+
+#### Phase 15 — Undoable page-element deletion
+
+After Phase 10 undo is proven, verify stock SingleFile's removal behavior and
+implement a clearly identified deletion tool. Map the displayed element back
+to an exact safe source range; refuse ambiguous or transformed cases. Preview
+the impact and define confirmation for deletion involving annotations. Support
+repeated removals and an obvious exit without obscuring ordinary navigation.
+Account for highlights with multiple fragments, note hosts and anchors on
+different sides of the deleted range, and actual note text: local orphan
+records are not a backup. Never silently remove or corrupt note content or
+references. Backlinks and deleted targets must have a clear orphan outcome.
+
+**Exit:** fixture tests establish exact unchanged bytes outside the deletion,
+safe behavior for partial highlights and notes, refusal of ambiguous mappings,
+and exact undo/redo. Require a live stock SingleFile round trip and Zotero
+open, plus user acceptance of the destructive workflow.
+
+#### Phase 16 — Navigation, tabs and external opening
+
+Reproduce the reported duplicate-tab behavior in disposable Obsidian across
+relevant link types, existing leaves, splits, pop-outs, modifiers and history.
+Fix demonstrated causes and add regressions; do not assume every existing leaf
+should be reused when the user explicitly requested another tab or window.
+If the bounded matrix cannot reproduce the report, request a concrete user
+example instead of guessing.
+
+Investigate an optional side-pane behavior, preserving normal modifier and
+history semantics. For opening a snapshot externally, prove the platform API
+and whether it opens the default *browser*, not merely the default file
+handler. Explain that opening raw HTML outside the sandbox can execute page
+scripts or contact remote resources. Guard unsupported platforms and failures;
+other external applications remain out of scope.
+
+**Exit:** regressions cover each reproduced issue and intended tab behavior;
+the side-pane and default-browser actions are verified and accepted in
+Obsidian. Report any platform limitation.
+
+#### Phase 17 — Page metadata
+
+Start with read-only extraction and display, preserving each value's source
+and distinguishing page claims from HTML++'s known capture URL/time. Assess
+SingleFile header comments, title/canonical, citation, Dublin Core, Open Graph,
+Twitter, author/description, language and relevant JSON-LD. Define precedence,
+multiple authors, conflicting or missing values, malformed or oversized data,
+and identifiers without treating guesses or file timestamps as facts.
+
+Only after reviewing the data model and a stock SingleFile compatibility
+experiment, consider an additive, recoverable namespaced block written by byte
+patch and capture-time storage. Do not overwrite page-owned metadata or
+execute scripts. Read-only snapshots remain display-only. The existing
+companion note has capture fields; extend it with Obsidian frontmatter APIs
+only after defining conflict and overwrite behavior, including for copying
+properties to an existing note.
+
+**Exit:** extraction and provenance tests precede any write. Any approved
+metadata write requires no-op identity, safe insertion and a live stock
+SingleFile/Zotero round trip; clearly report fields that did not survive.
+
+#### Phase 18 — UI consolidation
+
+Review commands, settings, toolbar, popovers and notices for duplication,
+accessibility and consistency with Obsidian. Simplify during earlier phases too,
+not only at the end. Propose material removals and changed workflows to the
+user before implementing them. Update the README, instructions, plan and
+accepted screenshots to match the final behavior; remove the ineffective debug
+setting only as an explicitly reviewed cleanup. Run the relevant disposable
+Obsidian and full validation suites and record remaining manual checks.
+
+**Exit:** the user accepts the consolidated UI and documentation. Formal
+release preparation remains separate.
+
+#### Dependencies and deferred work
+
+Phase 10's safety and interaction contract precedes the toolbar and new
+highlighting workflow; Phase 11 precedes toolbar-dependent tools; Phase 12
+follows both. Phase 13 follows the relevant selection and toolbar work.
+Phase 14 requires its own feasibility and selector/navigation contracts,
+not merely the Phase 13 format menu. Phase 15 requires proven undo and
+annotation-impact handling. Phase 16's bug investigation and Phase 17's
+read-only metadata work may be scheduled independently; they are not blocked
+by the Phase 9 live check. Phase 18 follows the accepted features.
+
+The Phase 7/7b limitations remain open: iframe capture and rendering, animation,
+secure cross-origin resources, offline rendering, mobile capture, and the
+new-capture stock SingleFile editor and Zotero linked-attachment round trips.
+These extensions do not resolve or certify them. Commons pinning and AGPL
+release-source/artifact verification remain formal release prerequisites.
 
 ## Execution guardrails
 

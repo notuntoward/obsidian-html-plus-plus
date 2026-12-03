@@ -64,8 +64,10 @@ Phase 6a repairs typing drift, full-width layout collapse, match appearance,
 settings refresh, scrolling/cancel and pop-out routing. Automated coverage
 includes unit, browser and disposable real-Obsidian integration tests; the
 user accepted Phase 6a on 2026-12-01. The user accepted Phase 7/7b with
-limitations on 2026-12-02 and deferred iframe and animation support. Phase 8
-is in progress; commons pinning and formal release preparation are deferred
-until closer to release. See
+limitations on 2026-12-02 and deferred iframe and animation support. Phases 8
+and 9 passed on 2026-12-02: Saver preserves `#hl=` and `#q=` links with HTML++
+enabled and absent, and HTML++ opens and flashes both targets in the disposable
+Obsidian check. Commons pinning and formal release preparation remain deferred.
+See
 [HANDOFF.md](./HANDOFF.md) and [RECOVERY_PLAN.md](./RECOVERY_PLAN.md). The Stage 0 evidence does not establish
 SingleFile write-back compatibility.

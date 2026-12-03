@@ -1,11 +1,55 @@
 # HTML++ handoff
 
-## Next session — Phase 9
+## Next session — Phase 10
 
-The user will add new phases to [RECOVERY_PLAN.md](./RECOVERY_PLAN.md) manually
-before the next session. Start Phase 9 using that updated plan; do not invent
-its scope. Carry Phase 8's remaining live check forward without treating it as
-passed or holding up Phase 9 solely because it is unfinished.
+Phases 8 and 9 are complete. [RECOVERY_PLAN.md](./RECOVERY_PLAN.md) contains
+the revised Phases 9–18; begin Phase 10 with its undo/redo contract and the
+explicit interaction/migration decisions before changing annotation behavior.
+
+### Phase 9 live check — passed
+
+The HTML++ checkout was at `3877ec023494dc6ae7b707e20f08bac4e8aeb2e8` on
+`commons-adoption`; Saver was at `483018841749fdf722e807b8799d46b42998e214`
+on the same branch. The check used disposable vaults and synthetic notes,
+attachments, and Zotero rename payloads. Saver's local sync endpoint ran in a
+throwaway Obsidian instance with both plugin configurations:
+
+- With HTML++ enabled, Saver retargeted `#hl=1` and
+  `#q=This%20domain&p=&s=` to the moved HTML attachment while preserving both
+  fragments. Opening the resulting links resolved to `attachments/new.html`;
+  the highlight flashed blue and the quote flashed yellow.
+- With HTML++ disabled, Saver still retargeted both links and retained both
+  fragments. Link-opening behavior was not part of this absent-plugin check.
+- The HTML++ harness-safety test confirms Main-vault reporting is opt-in. The
+  run used a temporary `--user-data-dir` and vault and did not inspect or
+  modify the user's vault or settings.
+- Saver's port 27124 was already occupied. The harness copied Saver's built
+  `main.js` into the temporary plugin directory and changed only the listener
+  port literal there; the checkout artifact and existing listener were not
+  modified. Saver's original `main.js` SHA-256 was
+  `64f98f45ad4cd04a4af598ada7d11a2764aab59d21af54fcf33e0a75ce00fcc0`.
+
+The live regression is retained in
+[`tests/obsidian-app/saver.spec.ts`](../tests/obsidian-app/saver.spec.ts).
+`npm run test:obsidian -- tests/obsidian-app/saver.spec.ts` passed. HTML++
+`npm run build` passed (182 unit tests), and `npm run test:browser` passed 57
+tests. Saver's `npm run check`, `npm test` (58 files / 1,035 tests), and
+`npm run test:browser` (11 tests) passed earlier on the unchanged Saver
+baseline above. The focused harness-safety test passed one test.
+
+The full `npm run test:obsidian` run also passed the Saver integration spec,
+but exposed a separate order-dependent failure in the existing capture-folder
+picker test: it passes alone, but the suggestion is absent after earlier tests
+in `plugin.spec.ts`. The serial file stopped there, so later tests in that
+file did not run. This did not affect the Phase 9 check and is not represented
+as a passing full suite.
+
+Later phases require decisions before implementation, especially the default
+highlighting style and migration, the undo/redo contract, destructive deletion
+with notes, and the element-capture feasibility spike. The existing edit-mode
+behavior and instructions remain in force until Phase 10 changes them. This
+phase changed no `src/` runtime inputs; `npm run build` regenerated the root
+`main.js`.
 
 Deferred work includes iframe capture and rendering, animation support, and
 secure capture of cross-origin resources. New-capture round trips through the
@@ -16,37 +60,21 @@ pinning and release-source, licensing and artifact verification are deferred
 until formal release preparation; do not release or tag with a `file:` commons
 dependency.
 
-## Phase 8 progress — Saver link preservation
+## Phases 8–9 complete — Saver link preservation
 
-On 2026-12-02, the original Saver checkout was verified on `commons-adoption`
-at baseline `6e5b988`. Four regression cases now exercise Saver's automatic
-HTML attachment retargeting for `[[x.html#hl=...]]` and `[[x.html#q=...]]`,
-with HTML++ absent and enabled in the mocked Obsidian plugin registry. The
-existing generic subpath handling preserves both fragments, so Saver runtime
-code did not need changes. Saver `npm run check` passed, and `npm test` passed
-58 files / 1,035 tests. These are automated Saver tests, not live Obsidian
-open-link checks.
+Saver's four mocked regression cases and the live Obsidian integration now
+cover `[[x.html#hl=...]]` and `[[x.html#q=...]]` attachment retargeting with
+HTML++ enabled and absent. Existing generic subpath handling preserved the
+fragments, so no Saver runtime code changed.
 
-Phase 8 still needs an actual Obsidian check of Saver's HTML attachment
-retargeting with HTML++ enabled and absent. Use a disposable vault and synthetic
-snapshots; verify both fragments are preserved through the Saver operation,
-and, with HTML++ enabled, that the resulting links open their intended targets.
-The existing tests mock plugin presence and cannot prove that interaction.
-The existing experimental harness can inspect the user's Main vault link;
-adapt it to avoid that inspection before using it. Do not modify the user's
-vault links or settings for this check.
-
-HTML++'s AGPL package metadata and SingleFile notice are present. Its root
-`main.js` was already rebuilt and verified after Phase 7; no HTML++ runtime
-inputs changed in this phase. The user deferred pinning commons and formal
-release preparation beyond Phase 8. No published Commons release or tag was
-available when checked. The inventory release check reported the runtime
-artifact ready but reproducible source not ready because the package uses
-`file:../obsidian-commons`. Before a future release or tag, pin a released
-version and verify the release source and artifact against the approved license
-and compatibility claims. The new-capture stock SingleFile editor and Zotero
-linked-attachment round trips also remain unverified; they were not made Phase
-8 gates.
+HTML++'s AGPL package metadata and SingleFile notice are present. Commons
+pinning and formal release preparation remain deferred. The inventory release
+check reported the runtime artifact ready but reproducible source not ready
+because the package uses `file:../obsidian-commons`. Before a future release
+or tag, pin a released version and verify the release source and artifact
+against the approved license and compatibility claims. The new-capture stock
+SingleFile editor and Zotero linked-attachment round trips also remain
+unverified; they were not Phase 8–9 gates.
 
 Acceptance does not prove stock SingleFile editor or Zotero linked-attachment
 round trips for a new capture. Both remain unverified. A cross-origin image
