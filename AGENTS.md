@@ -117,6 +117,7 @@ delete fm.position; // Crucial step before cloning/pasting
 * Clean up global listeners, status bar elements, and intervals inside the `onunload()` method to prevent memory leaks.
 
 <!-- BEGIN SUITE IMPACT -->
+
 ## Suite impact
 
 ### Evidence-first testing and debugging
