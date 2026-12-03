@@ -1,44 +1,107 @@
 # HTML++ handoff
 
-## Next session — finish Phase 10b
+## Next session — Phase 11: minimal top bar
 
-Read Phase 10 and its "User decisions (2026-12-02)" in
-[RECOVERY_PLAN.md](./RECOVERY_PLAN.md). Work on branch `commons-adoption`.
-Decisions are already made, so no confirmation is needed for these tasks:
+Phase 10b is complete and accepted on branch `commons-adoption`. On 2026-12-03
+the user said "Looks good" and requested preparation for the next phase in the
+next session, then commit and push. The four accepted note screenshots have
+been refreshed. Phase 11 has not started.
 
-1. **Remove the write switch.** Delete `ANNOTATION_WRITES_READY` in
-   `src/view/html-view.ts`, the `EDITOR_UNAVAILABLE` paths and the
-   `editorMode` field that mirrors it. Snapshots are always writable, and
-   there is no read-only setting. Update the tests that cover "editing
-   unavailable", plus `AGENTS.md` ("Selection links versus annotation
-   editing") and the README.
-2. **Use SingleFile's note controller.** Replace HTML++'s note controls
-   (`installNoteControls`, `refreshNoteControls`, `beginNoteMove`,
-   `bringNoteIntoReach`, the Close/Delete/Move text buttons and the
-   `collapsedNotes` state) with single-file-core's `core/notes.js` behavior:
-   add, drag/anchor, reflow, collapse and remove. Convert its DOM results into
-   reversible byte patches (`src/view/annotation-patches.ts`) so that
-   undo/redo, the history limits and draft recovery keep working. The look
-   should stay consistent with stock Obsidian. Keep these regression tests
-   passing:
-   - the note-reach test in `tests/playwright/annotation-editor-flow.spec.ts`;
-   - the mixed note/highlight undo test, the blank-frame sampling and the
-     copy-after-undo check in `tests/obsidian-app/plugin.spec.ts`;
-   - the note theme screenshots.
-3. **Ask the user to accept** the undo-capacity dialog visually and the whole
-   Phase 10 interaction (main window and pop-out). Phase 11 follows.
+Start the next session with [Phase 11 in RECOVERY_PLAN.md](./RECOVERY_PLAN.md#phase-11--minimal-top-bar):
 
-Known facts:
-- Undo history is in memory only and is lost on plugin reload.
-- A re-render of the user's 2.4 MB test file takes about 1.5 s.
-- The real-Obsidian Ctrl+C test now runs by default.
+1. Review the current selection palette, editor bar, highlight actions and
+   view-header actions in `src/view/html-view.ts`, plus their `styles.css`
+   rules. Keep the accepted Phase 10 note and linear undo/redo behavior.
+2. Verify PDF++ and Zotero's HTML highlighting interface as references, while
+   keeping the result visually consistent with stock Obsidian.
+3. Replace floating controls with a thin, non-overlapping toolbar. Include
+   working controls only, accessible icons/tooltips, keyboard operation and a
+   narrow-width overflow. Do not reintroduce read mode, a write switch or the
+   removed write-free selection-link command; the Phase 10 user decisions
+   supersede older read-only-indicator/copy-link suggestions.
+4. Preserve standalone Find, the annotation sidebar, existing hotkeys and
+   Incremental Search's accepted full-width layout. Verify layout and keyboard
+   operation at narrow/normal widths in both themes and main/pop-out windows,
+   then obtain the user's acceptance of the new toolbar before refreshing its
+   visual baselines. Leave later-phase tools and placeholders out.
+
+Validation:
+- `npm run build` passed lint, community review, typecheck, README checks,
+  all 216 unit tests, and production bundling.
+- Focused `npm run test:obsidian -- tests/obsidian-app/plugin.spec.ts --grep "mouse controls support immediate|reopens a closed note|undoing mixed note|shares annotation undo" --timeout 30000`
+  passed all nine real-Obsidian regressions, including new main/pop-out mouse
+  controls, immediate keyboard undo/redo, visible history actions, linear redo
+  invalidation, and reopening at the same header position without deletion.
+  The full Obsidian suite was not rerun.
+- After user acceptance, the four previously differing screenshot baselines
+  (`annotation-editor-280.png`, `note-light-280.png`, `note-dark-280.png`,
+  `note-dark-760.png`) were refreshed. `npm run test:browser` then passed
+  all 64 tests, including the screenshot comparisons.
+- Focused browser regressions passed for header collapse, note dragging and
+  reachability, edge auto-scroll, guarded save/reload and orphan-anchor repair.
+  Undo requested during an in-flight note creation is also covered. A separate
+  headless render verified same-position collapse/reopen preserves note text
+  at 280px and 760px in light and dark themes; collapsed screenshots were
+  inspected at narrow/light and normal/dark sizes.
+- The production bundle was rebuilt and verified with
+  `npm run verify -- ".note.note-collapsed textarea { visibility: hidden !important; }"`.
+- The verified runtime artifact is
+  `C:\Users\scott\repos\obsidian-html-plus-plus\main.js`
+  (SHA-256 `3ee18168f4aea2714db86d87b2f67cb49419a0d42d2cc4d27fba709f9d7d028a`).
+
+The new highlight integration tests select text with an actual double-click
+before clicking a palette color and immediately pressing undo. Physical drag
+selection stalls the hidden-desktop automation, even after explicitly focusing
+the target first; that exact gesture still needs a manual check. No real vault
+or user's Obsidian instance was used for these tests.
+
+The draft-recovery integration now uses a stock-saved SingleFile snapshot,
+whose note shadow roots contain the controls required by `core/notes.js`.
+Real-Obsidian tests also wait for note-state persistence before issuing a
+separate undo write. The 760px patch test dispatches a highlight click event
+because the note intentionally overlays its anchor highlight.
+
+The build (216 unit tests), nine focused real-Obsidian checks and verified
+artifact are reused unchanged for this documentation/baseline publication.
+The full Obsidian suite remains unrun for the final source state; do not
+describe the focused run as a full-suite pass.
 
 ## Notes stay within reach
 
-- A note could be dragged above or left of the page. Its Move and Close controls were then unreachable, so it could not be moved back or closed.
-- `beginNoteMove` now limits the drag using `noteMoveBounds`, which keeps the note's control row inside the document's scroll area.
-- `bringNoteIntoReach` runs when note controls are installed. If a saved note is out of reach, it shifts the displayed position and `data-note-offset-x/y` without writing the file. The corrected position is saved the next time the note is moved.
-- Browser regression test: "notes cannot be dragged out of reach, and notes saved out of reach are brought back". Without the change, a dragged note ended up at left -2994px.
+- SingleFile's controller handles note dragging and anchoring; HTML++ applies
+  `noteMoveBounds` when installing or updating a controller-managed note so
+  its controls remain reachable.
+- Saved out-of-reach notes are shifted in the displayed snapshot and their
+  corrected offsets are persisted on the next note update.
+- Browser regression test: "notes cannot be dragged out of reach, and notes
+  saved out of reach are brought back".
+
+## Note drag scrolling and concurrent updates
+
+- Undo/redo keys are now handled in the active HTML++ view's host window as
+  well as its iframe, using `commons/windows` per-document registration.
+  They work immediately after palette and Add note clicks; text inputs retain
+  native text undo. A history request waits for the current annotation write.
+- The view header now has Undo and Redo actions. History remains linear:
+  a new annotation after undo discards the old redo branch.
+- HTML++ tabs now use the `globe` icon.
+- Dragging a note near the top or bottom edge of the snapshot now scrolls the
+  iframe. The animation uses the iframe's own window and is stopped with the
+  note drag or frame teardown.
+- Header clicks now collapse/reopen notes. Native drag starts only after the
+  pointer moves beyond a small threshold, so clicking no longer triggers a
+  transient drag and an unnecessary save. Collapsing preserves the header's
+  width and full height instead of shifting Delete under the pointer or
+  clipping the controls; text and the resize handle are hidden while collapsed.
+- The anchor icon toggles anchoring mode; a user then drags the note onto page
+  content to attach it. If the note has no reference yet, the controller adapter
+  adds a document-root reference before saving, avoiding an orphaned note.
+- Multiple note-state changes are mapped into one reversible patch set. Shared
+  anchor-reference attributes are coalesced, so notes placed on the same target
+  remain independently represented and undo restores all changes together.
+- The note header collapses/reopens; the delete icon removes the note. Undo
+  history begins at the loaded snapshot baseline, so undoing back to that state
+  leaves no earlier annotation write to undo.
 
 ## Re-renders no longer blank the snapshot
 
@@ -60,20 +123,19 @@ Known facts:
 - `patchNewNote` now builds the note with SingleFile's own `addNote()` (single-file-core `core/notes.js`) in an unrendered scratch document and serializes its shadow root as a declarative template. The hand-written HTML++ note template is gone.
 - The old template put `z-index` on `:host`, which SingleFile's page reset (`single-file-note { all: initial !important }`) cancels, so those notes rendered under fixed page sidebars and clicks reached links beneath them. The view's note CSS now gives `.note` the stock z-index, so notes saved with the old template are clickable too.
 - The view's note CSS is injected into each note template before the snapshot is first painted, so a re-render after a write no longer flashes SingleFile's yellow note.
-- Remaining planned work: replace HTML++ note controls with SingleFile's `notes.js` controller.
+- The view now installs SingleFile's `core/notes.js` controller for native
+  notes and maps its state changes to reversible byte patches.
 
 ## Read mode removed
 
 At the user's request, the view no longer has a read mode. The **Edit
-annotations**/**Done editing** button, the `edit-html-annotations` command
-and `toggleEditorMode` are gone. `editorMode` now just mirrors
-`ANNOTATION_WRITES_READY`: when writes are enabled, choosing a highlight color
-saves a native highlight, and notes are always editable with Close, Delete
-and Move. The **Copy link to selection** command (`copy-selection-link`) and
-its temporary, write-free quote-link highlight were removed too; existing
-`#q=` links still navigate. Next, HTML++'s custom note controls are to be
-replaced by SingleFile's own `core/notes.js` controller (add, drag/anchor,
-reflow, collapse and remove), converting its DOM results into byte patches.
+annotations**/**Done editing** button, the `edit-html-annotations` command,
+and `toggleEditorMode` are gone; snapshots are always writable and have no
+read-only setting. Choosing a highlight color saves a native highlight, and
+notes use SingleFile's `core/notes.js` controls for add, drag/anchor, reflow,
+collapse, and remove. The **Copy link to selection** command
+(`copy-selection-link`) and its temporary, write-free quote-link highlight
+were removed too; existing `#q=` links still navigate.
 
 ## Note draft recovery correction
 
@@ -109,12 +171,13 @@ on an external source change. Restores verify exact source contents before
 writing. Unsaved note drafts in other views block edits, and native undo inside
 note inputs remains untouched.
 
-History retains changed byte patches and is limited to 10 edits per snapshot
-and an estimated 16 MiB across HTML++ history. A capacity modal reports
-current and incoming memory, counts affected undo/redo steps, and the
-reductions for minimum eviction versus clearing all history. A single
-oversized edit can only be saved after an explicit choice to clear history; it
-is then not undoable. The existing
+History retains changed byte patches and is limited to 10 undo edits per
+snapshot; exceeding that depth automatically discards the oldest undo entry.
+The estimated 16 MiB shared byte budget is handled separately: a capacity
+modal appears only when a new edit would exceed it, reporting current and
+incoming memory, affected undo/redo steps, and reductions for minimum eviction
+versus clearing all history. A single oversized edit can only be saved after
+an explicit choice to clear history; it is then not undoable. The existing
 `undo-annotation-write` command ID is retained for existing hotkeys; redo uses
 the new `redo-annotation-write` command.
 

@@ -35,10 +35,12 @@ import {
 	patchHighlight,
 	patchNewHighlight,
 	patchNewNote,
-	patchNotePosition,
+	patchNativeNoteState,
+	patchNativeNoteStates,
 	patchNoteText,
 } from "./annotation-patches";
 import type { BytePatch } from "./byte-patches";
+import { init as initSingleFileNotes } from "single-file-core/core/notes.js";
 import { AnnotationWriteCancelledError, writeAnnotationPatch } from "./annotation-write";
 import { createDocumentTextIndex, type DocumentTextIndex } from "./document-text";
 import { externalAnnotationUrl } from "./external-link";
@@ -67,8 +69,6 @@ const DEFAULT_COLOR: HighlightColorName = "yellow";
 const FLASH_DURATION = 750;
 const SCROLL_SETTLE_MS = 100;
 const NOTE_SAVE_DEBOUNCE_MS = 750;
-const ANNOTATION_WRITES_READY: boolean = true;
-const EDITOR_UNAVAILABLE = "Annotation editing is unavailable until safe SingleFile writes are verified.";
 
 export const LINK_TEMPLATE_PRESETS = {
 	plain: "{{link}}",
@@ -165,7 +165,7 @@ function clamp(value: number, min: number, max: number): number {
 /** Allowed drag offsets that keep a note's top control row inside the page. */
 export function noteMoveBounds(panel: HTMLElement, win: Window): { minX: number; maxX: number; minY: number; maxY: number } {
 	const rect = panel.getBoundingClientRect();
-	const controls = panel.querySelector<HTMLElement>("[data-hpp-note-controls]")?.getBoundingClientRect();
+	const controls = panel.querySelector<HTMLElement>("header")?.getBoundingClientRect();
 	const page = panel.ownerDocument.documentElement;
 	const pageWidth = Math.max(page.scrollWidth, win.innerWidth);
 	const pageHeight = Math.max(page.scrollHeight, win.innerHeight);
@@ -213,9 +213,10 @@ export class HtmlPlusPlusView extends FileView {
 	private selectorRecords: AnnotationSelectorRecord[] = [];
 	private selectorError: string | undefined;
 	private lastHoveredSubpath = "";
-	/** HTML++ has no separate read mode: supported snapshots are always annotatable. */
-	private editorMode = ANNOTATION_WRITES_READY;
-	private readonly collapsedNotes = new Set<string>();
+	private noteCollapseObserver: MutationObserver | null = null;
+	private noteStateWriteQueued = false;
+	private noteStateWriteAll = false;
+	private readonly pendingNoteStateIds = new Set<string>();
 	private historyRestoring: Promise<void> | null = null;
 	private readonly historyRequests: Array<"undo" | "redo"> = [];
 	private historyProgress: Notice | null = null;
@@ -248,7 +249,7 @@ export class HtmlPlusPlusView extends FileView {
 	}
 
 	getIcon(): IconName {
-		return "file-text";
+		return "globe";
 	}
 
 	openFind(): void {
@@ -267,10 +268,6 @@ export class HtmlPlusPlusView extends FileView {
 	async highlightSelection(color: HighlightColorName): Promise<void> {
 		if (!this.selectedRange || !this.selectedQuote) {
 			new Notice("Select text in the HTML snapshot first.");
-			return;
-		}
-		if (!ANNOTATION_WRITES_READY) {
-			new Notice(EDITOR_UNAVAILABLE);
 			return;
 		}
 		await this.addNativeSelectionHighlight(color);
@@ -330,7 +327,6 @@ export class HtmlPlusPlusView extends FileView {
 	}
 
 	override async onLoadFile(file: TFile): Promise<void> {
-		this.collapsedNotes.clear();
 		this.closingDrafts = null;
 		this.releaseHistoryFile();
 		this.file = file;
@@ -392,6 +388,8 @@ export class HtmlPlusPlusView extends FileView {
 		this.sidebar = createAnnotationSidebar(documentEl, (error) =>
 			new Notice("HTML++ could not prepare the dragged link: " + String(error)));
 		this.addAction("list", "Toggle annotations and backlinks", () => this.toggleAnnotationSidebar());
+		this.addAction("undo-2", "Undo annotation edit", () => void this.undoLastAnnotationWrite());
+		this.addAction("redo-2", "Redo annotation edit", () => void this.redoLastAnnotationWrite());
 		this.toolbar = this.contentEl.createDiv({
 			cls: "hpp-selection-toolbar",
 			attr: { "aria-label": "Highlight selection", "data-hpp-ui": "" },
@@ -491,7 +489,6 @@ export class HtmlPlusPlusView extends FileView {
 	public async restoreUnsavedNoteDraft(draft: NoteDraft): Promise<void> {
 		const file = this.file;
 		if (!file || file.path !== draft.path) throw new Error("The draft belongs to a different snapshot.");
-		if (!ANNOTATION_WRITES_READY) throw new Error(EDITOR_UNAVAILABLE);
 		if (this.editorReloadRequired) throw new Error("Reopen the snapshot before restoring this draft.");
 		await this.waitForFrameReady();
 		if (this.file !== file) throw new Error("The snapshot changed before the draft could be restored.");
@@ -518,7 +515,7 @@ export class HtmlPlusPlusView extends FileView {
 			return;
 		}
 
-		if (!this.noteEditors.has(textarea)) this.installNoteControls(matches[0]);
+		if (!this.noteEditors.has(textarea)) this.installNoteEditor(matches[0]);
 		const editor = this.noteEditors.get(textarea);
 		if (!editor) throw new Error("HTML++ could not enable the note editor.");
 		editor.token = draft.token;
@@ -537,14 +534,12 @@ export class HtmlPlusPlusView extends FileView {
 			if (element.dataset.hppEditorBound === "true") return;
 			element.dataset.hppEditorBound = "true";
 			element.addEventListener("click", (event) => {
-				if (!this.editorMode) return;
 				event.preventDefault();
 				event.stopPropagation();
 				const id = element.dataset.singlefileHighlightId;
 				if (id) this.openHighlightActions(element, id);
 			});
 			element.addEventListener("contextmenu", (event) => {
-				if (!this.editorMode) return;
 				event.preventDefault();
 				event.stopPropagation();
 				const id = element.dataset.singlefileHighlightId;
@@ -552,9 +547,7 @@ export class HtmlPlusPlusView extends FileView {
 			});
 		});
 
-		doc.querySelectorAll<HTMLElement>("single-file-note").forEach((host) => {
-			this.installNoteControls(host);
-		});
+		this.installNoteController(doc);
 	}
 
 	private openHighlightActions(element: HTMLElement, id: string): void {
@@ -585,20 +578,291 @@ export class HtmlPlusPlusView extends FileView {
 		toolbar.show();
 	}
 
-	private installNoteControls(host: HTMLElement): void {
-		const shadow = host.shadowRoot;
-		if (!shadow) return;
-		const panel = shadow.querySelector<HTMLElement>(".note");
-		if (!panel) return;
-		let controls = shadow.querySelector<HTMLElement>("[data-hpp-note-controls]");
-		if (controls) {
-			this.refreshNoteControls(host);
+	private installNoteController(doc: Document): void {
+		if (!doc.defaultView) {
+			for (const host of Array.from(doc.querySelectorAll<HTMLElement>("single-file-note"))) {
+				this.installNoteEditor(host);
+			}
 			return;
 		}
-		controls = host.ownerDocument.createElement("div");
-		controls.dataset.hppNoteControls = "";
-		controls.className = "hpp-note-controls";
-		panel.prepend(controls);
+		const controller = initSingleFileNotes(doc, {
+			editable: true,
+			onUpdate: () => this.handleNoteControllerUpdate(doc),
+		});
+		for (const host of Array.from(doc.querySelectorAll<HTMLElement>("single-file-note"))) {
+			controller.attachNoteListeners(host, true);
+			this.installNoteEditor(host);
+			this.installNativeNoteAccessibility(host);
+		}
+		const win = doc.defaultView;
+		if (!win) return;
+		let pointerY: number | null = null;
+		let scrollFrame = 0;
+		const isDraggingNote = (): boolean => Array.from(doc.querySelectorAll<HTMLElement>("single-file-note"))
+			.some((host) => host.shadowRoot?.querySelector(".note-moving"));
+		const stopAutoScroll = (): void => {
+			pointerY = null;
+			if (scrollFrame) win.cancelAnimationFrame(scrollFrame);
+			scrollFrame = 0;
+		};
+		const autoScroll = (): void => {
+			scrollFrame = 0;
+			if (pointerY === null || !isDraggingNote()) return;
+			const edge = 48;
+			const distance = pointerY < edge ? edge - pointerY : pointerY > win.innerHeight - edge
+				? pointerY - (win.innerHeight - edge)
+				: 0;
+			if (!distance) return;
+			const delta = Math.ceil(22 * Math.min(1, distance / edge)) * (pointerY < edge ? -1 : 1);
+			const current = win.scrollY;
+			const max = Math.max(0, doc.documentElement.scrollHeight - win.innerHeight);
+			const next = Math.max(0, Math.min(max, current + delta));
+			if (next === current) return;
+			win.scrollTo(win.scrollX, next);
+			scrollFrame = win.requestAnimationFrame(autoScroll);
+		};
+		const updateAutoScroll = (clientY: number): void => {
+			pointerY = clientY;
+			const nearEdge = clientY < 48 || clientY > win.innerHeight - 48;
+			if (!isDraggingNote() || !nearEdge) {
+				stopAutoScroll();
+				return;
+			}
+			if (!scrollFrame) scrollFrame = win.requestAnimationFrame(autoScroll);
+		};
+		const onMouseMove = (event: MouseEvent): void => updateAutoScroll(event.clientY);
+		const onTouchMove = (event: TouchEvent): void => {
+			const touch = event.touches[0];
+			if (touch) updateAutoScroll(touch.clientY);
+		};
+		const onMouseUp = (event: MouseEvent): void => controller.onMouseUp(event);
+		const onTouchEnd = (event: TouchEvent): void => {
+			controller.onMouseUp(event);
+			stopAutoScroll();
+		};
+		doc.addEventListener("mousemove", onMouseMove);
+		doc.addEventListener("touchmove", onTouchMove, { passive: true });
+		doc.addEventListener("mouseup", onMouseUp);
+		doc.addEventListener("touchend", onTouchEnd);
+		this.frameCleanups.push(() => {
+			doc.removeEventListener("mousemove", onMouseMove);
+			doc.removeEventListener("touchmove", onTouchMove);
+			doc.removeEventListener("mouseup", onMouseUp);
+			doc.removeEventListener("touchend", onTouchEnd);
+			stopAutoScroll();
+		});
+		const onMouseUpCleanup = (): void => stopAutoScroll();
+		win.addEventListener("mouseup", onMouseUpCleanup);
+		this.frameCleanups.push(() => win.removeEventListener("mouseup", onMouseUpCleanup));
+		controller.watchNotesLayout();
+		controller.reflowNotes();
+		for (const host of Array.from(doc.querySelectorAll<HTMLElement>("single-file-note"))) {
+			this.constrainNoteToReach(host);
+		}
+
+		const Observer = doc.defaultView?.MutationObserver;
+		if (Observer) {
+			this.noteCollapseObserver = new Observer((records) => {
+				for (const record of records) {
+					const panel = record.target;
+					if (!(panel instanceof doc.defaultView!.HTMLElement) || !panel.classList.contains("note")) continue;
+					const root = panel.getRootNode();
+					const host = "host" in root ? root.host : null;
+					this.updateNativeNoteAccessibility(
+						host instanceof doc.defaultView!.HTMLElement ? host : null,
+					);
+					const before = (record.oldValue ?? "").split(/\s+/).includes("note-collapsed");
+					if (before !== panel.classList.contains("note-collapsed")) {
+						this.handleNoteControllerUpdate(doc, host instanceof doc.defaultView!.HTMLElement ? host : null);
+					}
+				}
+			});
+			this.noteCollapseObserver.observe(doc, {
+				subtree: true,
+				attributes: true,
+				attributeFilter: ["class"],
+				attributeOldValue: true,
+			});
+			for (const host of Array.from(doc.querySelectorAll<HTMLElement>("single-file-note"))) {
+				if (host.shadowRoot) {
+					this.noteCollapseObserver.observe(host.shadowRoot, {
+						subtree: true,
+						attributes: true,
+						attributeFilter: ["class"],
+						attributeOldValue: true,
+					});
+				}
+			}
+		}
+	}
+
+	private installNativeNoteAccessibility(host: HTMLElement): void {
+		const shadow = host.shadowRoot;
+		const panel = shadow?.querySelector<HTMLElement>(".note");
+		const header = shadow?.querySelector<HTMLElement>("header");
+		if (!shadow || !panel || !header) return;
+		header.tabIndex = 0;
+		header.setAttribute("role", "button");
+		header.setAttribute("aria-label", "Move or collapse note");
+		header.addEventListener("keydown", (event) => {
+			if ((event.key !== "Enter" && event.key !== " ") || event.composedPath()[0] !== header) return;
+			event.preventDefault();
+			panel.classList.toggle("note-collapsed");
+			this.handleNoteControllerUpdate(host.ownerDocument, host);
+		});
+		this.installNativeNoteHeaderGesture(host, header, panel);
+		const anchor = shadow.querySelector<HTMLElement>(".note-anchor");
+		const remove = shadow.querySelector<HTMLElement>(".note-remove");
+		if (anchor) {
+			const ensureAnchorReference = (): void => {
+				const id = host.dataset.noteId;
+				if (!id) return;
+				const hasReference = Array.from(host.ownerDocument.querySelectorAll<HTMLElement>("[data-single-file-note-refs]"))
+					.some((element) => splitNativeNoteRefs(element.getAttribute("data-single-file-note-refs") ?? "").includes(id));
+				if (hasReference) return;
+				const root = host.ownerDocument.documentElement;
+				const refs = splitNativeNoteRefs(root.getAttribute("data-single-file-note-refs") ?? "");
+				if (!refs.includes(id)) refs.push(id);
+				root.setAttribute("data-single-file-note-refs", refs.join(" "));
+				this.handleNoteControllerUpdate(host.ownerDocument, host);
+			};
+			anchor.addEventListener("click", ensureAnchorReference);
+			anchor.addEventListener("touchend", ensureAnchorReference);
+			anchor.title = "Enable anchoring, then drag the note onto page content to attach it.";
+		}
+		for (const [control, name] of [[anchor, "Anchor note"], [remove, "Delete note"]] as const) {
+			if (!control) continue;
+			control.tabIndex = 0;
+			control.setAttribute("role", "button");
+			control.setAttribute("aria-label", name);
+			control.addEventListener("keydown", (event) => {
+				if (event.key !== "Enter" && event.key !== " ") return;
+				event.preventDefault();
+				control.click();
+			});
+		}
+		this.updateNativeNoteAccessibility(host);
+	}
+
+	private installNativeNoteHeaderGesture(
+		host: HTMLElement,
+		header: HTMLElement,
+		panel: HTMLElement,
+	): void {
+		const doc = host.ownerDocument;
+		if (!header.onmousedown || !header.ontouchstart) return;
+		let cancelGesture: (() => void) | null = null;
+		let dispatchingMouseStart = false;
+		let dispatchingTouchStart = false;
+		const clearGesture = (): void => {
+			cancelGesture?.();
+			cancelGesture = null;
+		};
+		const toggleCollapse = (): void => {
+			panel.classList.toggle("note-collapsed");
+			this.handleNoteControllerUpdate(doc, host);
+		};
+
+		header.addEventListener("mousedown", (startEvent) => {
+			if (dispatchingMouseStart) {
+				dispatchingMouseStart = false;
+				return;
+			}
+			if (startEvent.button !== 0 || startEvent.target !== header) return;
+			startEvent.preventDefault();
+			startEvent.stopImmediatePropagation();
+			clearGesture();
+			const startX = startEvent.clientX;
+			const startY = startEvent.clientY;
+			let dragging = false;
+			const move = (event: MouseEvent): void => {
+				if (dragging || Math.hypot(event.clientX - startX, event.clientY - startY) < 5) return;
+				dragging = true;
+				dispatchingMouseStart = true;
+				header.dispatchEvent(new MouseEvent("mousedown", {
+					bubbles: true,
+					cancelable: true,
+					button: 0,
+					clientX: startX,
+					clientY: startY,
+					view: doc.defaultView,
+				}));
+			};
+			const finish = (): void => {
+				cleanup();
+				if (!dragging) toggleCollapse();
+			};
+			const cleanup = (): void => {
+				doc.removeEventListener("mousemove", move);
+				doc.removeEventListener("mouseup", finish);
+				if (cancelGesture === cleanup) cancelGesture = null;
+			};
+			cancelGesture = cleanup;
+			doc.addEventListener("mousemove", move);
+			doc.addEventListener("mouseup", finish, { once: true });
+		}, true);
+
+		header.addEventListener("touchstart", (startEvent) => {
+			if (dispatchingTouchStart) {
+				dispatchingTouchStart = false;
+				return;
+			}
+			const startTouchEvent = startEvent.touches[0];
+			if (!startTouchEvent || startEvent.target !== header) return;
+			startEvent.preventDefault();
+			startEvent.stopImmediatePropagation();
+			clearGesture();
+			const startX = startTouchEvent.clientX;
+			const startY = startTouchEvent.clientY;
+			let dragging = false;
+			const move = (event: TouchEvent): void => {
+				const touch = event.touches[0];
+				if (!touch || dragging || Math.hypot(touch.clientX - startX, touch.clientY - startY) < 5) return;
+				dragging = true;
+				dispatchingTouchStart = true;
+				header.dispatchEvent(new TouchEvent("touchstart", {
+					bubbles: true,
+					cancelable: true,
+					touches: Array.from(startEvent.touches),
+					targetTouches: Array.from(startEvent.targetTouches),
+					changedTouches: Array.from(startEvent.changedTouches),
+				}));
+			};
+			const finish = (): void => {
+				cleanup();
+				if (!dragging) toggleCollapse();
+			};
+			const cleanup = (): void => {
+				doc.removeEventListener("touchmove", move);
+				doc.removeEventListener("touchend", finish);
+				if (cancelGesture === cleanup) cancelGesture = null;
+			};
+			cancelGesture = cleanup;
+			doc.addEventListener("touchmove", move, { passive: false });
+			doc.addEventListener("touchend", finish, { once: true });
+		}, true);
+
+		this.frameCleanups.push(clearGesture);
+	}
+
+	private updateNativeNoteAccessibility(host: HTMLElement | null): void {
+		const shadow = host?.shadowRoot;
+		const anchor = shadow?.querySelector<HTMLElement>(".note-anchor");
+		if (anchor) {
+			const anchored = shadow?.querySelector(".note")?.classList.contains("note-anchored") ?? false;
+			anchor.setAttribute("aria-label", anchored ? "Unanchor note" : "Anchor note");
+			anchor.setAttribute("aria-pressed", String(anchored));
+			anchor.title = anchored
+				? "Anchoring is enabled. Drag the note onto page content to attach it."
+				: "Enable anchoring, then drag the note onto page content to attach it.";
+		}
+		const header = shadow?.querySelector<HTMLElement>("header");
+		if (header) header.setAttribute("aria-expanded", String(!shadow?.querySelector(".note")?.classList.contains("note-collapsed")));
+	}
+
+	private installNoteEditor(host: HTMLElement): void {
+		const shadow = host.shadowRoot;
+		if (!shadow) return;
 		const id = host.dataset.noteId;
 		if (!id) return;
 
@@ -614,7 +878,6 @@ export class HtmlPlusPlusView extends FileView {
 				textarea.addEventListener("input", () => {
 					this.noteSaveTimers.get(textarea)?.();
 					this.noteSaveTimers.delete(textarea);
-					if (!this.editorMode) return;
 					this.persistNoteDraft(textarea);
 					// The sandboxed snapshot frame cannot run its own timers.
 					const win = ownerWindow(this.contentEl);
@@ -632,50 +895,22 @@ export class HtmlPlusPlusView extends FileView {
 				textarea.addEventListener("change", () => {
 					this.noteSaveTimers.get(textarea)?.();
 					this.noteSaveTimers.delete(textarea);
-					if (this.editorMode) void this.updateNativeNote(id, textarea.value, textarea);
+					void Promise.resolve().then(() => {
+						if (!this.noteStateWriteQueued) {
+							void this.updateNativeNote(id, textarea.value, textarea);
+						}
+					});
 				});
 			}
 		}
-
-		const closeButton = host.ownerDocument.createElement("button");
-		closeButton.type = "button";
-		closeButton.dataset.hppNoteAction = "close";
-		closeButton.addEventListener("click", (event) => {
-			event.preventDefault();
-			event.stopPropagation();
-			if (panel.hasAttribute("data-hpp-collapsed")) this.collapsedNotes.delete(id);
-			else this.collapsedNotes.add(id);
-			this.refreshNoteControls(host);
-		});
-		controls.append(closeButton);
-
-		const deleteButton = host.ownerDocument.createElement("button");
-		deleteButton.type = "button";
-		deleteButton.dataset.hppNoteAction = "delete";
-		deleteButton.textContent = "Delete";
-		deleteButton.addEventListener("click", (event) => {
-			event.stopPropagation();
-			if (!this.editorMode) return;
-			void this.deleteNativeNote(id);
-		});
-		controls.append(deleteButton);
-
-		const dragHandle = host.ownerDocument.createElement("button");
-		dragHandle.type = "button";
-		dragHandle.dataset.hppNoteAction = "move";
-		dragHandle.textContent = "Move";
-		dragHandle.addEventListener("pointerdown", (event) => this.beginNoteMove(event, host, id));
-		controls.append(dragHandle);
-		this.refreshNoteControls(host);
-		this.bringNoteIntoReach(host, panel);
 	}
 
-	/** Shift a note saved outside the page (display only) so its controls can be reached; the next move saves it. */
-	private bringNoteIntoReach(host: HTMLElement, panel: HTMLElement): void {
+	private constrainNoteToReach(host: HTMLElement): void {
+		const panel = host.shadowRoot?.querySelector<HTMLElement>(".note");
 		const win = host.ownerDocument.defaultView;
-		const left = parseFloat(panel.style.left);
-		const top = parseFloat(panel.style.top);
-		if (!win || !Number.isFinite(left) || !Number.isFinite(top)) return;
+		const left = parseFloat(panel?.style.left ?? "");
+		const top = parseFloat(panel?.style.top ?? "");
+		if (!panel || !win || !Number.isFinite(left) || !Number.isFinite(top)) return;
 		const bounds = noteMoveBounds(panel, win);
 		const dx = clamp(0, bounds.minX, bounds.maxX);
 		const dy = clamp(0, bounds.minY, bounds.maxY);
@@ -686,84 +921,82 @@ export class HtmlPlusPlusView extends FileView {
 		host.dataset.noteOffsetY = String(Number(host.dataset.noteOffsetY ?? 0) + dy);
 	}
 
-	/** Close/Open note is view-only and works in both modes; editing actions need edit mode. */
-	private refreshNoteControls(host: HTMLElement): void {
-		const shadow = host.shadowRoot;
-		const panel = shadow?.querySelector<HTMLElement>(".note");
-		const id = host.dataset.noteId;
-		if (!shadow || !panel || !id) return;
-		const collapsed = this.collapsedNotes.has(id);
-		panel.toggleAttribute("data-hpp-collapsed", collapsed);
-		const textarea = shadow.querySelector<HTMLTextAreaElement>("textarea");
-		if (textarea) textarea.readOnly = !this.editorMode;
-		shadow.querySelectorAll<HTMLButtonElement>("[data-hpp-note-controls] button").forEach((button) => {
-			const action = button.dataset.hppNoteAction;
-			if (action === "close") {
-				button.textContent = collapsed ? "Open note" : "Close";
-				button.setAttribute("aria-expanded", String(!collapsed));
-			} else {
-				button.hidden = collapsed || !this.editorMode;
-			}
-		});
-	}
-
-	private beginNoteMove(event: PointerEvent, host: HTMLElement, id: string): void {
-		if (!this.editorMode) return;
-		event.preventDefault();
-		event.stopPropagation();
-		const win = host.ownerDocument.defaultView;
-		if (!win) return;
-		const startX = event.clientX;
-		const startY = event.clientY;
-		const initialX = Number(host.dataset.noteOffsetX ?? 0);
-		const initialY = Number(host.dataset.noteOffsetY ?? 0);
-		const panel = host.shadowRoot?.querySelector<HTMLElement>(".note");
-		const initialLeft = parseFloat(panel?.style.left ?? "");
-		const initialTop = parseFloat(panel?.style.top ?? "");
-		if (!panel || !Number.isFinite(initialLeft) || !Number.isFinite(initialTop)) {
-			new Notice("The note position cannot be mapped safely.");
+	private handleNoteControllerUpdate(doc: Document, changedHost?: HTMLElement | null): void {
+		for (const host of Array.from(doc.querySelectorAll<HTMLElement>("single-file-note"))) {
+			this.constrainNoteToReach(host);
+			this.updateNativeNoteAccessibility(host);
+		}
+		const changedId = changedHost?.dataset.noteId;
+		if (changedId) this.pendingNoteStateIds.add(changedId);
+		else this.noteStateWriteAll = true;
+		if (this.noteStateWriteQueued) return;
+		const win = ownerWindow(this.contentEl);
+		if (!win) {
+			new Notice("HTML++ could not schedule the note save.");
+			this.noteStateWriteAll = false;
+			this.pendingNoteStateIds.clear();
 			return;
 		}
-		const bounds = noteMoveBounds(panel, win);
-		let nextX = initialX;
-		let nextY = initialY;
-		const move = (moveEvent: PointerEvent): void => {
-			nextX = initialX + clamp(moveEvent.clientX - startX, bounds.minX, bounds.maxX);
-			nextY = initialY + clamp(moveEvent.clientY - startY, bounds.minY, bounds.maxY);
-			host.dataset.noteOffsetX = String(nextX);
-			host.dataset.noteOffsetY = String(nextY);
-			panel.style.left = `${initialLeft + nextX - initialX}px`;
-			panel.style.top = `${initialTop + nextY - initialY}px`;
-		};
-		const restore = (): void => {
-			host.dataset.noteOffsetX = String(initialX);
-			host.dataset.noteOffsetY = String(initialY);
-			panel.style.left = `${initialLeft}px`;
-			panel.style.top = `${initialTop}px`;
-		};
-		const cleanup = (): void => {
-			win.removeEventListener("pointermove", move);
-			win.removeEventListener("pointerup", finish);
-			win.removeEventListener("pointercancel", cancel);
-			win.removeEventListener("blur", cancel);
-			const index = this.frameCleanups.indexOf(cancel);
-			if (index >= 0) this.frameCleanups.splice(index, 1);
-		};
-		const cancel = (): void => {
-			cleanup();
-			restore();
-		};
-		const finish = (): void => {
-			cleanup();
-			void this.moveNativeNote(id, nextX, nextY, host.ownerDocument).then((saved) => {
-				if (!saved) restore();
+		this.noteStateWriteQueued = true;
+		setTimeoutIn(win, () => {
+			this.noteStateWriteQueued = false;
+			const noteIds = this.noteStateWriteAll ? undefined : new Set(this.pendingNoteStateIds);
+			this.noteStateWriteAll = false;
+			this.pendingNoteStateIds.clear();
+			void this.persistNoteControllerState(doc, noteIds);
+		}, 0);
+	}
+
+	private async persistNoteControllerState(doc: Document, noteIds?: ReadonlySet<string>): Promise<boolean> {
+		if (doc !== this.frame?.contentDocument || !this.file) return false;
+		const dirtyEditors = Array.from(this.noteEditors, ([textarea, editor]) => ({ textarea, editor }))
+			.filter(({ textarea }) => textarea.isConnected && textarea.value !== textarea.defaultValue);
+		const savedNote = dirtyEditors.length === 1
+			? { textarea: dirtyEditors[0].textarea, value: dirtyEditors[0].textarea.value }
+			: undefined;
+		const Parser = doc.defaultView?.DOMParser;
+		if (!Parser) throw new Error("HTML++ could not map the note state to its snapshot.");
+		const retryIds = new Set<string>();
+		const liveIds = new Set(Array.from(doc.querySelectorAll<HTMLElement>("single-file-note"))
+			.map((host) => host.dataset.noteId).filter((id): id is string => !!id));
+		if (!noteIds) {
+			const sourceDoc = new Parser().parseFromString(this.sourceHtml, "text/html");
+			for (const host of Array.from(sourceDoc.querySelectorAll<HTMLElement>("single-file-note"))) {
+				const id = host.dataset.noteId;
+				if (id && !liveIds.has(id)) retryIds.add(id);
+			}
+		}
+		for (const host of Array.from(doc.querySelectorAll<HTMLElement>("single-file-note"))) {
+			const id = host.dataset.noteId;
+			if (id && (!noteIds || noteIds.has(id)) &&
+				patchNativeNoteState(this.sourceHtml, id, host, doc) !== this.sourceHtml) {
+				retryIds.add(id);
+			}
+		}
+		const saved = await this.saveNativeEditor((source, recordPatches) => {
+			const sourceDoc = new Parser().parseFromString(source, "text/html");
+			const savedIds = Array.from(sourceDoc.querySelectorAll<HTMLElement>("single-file-note"))
+				.map((host) => host.dataset.noteId)
+				.filter((id): id is string => !!id);
+			const hosts = Array.from(doc.querySelectorAll<HTMLElement>("single-file-note"));
+			const removedIds = noteIds ? [] : savedIds.filter((id) => !liveIds.has(id));
+			if (removedIds.length > 1) throw new Error("Multiple note removals cannot be mapped safely.");
+			if (removedIds.length === 1) {
+				return patchDeleteNote(source, removedIds[0], recordPatches);
+			}
+			const changed = hosts.filter((host) => {
+				const id = host.dataset.noteId;
+				return !!id && (!noteIds || noteIds.has(id)) && patchNativeNoteState(source, id, host, doc) !== source;
 			});
-		};
-		win.addEventListener("pointermove", move);
-		win.addEventListener("pointerup", finish, { once: true });
-		win.addEventListener("pointercancel", cancel, { once: true });
-		win.addEventListener("blur", cancel, { once: true });
-		this.frameCleanups.push(cancel);
+			const updates = changed.flatMap((host) => {
+				const id = host.dataset.noteId;
+				return id ? [{ id, displayHost: host, displayDocument: doc }] : [];
+			});
+			return patchNativeNoteStates(source, updates, recordPatches);
+		}, savedNote, true, (original, current) =>
+			retryIds.size > 0 && Array.from(retryIds).every((id) => canRetryNoteText(original, current, id)), true);
+		if (!saved && !this.hasUnsavedNotes() && this.file) this.renderSource(this.sourceHtml, this.file);
+		return saved;
 	}
 
 	private hasUnsavedNotes(savedNote?: { textarea: HTMLTextAreaElement; value: string }): boolean {
@@ -851,10 +1084,6 @@ export class HtmlPlusPlusView extends FileView {
 			patches?: BytePatch[],
 		) => Promise<PreparedHistoryWrite | null>,
 	): Promise<boolean> {
-		if (!ANNOTATION_WRITES_READY) {
-			new Notice(EDITOR_UNAVAILABLE);
-			return false;
-		}
 		const file = this.file;
 		if (!file) {
 			new Notice("HTML++ could not save annotations without an open snapshot.");
@@ -943,10 +1172,22 @@ export class HtmlPlusPlusView extends FileView {
 		await this.restoreAnnotationHistory("redo");
 	}
 
+	public handleAnnotationHistoryKeydown(event: KeyboardEvent): boolean {
+		const direction = annotationHistoryShortcut(event);
+		if (!direction || event.defaultPrevented) return false;
+		event.preventDefault();
+		event.stopPropagation();
+		if (direction === "undo") void this.undoLastAnnotationWrite();
+		else void this.redoLastAnnotationWrite();
+		return true;
+	}
+
 	/** Undo/redo presses made while a restore is running are queued, so each press counts. */
 	private async restoreAnnotationHistory(direction: "undo" | "redo"): Promise<void> {
-		if (!ANNOTATION_WRITES_READY) {
-			new Notice(EDITOR_UNAVAILABLE);
+		const file = this.file;
+		await this.pendingEditorWrite;
+		if (this.file !== file) {
+			new Notice("The snapshot changed before annotation history could be restored.");
 			return;
 		}
 		if (this.historyRestoring) {
@@ -954,7 +1195,6 @@ export class HtmlPlusPlusView extends FileView {
 			this.historyProgress?.setMessage(this.historyProgressMessage());
 			return this.historyRestoring;
 		}
-		const file = this.file;
 		if (!file || !this.annotationHistory.peek(file, direction)) {
 			new Notice(`There is no annotation write to ${direction} in this snapshot.`);
 			return;
@@ -1065,7 +1305,7 @@ export class HtmlPlusPlusView extends FileView {
 	}
 
 	private async addNativeSelectionHighlight(color: HighlightColorName): Promise<void> {
-		if (!this.editorMode || !this.selectedRange) return;
+		if (!this.selectedRange) return;
 		const range = this.selectedRange;
 		const file = this.file;
 		const text = this.selectedQuote?.exact ?? range.toString();
@@ -1171,8 +1411,10 @@ export class HtmlPlusPlusView extends FileView {
 				new Notice("HTML++ could not open the note attached to this highlight.");
 				return;
 			}
-			const open = panel.querySelector<HTMLButtonElement>("[data-hpp-note-controls] button");
-			if (open?.textContent === "Open note") open.click();
+			if (panel.classList.contains("note-collapsed")) {
+				panel.classList.remove("note-collapsed");
+				this.handleNoteControllerUpdate(element.ownerDocument);
+			}
 			textarea.focus();
 			textarea.select();
 			return;
@@ -1201,10 +1443,6 @@ export class HtmlPlusPlusView extends FileView {
 	}
 
 	private async addEditorNote(): Promise<void> {
-		if (!ANNOTATION_WRITES_READY) {
-			new Notice(EDITOR_UNAVAILABLE);
-			return;
-		}
 		const doc = this.frame?.contentDocument;
 		const position = doc ? newNativeNotePosition(doc) : undefined;
 		const saved = await this.saveNativeEditor(
@@ -1230,23 +1468,6 @@ export class HtmlPlusPlusView extends FileView {
 		);
 		if (!automatic || !saved) new Notice(saved ? "Note text saved." : "The note text could not be saved.");
 		return saved;
-	}
-
-	private async moveNativeNote(id: string, x: number, y: number, doc: Document): Promise<boolean> {
-		const saved = await this.saveNativeEditor(
-			(source, recordPatches) => patchNotePosition(source, id, x, y, doc, recordPatches), undefined, true,
-			(original, current) => canRetryNoteText(original, current, id),
-		);
-		if (!saved) new Notice("The note position could not be saved.");
-		return saved;
-	}
-
-	private async deleteNativeNote(id: string): Promise<void> {
-		const saved = await this.saveNativeEditor(
-			(source, recordPatches) => patchDeleteNote(source, id, recordPatches), undefined, true,
-			(original, current) => canRetryNoteText(original, current, id),
-		);
-		new Notice(saved ? "Note deleted and saved." : "The note could not be deleted.");
 	}
 
 	private runNativeFind(query: string, backwards: boolean, restart = false): void {
@@ -1353,11 +1574,6 @@ export class HtmlPlusPlusView extends FileView {
 		}
 		this.frameReady = true;
 		this.renderedPath = this.file.path;
-		const noteIds = new Set(Array.from(doc.querySelectorAll<HTMLElement>("single-file-note"))
-			.map((host) => host.dataset.noteId));
-		for (const id of this.collapsedNotes) {
-			if (!noteIds.has(id)) this.collapsedNotes.delete(id);
-		}
 		const textIndex = createDocumentTextIndex(doc.body);
 		this.textIndex = textIndex;
 		try {
@@ -1378,8 +1594,7 @@ export class HtmlPlusPlusView extends FileView {
 			const remaining = unanchored.length > 5 ? ` and ${unanchored.length - 5} more` : "";
 			new Notice(`SingleFile notes without matching anchors: ${listed}${remaining}. Their content remains in the snapshot.`);
 		}
-		if (this.editorMode) this.installEditorControls(doc);
-		else doc.querySelectorAll<HTMLElement>("single-file-note").forEach((host) => this.installNoteControls(host));
+		this.installEditorControls(doc);
 		this.editorBar?.show();
 		this.refreshBacklinks();
 		const scroll = this.pendingScrollRestore;
@@ -1398,7 +1613,8 @@ export class HtmlPlusPlusView extends FileView {
 	private async waitForFrameReady(): Promise<void> {
 		if (this.frameReady) return;
 		const win = ownerWindow(this.contentEl);
-		if (!this.frame || !win) throw new Error("The snapshot frame is not ready.");
+		const frame = this.frame;
+		if (!frame || !win) throw new Error("The snapshot frame is not ready.");
 		await new Promise<void>((resolve, reject) => {
 			let cancelTimeout = (): void => {};
 			const onReady = (): void => {
@@ -1410,6 +1626,11 @@ export class HtmlPlusPlusView extends FileView {
 				this.frameReadyWaiters = this.frameReadyWaiters.filter((waiter) => waiter !== onReady);
 				reject(new Error("The snapshot did not finish loading in time."));
 			}, 10_000);
+			if (frame.isConnected && !this.pendingFrame && frame.srcdoc && frame.contentDocument?.URL === "about:blank") {
+				// Re-trigger srcdoc navigation when a revealed view retains its initial blank document.
+				const srcdoc = frame.srcdoc;
+				frame.srcdoc = srcdoc;
+			}
 		});
 	}
 
@@ -1434,6 +1655,7 @@ export class HtmlPlusPlusView extends FileView {
 		const win = ownerWindow(this.contentEl);
 		if (!win) return null;
 		const theme = this.containerEl.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
+		const iconFilter = theme === "dark" ? "invert(1)" : "none";
 		const computed = win.getComputedStyle(this.containerEl);
 		const properties = [
 			"--background-secondary", "--background-modifier-border", "--text-normal",
@@ -1446,18 +1668,19 @@ export class HtmlPlusPlusView extends FileView {
 			.join(" ");
 		return [
 			`:host { ${variables} }`,
-			".note-anchor, .note-remove, .note-resize { display: none !important; }",
 			".note { z-index: 2147483646; width: max-content; height: auto; padding: 0.5em; background: var(--background-secondary, #eee) !important; color: var(--text-normal, #222) !important; border: 1px solid var(--background-modifier-border, #888); border-left-width: 4px; border-radius: var(--radius-m, 6px); box-shadow: var(--shadow-s, 0 1px 3px #0003) !important; box-sizing: border-box; font-family: var(--font-interface, sans-serif); max-width: calc(100vw - 16px); }",
 			...HIGHLIGHT_PALETTE.map((color) =>
 				`.note.note-${color.name} { border-left-color: ${getHighlightColor(color.name, theme)}; }`),
-			".note header { display: none !important; }",
+			".note header { display: block !important; position: relative; min-height: 2em; background: var(--background-secondary, #eee) !important; color: var(--text-normal, #222) !important; border-bottom: 1px solid var(--background-modifier-border, #888); cursor: grab; }",
+			`.note .note-anchor, .note .note-remove { display: block !important; filter: ${iconFilter}; opacity: .7; }`,
+			".note .note-anchor:focus-visible, .note .note-remove:focus-visible, .note header:focus-visible { outline: 2px solid var(--interactive-accent, currentColor); outline-offset: 1px; }",
+			".note .note-resize { display: block !important; border-right: 2px solid var(--text-muted, currentColor); border-bottom: 2px solid var(--text-muted, currentColor); }",
 			".note blockquote { background: transparent !important; color: inherit !important; font: inherit; margin: 0; }",
 			".note textarea { background: transparent !important; color: inherit !important; border: 0; box-sizing: border-box; font: inherit; width: 12em; min-height: 5em; max-width: 100%; }",
-			".hpp-note-controls { display: flex; flex-wrap: wrap; gap: 4px; }",
-			".hpp-note-controls button { background: var(--interactive-normal, transparent); color: inherit; border: 1px solid var(--background-modifier-border, #888); border-radius: var(--radius-m, 6px); font: inherit; padding: 2px 6px; }",
-			".note[data-hpp-collapsed] { display: flex !important; width: max-content !important; min-width: 0 !important; height: auto !important; min-height: 0 !important; }",
-			".note[data-hpp-collapsed] .hpp-note-controls button { white-space: nowrap; }",
-			".note[data-hpp-collapsed] blockquote, .hpp-note-controls button[hidden] { display: none !important; }",
+			".note.note-collapsed { height: auto !important; min-height: 0 !important; max-height: none !important; }",
+			".note.note-collapsed blockquote { height: 0 !important; min-height: 0 !important; visibility: hidden !important; overflow: hidden !important; }",
+			".note.note-collapsed textarea { visibility: hidden !important; }",
+			".note.note-collapsed .note-resize { display: none !important; }",
 		].join("\n");
 	}
 
@@ -1517,14 +1740,7 @@ export class HtmlPlusPlusView extends FileView {
 			return;
 		}
 		const onKeydown = (event: KeyboardEvent): void => {
-			const historyAction = annotationHistoryShortcut(event);
-			if (historyAction) {
-				event.preventDefault();
-				event.stopPropagation();
-				if (historyAction === "undo") void this.undoLastAnnotationWrite();
-				else void this.redoLastAnnotationWrite();
-				return;
-			}
+			if (this.handleAnnotationHistoryKeydown(event)) return;
 			forwardIframeKeydown(this.containerEl.ownerDocument, event);
 		};
 		const onPointerDown = (): void => {
@@ -1948,6 +2164,8 @@ export class HtmlPlusPlusView extends FileView {
 	private clearFrameListeners(): void {
 		this.cancelPendingFlash?.();
 		this.cancelPendingFlash = null;
+		this.noteCollapseObserver?.disconnect();
+		this.noteCollapseObserver = null;
 		for (const cancel of this.noteSaveTimers.values()) cancel();
 		this.noteSaveTimers.clear();
 		this.cancelSelectionTimer?.();

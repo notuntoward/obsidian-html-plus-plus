@@ -15,7 +15,6 @@ describe("editor controls in a second document", () => {
 			new App().workspace.getLeaf("tab"),
 			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
 		);
-		view["editorMode"] = true;
 		const open = vi.fn();
 		view["openHighlightActions"] = open;
 		view["installEditorControls"](doc);
@@ -36,7 +35,6 @@ describe("editor controls in a second document", () => {
 			new App().workspace.getLeaf("tab"),
 			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
 		);
-		view["editorMode"] = true;
 		const recolor = vi.fn();
 		const note = vi.fn();
 		const copy = vi.fn();
@@ -103,7 +101,6 @@ describe("editor controls in a second document", () => {
 			new App().workspace.getLeaf("tab"),
 			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
 		);
-		view["editorMode"] = true;
 		view["selectedRange"] = range;
 		view.file = new TFile();
 		const save = vi.fn(async (mutator: (input: string) => string) => {
@@ -135,56 +132,32 @@ describe("editor controls in a second document", () => {
 		expect(copy).toHaveBeenCalledWith("#hl=7&color=blue", "first second", "blue", "7");
 	});
 
-	it("restores note controls after the editor is closed and reopened", () => {
+	it("exposes the native note controller controls to keyboard users", () => {
 		const doc = document.implementation.createHTMLDocument("pop-out");
 		const host = doc.createElement("single-file-note");
-		host.dataset.noteId = "1";
 		const shadow = host.attachShadow({ mode: "open" });
 		const panel = doc.createElement("div");
 		panel.className = "note";
-		panel.append(doc.createElement("textarea"));
-		shadow.append(panel);
+		const header = doc.createElement("header");
+		const anchor = doc.createElement("img");
+		anchor.className = "note-anchor";
+		const remove = doc.createElement("img");
+		remove.className = "note-remove";
+		header.append(anchor, remove);
+		panel.append(header, doc.createElement("blockquote"), doc.createElement("div"));
+		shadow.append(doc.createElement("style"), panel);
 		doc.body.append(host);
 		const view = new HtmlPlusPlusView(
 			new App().workspace.getLeaf("tab"),
 			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
 		);
-		view["installEditorControls"](doc);
-		shadow.querySelector("[data-hpp-note-controls]")?.remove();
+		view["installNativeNoteAccessibility"](host);
 
-		view["installEditorControls"](doc);
-
-		expect(shadow.querySelector("[data-hpp-note-controls]")).not.toBeNull();
-	});
-
-	it("lets a note be closed and reopened, with edit actions available by default", () => {
-		const doc = document.implementation.createHTMLDocument("pop-out");
-		const host = doc.createElement("single-file-note");
-		host.dataset.noteId = "1";
-		const shadow = host.attachShadow({ mode: "open" });
-		const panel = doc.createElement("div");
-		panel.className = "note";
-		panel.append(doc.createElement("textarea"));
-		shadow.append(panel);
-		doc.body.append(host);
-		const view = new HtmlPlusPlusView(
-			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
-		);
-		view["installNoteControls"](host);
-		const buttons = (action: string) =>
-			shadow.querySelector<HTMLButtonElement>(`[data-hpp-note-action="${action}"]`);
-
-		expect(shadow.querySelector("textarea")?.readOnly).toBe(false);
-		expect(buttons("delete")?.hidden).toBe(false);
-		buttons("close")?.click();
-		expect(panel.hasAttribute("data-hpp-collapsed")).toBe(true);
-		expect(buttons("close")?.textContent).toBe("Open note");
-		expect(buttons("delete")?.hidden).toBe(true);
-
-		buttons("close")?.click();
-		expect(panel.hasAttribute("data-hpp-collapsed")).toBe(false);
-		expect(buttons("delete")?.hidden).toBe(false);
+		expect(header.getAttribute("role")).toBe("button");
+		expect(header.tabIndex).toBe(0);
+		expect(anchor.getAttribute("role")).toBe("button");
+		expect(anchor.getAttribute("aria-label")).toBe("Anchor note");
+		expect(remove.getAttribute("aria-label")).toBe("Delete note");
 	});
 
 	it("restores and saves a persisted draft in the editable note", async () => {
@@ -291,36 +264,6 @@ describe("editor controls in a second document", () => {
 		expect(app.saveLocalStorage).not.toHaveBeenCalled();
 	});
 
-	it("cancels a pop-out note drag without saving or leaving a moved preview", () => {
-		const doc = document.implementation.createHTMLDocument("pop-out");
-		Object.defineProperty(doc, "defaultView", { value: window });
-		const host = doc.createElement("single-file-note");
-		host.dataset.noteId = "1";
-		host.dataset.noteOffsetX = "5";
-		host.dataset.noteOffsetY = "7";
-		const panel = doc.createElement("div");
-		panel.className = "note";
-		panel.style.left = "20px";
-		panel.style.top = "30px";
-		host.attachShadow({ mode: "open" }).append(panel);
-		doc.body.append(host);
-		const view = new HtmlPlusPlusView(
-			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
-		);
-		view["editorMode"] = true;
-		const save = vi.fn(async () => true);
-		view["moveNativeNote"] = save;
-		const down = { clientX: 0, clientY: 0, preventDefault: vi.fn(), stopPropagation: vi.fn() } as unknown as PointerEvent;
-		view["beginNoteMove"](down, host, "1");
-		window.dispatchEvent(new MouseEvent("pointermove", { clientX: 10, clientY: 20 }));
-		window.dispatchEvent(new Event("pointercancel"));
-		expect([panel.style.left, panel.style.top, host.dataset.noteOffsetX, host.dataset.noteOffsetY])
-			.toEqual(["20px", "30px", "5", "7"]);
-		expect(save).not.toHaveBeenCalled();
-		view["clearFrameListeners"]();
-	});
-
 	it("debounces note saves on the containing pop-out window", () => {
 		const popout = document.implementation.createHTMLDocument("pop-out");
 		let runTimer: (() => void) | undefined;
@@ -341,10 +284,9 @@ describe("editor controls in a second document", () => {
 			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
 		);
 		view.contentEl = popout.createElement("div");
-		view["editorMode"] = true;
 		const save = vi.fn(async () => true);
 		view["updateNativeNote"] = save;
-		view["installEditorControls"](doc);
+		view["installNoteEditor"](host);
 
 		textarea.value = "draft";
 		textarea.dispatchEvent(new Event("input"));

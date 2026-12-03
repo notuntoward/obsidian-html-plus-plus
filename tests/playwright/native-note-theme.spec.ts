@@ -15,7 +15,6 @@ const bundle = buildSync({
 					view.containerEl = view.contentEl;
 					view.frame = frame;
 					view.file = {};
-					view.editorMode = true;
 					view.searchableContentRequested = true;
 					view.installFrameStyles = () => {};
 					view.bindFrameEvents = () => {};
@@ -61,8 +60,10 @@ for (const theme of ["light", "dark"] as const) {
 			const note = frame.locator("single-file-note .note");
 			await expect(note).toHaveCSS("background-color", theme === "light" ? "rgb(238, 238, 238)" : "rgb(41, 41, 41)");
 			await expect(note).toHaveCSS("color", theme === "light" ? "rgb(34, 34, 34)" : "rgb(238, 238, 238)");
-			await expect(frame.getByRole("button", { name: "Close", exact: true })).toHaveCSS("color", theme === "light" ? "rgb(34, 34, 34)" : "rgb(238, 238, 238)");
-			await expect(frame.getByRole("button", { name: "Close", exact: true })).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+			await expect(frame.getByRole("button", { name: "Move or collapse note" })).toHaveCSS("color", theme === "light" ? "rgb(34, 34, 34)" : "rgb(238, 238, 238)");
+			await expect(frame.getByRole("button", { name: "Move or collapse note" })).toHaveCSS(
+				"background-color", theme === "light" ? "rgb(238, 238, 238)" : "rgb(41, 41, 41)",
+			);
 			const box = await note.boundingBox();
 			expect(box).not.toBeNull();
 			expect(box!.x + box!.width).toBeLessThanOrEqual(width);
@@ -86,10 +87,12 @@ test("stock SingleFile note backgrounds follow the Obsidian theme", async ({ pag
 		iframe { width: 400px; height: 300px; }
 	</style><body class="theme-dark"><div class="hpp-view"><iframe sandbox="allow-same-origin"></iframe></div></body>`);
 	await page.addScriptTag({ content: bundle });
-	const source = `<html><body><single-file-note data-note-id="1"><template shadowrootmode="open">
-		<style>.note-blue blockquote { background-color: #95d0ff; }</style>
-		<div class="note note-blue"><blockquote><textarea>Stock note</textarea></blockquote></div>
-	</template></single-file-note></body></html>`;
+	const source = await page.evaluate(() => {
+		const api = Reflect.get(window, "noteThemeTest");
+		return Reflect.apply(Reflect.get(api, "makeSource"), api, [
+			"<html><body><p>Stock note</p></body></html>",
+		]) as string;
+	});
 	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	await expect(frame.locator("single-file-note textarea")).toBeVisible();
@@ -101,7 +104,7 @@ test("stock SingleFile note backgrounds follow the Obsidian theme", async ({ pag
 	await expect(frame.locator("single-file-note textarea")).toHaveCSS("color", "rgb(238, 238, 238)");
 });
 
-const legacyNote = `<single-file-note data-note-id="9"><template shadowrootmode="open"><style>:host{position:absolute;top:0;left:0;z-index:2147483646}</style><div class="note note-yellow" style="position: absolute; left: 20px; top: 20px;"><blockquote><textarea>Legacy</textarea></blockquote></div></template></single-file-note>`;
+const legacyNote = `<single-file-note data-note-id="9"><template shadowrootmode="open"><style>:host{position:absolute;top:0;left:0;z-index:2147483646}</style><div class="note note-yellow note-anchored" style="position: absolute; left: 20px; top: 20px;"><header><img class="note-anchor"><img class="note-remove"></header><blockquote><textarea>Legacy</textarea></blockquote><div class="note-resize"></div></div></template></single-file-note>`;
 for (const kind of ["new", "legacy"] as const) {
 	test(`${kind} notes stay clickable above a fixed page sidebar`, async ({ page }) => {
 		await page.setContent(`<body><div class="hpp-view"><iframe sandbox="allow-same-origin" style="width: 500px; height: 400px;"></iframe></div></body>`);

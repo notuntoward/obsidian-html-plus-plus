@@ -8,7 +8,7 @@ import {
 	type App,
 	type SettingDefinitionItem,
 } from "obsidian";
-import { readClipboardIn } from "commons/windows";
+import { onEachDocument, readClipboardIn } from "commons/windows";
 import { HIGHLIGHT_PALETTE, type HighlightColorName } from "commons/color";
 import { getRegisteredViewType, openFileInLeaf } from "commons/workspace";
 import {
@@ -70,6 +70,13 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			new Notice("HTML++ could not read saved note drafts: " + String(error), 0);
 		}
 		this.registerView(VIEW_TYPE, (leaf) => new HtmlPlusPlusView(leaf, this));
+		onEachDocument(this, "keydown", (event) => {
+			const view = this.app.workspace.getActiveViewOfType(HtmlPlusPlusView);
+			if (!view || view.containerEl.ownerDocument !== event.currentTarget) return;
+			if (event.target !== view.containerEl.ownerDocument.body &&
+				!event.composedPath().includes(view.containerEl)) return;
+			view.handleAnnotationHistoryKeydown(event);
+		}, true);
 		registerAnnotationEmbeds(this);
 		this.addCommand({
 			id: "recover-note-drafts",
@@ -325,11 +332,8 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			try {
 				const file = this.app.vault.getAbstractFileByPath(draft.path);
 				if (!(file instanceof TFile)) throw new Error("The snapshot file no longer exists.");
-				let view = this.findHtmlView(draft.path);
-				if (!view) {
-					await openFileInLeaf(this.app, file, { newLeaf: "tab", reuseExisting: true });
-					view = this.findHtmlView(draft.path);
-				}
+				await openFileInLeaf(this.app, file, { newLeaf: "tab", reuseExisting: true });
+				const view = this.findHtmlView(draft.path);
 				if (!view) throw new Error("HTML++ could not open the snapshot view.");
 				await view.restoreUnsavedNoteDraft(draft);
 				restored++;

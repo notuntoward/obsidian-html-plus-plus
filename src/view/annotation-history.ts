@@ -250,8 +250,7 @@ export class AnnotationHistory {
 		const autoRedo = state.redo;
 		const autoRedoBytes = this.entriesBytes(autoRedo);
 		const projectedBytes = this.totalBytes(baseEntries) - autoRedoBytes + bytes;
-		const needsCapacityChoice = bytes > this.maxBytes ||
-			projectedBytes > this.maxBytes || fileUndo.length + 1 > this.maxDepth;
+		const needsCapacityChoice = bytes > this.maxBytes || projectedBytes > this.maxBytes;
 
 		let evicted = new Set<AnnotationHistoryEntry>();
 		let decision: HistoryCapacityChoice = "make-room";
@@ -269,6 +268,8 @@ export class AnnotationHistory {
 				);
 				if (decision !== "make-room" && decision !== "clear-all") return null;
 			}
+		} else if (fileUndo.length + 1 > this.maxDepth) {
+			evicted = new Set(fileUndo.slice(0, fileUndo.length + 1 - this.maxDepth));
 		}
 
 		return {

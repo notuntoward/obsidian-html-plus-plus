@@ -558,9 +558,120 @@ test("undo and redo shortcuts work in the active HTML++ snapshot", async () => {
 	}
 });
 
+for (const inPopout of [false, true]) {
+	for (const action of ["highlight", "note", "collapse"] as const) {
+		test(`${action} mouse controls support immediate undo/redo in the ${inPopout ? "pop-out" : "main"} window`, async () => {
+			const filePath = `Mouse-history-${action}-${inPopout}.html`;
+			const original = '<html><body><p><span id="target">Alpha beta gamma delta epsilon</span></p></body></html>';
+			let page = run.page;
+			const readSource = () => run.page.evaluate(async (path) => {
+				const app = (window as any).app;
+				return app.vault.cachedRead(app.vault.getAbstractFileByPath(path)) as Promise<string>;
+			}, filePath);
+			try {
+				await run.page.evaluate(async ({ path, source, inPopout }) => {
+					const app = (window as any).app;
+					const file = await app.vault.create(path, source);
+					const leaf = app.workspace.getLeaf(inPopout ? "window" : false);
+					await leaf.openFile(file);
+					app.workspace.setActiveLeaf(leaf, { focus: true });
+				}, { path: filePath, source: original, inPopout });
+				if (inPopout) {
+					await expect.poll(async () => {
+						for (const candidate of run.page.context().pages()) {
+							if (candidate !== run.page && await candidate.locator(".hpp-view .hpp-frame").count()) {
+								page = candidate;
+								return true;
+							}
+						}
+						return false;
+					}).toBe(true);
+				}
+				const view = page.locator(".workspace-leaf.mod-active .hpp-view");
+				const frame = view.frameLocator(".hpp-frame");
+				await expect(frame.locator("#target")).toBeVisible();
+				if (action === "highlight") {
+					await frame.locator("#target").dblclick({ position: { x: 10, y: 8 } });
+					await view.getByRole("button", { name: "Highlight yellow", exact: true }).click({ timeout: 5000 });
+				} else {
+					await view.getByRole("button", { name: "Add SingleFile note" }).click();
+					if (action === "collapse") {
+						const note = frame.locator("single-file-note");
+						const header = note.getByRole("button", { name: "Move or collapse note" });
+						const box = await header.boundingBox();
+						if (!box) throw new Error("Note header is not visible.");
+						const x = box.x + box.width / 2;
+						const y = box.y + box.height / 2;
+						await page.mouse.click(x, y);
+						await expect(header).toHaveAttribute("aria-expanded", "false");
+						// Reuse the same screen position: collapsing must not move Delete under the pointer.
+						await page.mouse.click(x, y);
+						await expect(note).toHaveCount(1);
+						await expect(header).toHaveAttribute("aria-expanded", "true");
+						await expect(note.locator("textarea")).toBeVisible();
+						await expect.poll(readSource).not.toMatch(/class="[^"]*\bnote-collapsed\b/);
+						await note.getByRole("button", { name: "Delete note", exact: true }).click();
+						await expect(note).toHaveCount(0);
+						await page.keyboard.press("Control+z");
+						await expect(note).toHaveCount(1);
+						return;
+					}
+				}
+				await page.keyboard.press("Control+z");
+				await expect.poll(readSource).toBe(original);
+				await expect(frame.locator("single-file-note, .single-file-highlight")).toHaveCount(0);
+				await page.keyboard.press("Control+Shift+z");
+				await expect.poll(readSource).not.toBe(original);
+				const edited = await readSource();
+				await expect(frame.locator(action === "note" ? "single-file-note" : ".single-file-highlight")).toHaveCount(1);
+				await page.keyboard.press("Control+z");
+				await expect.poll(readSource).toBe(original);
+				await page.keyboard.press("Control+y");
+				await expect.poll(readSource).toBe(edited);
+				const leaf = page.locator(".workspace-leaf.mod-active");
+				await leaf.getByRole("button", { name: "Undo annotation edit", exact: true }).press("Enter");
+				await expect.poll(readSource).toBe(original);
+				await leaf.getByRole("button", { name: "Redo annotation edit", exact: true }).press("Enter");
+				await expect.poll(readSource).toBe(edited);
+				// A new annotation after undo must discard the redo branch.
+				await page.keyboard.press("Control+z");
+				await expect.poll(readSource).toBe(original);
+				await view.getByRole("button", { name: "Add SingleFile note" }).click();
+				await expect(frame.locator("single-file-note")).toHaveCount(1);
+				const branch = await readSource();
+				const redoNotices = async () => {
+					const counts = await Promise.all(run.page.context().pages().map((candidate) =>
+						candidate.locator(".notice").filter({ hasText: "There is no annotation write to redo" }).count()));
+					return counts.reduce((total, count) => total + count, 0);
+				};
+				const previousNotices = await redoNotices();
+				await page.keyboard.press("Control+Shift+z");
+				await expect.poll(redoNotices).toBeGreaterThan(previousNotices);
+				expect(await readSource()).toBe(branch);
+			} finally {
+				await run.page.evaluate(async () => {
+					const app = (window as any).app;
+					const leaf = app.workspace.getLeavesOfType("html-plus-plus")
+						.find((leaf: any) => leaf.view.containerEl.ownerDocument === document);
+					if (!leaf) throw new Error("The main-window HTML++ leaf is unavailable.");
+					app.workspace.setActiveLeaf(leaf, { focus: true });
+					const snapshot = app.vault.getAbstractFileByPath("Snapshot.html");
+					if (snapshot) await leaf.openFile(snapshot);
+				});
+				if (inPopout && page !== run.page) await page.evaluate(() => window.close());
+				await run.page.evaluate(async (path) => {
+					const app = (window as any).app;
+					const file = app.vault.getAbstractFileByPath(path);
+					if (file) await app.vault.delete(file);
+				}, filePath);
+			}
+		});
+	}
+}
+
 test("recovers and saves an unsaved note draft in real Obsidian", async () => {
 	const filePath = "Draft-recovery.html";
-	const source = readFileSync(path.join(REPO, "tests", "fixtures", "singlefile-structure.html"), "utf8");
+	const source = readFileSync(path.join(REPO, "tests", "fixtures", "stock-singlefile", "stock-resaved.html"), "utf8");
 	const draft = {
 		token: "obsidian-recovery-test",
 		path: filePath,
@@ -575,20 +686,42 @@ test("recovers and saves an unsaved note draft in real Obsidian", async () => {
 		}, { path: filePath, source });
 		const textarea = run.page.frameLocator(".workspace-leaf.mod-active .hpp-view iframe.hpp-frame")
 			.locator('single-file-note[data-note-id="1"] textarea');
-		await expect(textarea).toHaveValue("Example note");
+		await expect(textarea).toHaveValue("HTML++ round-trip note");
 		await run.page.evaluate(async () => {
 			const app = (window as any).app;
 			await app.workspace.getLeaf(false).openFile(app.vault.getAbstractFileByPath("Snapshot.html"));
 		});
 
-		await run.page.evaluate(({ draft, id }) => {
+		await run.page.evaluate(async ({ draft, id }) => {
 			const app = (window as any).app;
 			app.saveLocalStorage("html-plus-plus-note-drafts", [draft]);
-			app.commands.executeCommandById(`${id}:recover-note-drafts`);
+			const callback = app.commands.commands[`${id}:recover-note-drafts`]?.callback;
+			if (typeof callback !== "function") throw new Error("The note recovery command is not registered.");
+			await callback();
 		}, { draft, id: PLUGIN_ID });
 
-		await expect(textarea).toHaveValue(draft.text);
-		await expect(textarea).toBeEditable();
+		await expect.poll(async () => run.page.evaluate((path) => {
+			const app = (window as any).app;
+			const view = app.workspace.getLeavesOfType("html-plus-plus")
+				.map((leaf: any) => leaf.view)
+				.find((candidate: any) => candidate.file?.path === path);
+			const doc = view?.frame?.contentDocument as Document | undefined;
+			const editor = doc
+				?.querySelector<HTMLElement>('single-file-note[data-note-id="1"]')
+				?.shadowRoot?.querySelector<HTMLTextAreaElement>("textarea");
+			return editor?.value ?? null;
+		}, filePath), { timeout: 10_000 }).toBe(draft.text);
+		const restoredEditable = await run.page.evaluate((path) => {
+			const app = (window as any).app;
+			const view = app.workspace.getLeavesOfType("html-plus-plus")
+				.map((leaf: any) => leaf.view)
+				.find((candidate: any) => candidate.file?.path === path);
+			const doc = view?.frame?.contentDocument as Document | undefined;
+			return !doc
+				?.querySelector<HTMLElement>('single-file-note[data-note-id="1"]')
+				?.shadowRoot?.querySelector<HTMLTextAreaElement>("textarea")?.readOnly;
+		}, filePath);
+		expect(restoredEditable).toBe(true);
 		await expect.poll(async () => run.page.evaluate(async (path) => {
 			const app = (window as any).app;
 			return app.vault.cachedRead(app.vault.getAbstractFileByPath(path));
@@ -618,8 +751,13 @@ test("reopens a closed note after annotation undo in real Obsidian", async () =>
 		await view.getByRole("button", { name: "Add SingleFile note" }).click();
 		const frame = view.frameLocator(".hpp-frame");
 		const note = frame.locator("single-file-note");
-		await note.getByRole("button", { name: "Close", exact: true }).click();
-		await expect(note.getByRole("button", { name: "Open note" })).toBeVisible();
+		const header = note.getByRole("button", { name: "Move or collapse note" });
+		await header.press("Enter");
+		await expect(header).toHaveAttribute("aria-expanded", "false");
+		await expect.poll(() => run.page.evaluate(async (path) => {
+			const app = (window as any).app;
+			return app.vault.cachedRead(app.vault.getAbstractFileByPath(path));
+		}, filePath)).toContain("note-collapsed");
 		await run.page.evaluate(async () => {
 			const view = (window as any).app.workspace.activeLeaf.view;
 			const save = Reflect.get(view, "saveNativeEditor");
@@ -636,15 +774,15 @@ test("reopens a closed note after annotation undo in real Obsidian", async () =>
 			};
 			if (!await Reflect.apply(save, view, [write])) throw new Error("Could not save the test annotation.");
 		});
-		await expect(note.getByRole("button", { name: "Open note" })).toBeVisible();
+		await expect(header).toHaveAttribute("aria-expanded", "false");
 		await run.page.evaluate((id) => (window as any).app.commands.executeCommandById(`${id}:undo-annotation-write`), PLUGIN_ID);
 		await expect.poll(() => run.page.evaluate(async (path) => {
 			const app = (window as any).app;
 			return app.vault.cachedRead(app.vault.getAbstractFileByPath(path));
 		}, filePath)).not.toContain("note close undo test");
 		await expect(view.locator(".hpp-frame")).not.toHaveCSS("pointer-events", "none");
-		await expect(note.getByRole("button", { name: "Open note" })).toBeVisible();
-		await note.getByRole("button", { name: "Open note" }).click();
+		await expect(header).toHaveAttribute("aria-expanded", "false");
+		await header.press("Enter");
 		await expect(note.locator("textarea")).toBeEditable();
 	} finally {
 		await run.page.evaluate(async (path) => {
@@ -686,20 +824,30 @@ test("undoing mixed note and highlight edits restores the original snapshot", as
 		await expect(notes).toHaveCount(initialNotes + 1);
 		const firstNote = notes.nth(initialNotes);
 		steps.push({ step: "add note 1", depth: await undoDepth() });
-		const move = firstNote.getByRole("button", { name: "Move", exact: true });
-		const box = await move.boundingBox();
-		if (!box) throw new Error("The note move handle is not visible.");
-		await run.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-		await run.page.mouse.down();
-		await run.page.mouse.move(box.x + 120, box.y + 90, { steps: 5 });
-		await run.page.mouse.up();
+		const move = firstNote.getByRole("button", { name: "Move or collapse note" });
+		await move.evaluate((header) => {
+			const doc = header.ownerDocument;
+			const rect = header.getBoundingClientRect();
+			const startX = rect.left + rect.width / 2;
+			const startY = rect.top + rect.height / 2;
+			const mouse = (type: string, clientX: number, clientY: number) =>
+				new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX, clientY });
+			header.dispatchEvent(mouse("mousedown", startX, startY));
+			doc.documentElement.dispatchEvent(mouse("mousemove", startX + 120, startY + 90));
+			doc.dispatchEvent(mouse("mouseup", startX + 120, startY + 90));
+		});
 		await expect.poll(undoDepth).toBe(2);
 		steps.push({ step: "move note 1", depth: await undoDepth() });
-		await firstNote.getByRole("button", { name: "Close", exact: true }).click();
+		await move.press("Enter");
+		await expect.poll(undoDepth).toBe(3);
+		steps.push({ step: "collapse note 1", depth: await undoDepth() });
 		await view.getByRole("button", { name: "Add SingleFile note" }).click();
 		await expect(notes).toHaveCount(initialNotes + 2);
 		steps.push({ step: "add note 2", depth: await undoDepth() });
-		await notes.nth(initialNotes + 1).getByRole("button", { name: "Close", exact: true }).click();
+		const secondHeader = notes.nth(initialNotes + 1).getByRole("button", { name: "Move or collapse note" });
+		await secondHeader.press("Enter");
+		await expect.poll(undoDepth).toBe(5);
+		steps.push({ step: "collapse note 2", depth: await undoDepth() });
 		for (const word of ["beta", "delta"]) {
 			await run.page.evaluate(async (target) => {
 				const view = (window as any).app.workspace.activeLeaf.view;
@@ -752,9 +900,11 @@ test("undoing mixed note and highlight edits restores the original snapshot", as
 			steps: [
 				{ step: "add note 1", depth: 1 },
 				{ step: "move note 1", depth: 2 },
-				{ step: "add note 2", depth: 3 },
-				{ step: "highlight beta", depth: 4 },
-				{ step: "highlight delta", depth: 5 },
+				{ step: "collapse note 1", depth: 3 },
+				{ step: "add note 2", depth: 4 },
+				{ step: "collapse note 2", depth: 5 },
+				{ step: "highlight beta", depth: 6 },
+				{ step: "highlight delta", depth: 7 },
 			],
 			file: original,
 		});
@@ -777,13 +927,15 @@ test("undoing mixed note and highlight edits restores the original snapshot", as
 			await run.page.evaluate((text) => (window as any).require("electron").clipboard.writeText(text), savedClipboard);
 		}
 	} finally {
-		await run.page.evaluate(async (path) => {
-			const app = (window as any).app;
-			const snapshot = app.vault.getAbstractFileByPath("Snapshot.html");
-			if (snapshot) await app.workspace.getLeaf(false).openFile(snapshot);
-			const file = app.vault.getAbstractFileByPath(path);
-			if (file) await app.vault.delete(file);
-		}, filePath);
+		if (!run.page.isClosed()) {
+			await run.page.evaluate(async (path) => {
+				const app = (window as any).app;
+				const snapshot = app.vault.getAbstractFileByPath("Snapshot.html");
+				if (snapshot) await app.workspace.getLeaf(false).openFile(snapshot);
+				const file = app.vault.getAbstractFileByPath(path);
+				if (file) await app.vault.delete(file);
+			}, filePath);
+		}
 	}
 });
 
@@ -1415,8 +1567,11 @@ test("dispatches an assigned highlight hotkey while the snapshot iframe has focu
 		selection.addRange(range);
 		doc.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
 	}, PLUGIN_ID);
-	const frame = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame");
-	await frame.locator("body").click();
+	await expect.poll(() => run.page.evaluate(() => (window as any).app.workspace.activeLeaf.view.selectedQuote?.exact))
+		.toBe("This domain");
+	await run.page.locator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame").evaluate((frame) => {
+		(frame as HTMLIFrameElement).focus();
+	});
 	await run.page.keyboard.press("Control+Alt+6");
 	await expect.poll(() => run.page.evaluate(() => (window as any).highlightedSelection)).toEqual({
 		color: "yellow",

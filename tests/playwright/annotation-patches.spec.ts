@@ -49,7 +49,6 @@ const viewBundle = buildSync({
 					const view = new HtmlPlusPlusView({ app: {} }, { settings: { linkTemplate: "{{link}}", debugLogging: false } });
 					view.frame = frame;
 					view.file = {};
-					view.editorMode = true;
 					view.searchableContentRequested = true;
 					view.installFrameStyles = () => {};
 					view.bindFrameEvents = () => {};
@@ -104,9 +103,9 @@ for (const width of [280, 760]) {
 		await page.locator("iframe:not(.hpp-frame-pending)").evaluate((element) => {
 			window.htmlEditorTest.mount(element as HTMLIFrameElement);
 		});
-		await expect(frame.getByRole("button", { name: "Close", exact: true })).toBeVisible();
-		await expect(frame.getByRole("button", { name: "Delete", exact: true })).toBeVisible();
-		await expect(frame.getByRole("button", { name: "Move", exact: true })).toBeVisible();
+		await expect(frame.getByRole("button", { name: "Move or collapse note" })).toBeVisible();
+		await expect(frame.getByRole("button", { name: "Delete note" })).toBeVisible();
+		await expect(frame.getByRole("button", { name: "Unanchor note" })).toBeVisible();
 		const background = await frame.locator('[data-singlefile-highlight-id="1"]').first()
 			.evaluate((element) => getComputedStyle(element).backgroundColor);
 		expect(background).toBe("rgb(149, 208, 255)");
@@ -124,9 +123,9 @@ for (const width of [280, 760]) {
 		expect(note!.y).toBeGreaterThanOrEqual(bar!.y + bar!.height);
 		expect(note!.x + note!.width).toBeLessThanOrEqual(width);
 		await expect(page).toHaveScreenshot(`annotation-editor-${width}.png`);
-		await frame.locator('[data-singlefile-highlight-id="1"]').first().click();
+		await frame.locator('[data-singlefile-highlight-id="1"]').first().dispatchEvent("click");
 		await frame.locator("single-file-note textarea").fill("changed");
-		await frame.getByRole("button", { name: "Close", exact: true }).click();
+		await frame.locator("single-file-note textarea").evaluate((textarea: HTMLTextAreaElement) => textarea.blur());
 		expect(await page.evaluate(() => window.htmlEditorTest.events)).toEqual([
 			"highlight:1", "text:1:changed",
 		]);

@@ -77,6 +77,27 @@ describe("shared annotation undo history", () => {
 		expect(history.getRestoreSources(file, "redo", highlightEntry).target).toBe(afterHighlight);
 	});
 
+	it("automatically evicts the oldest undo entry at the per-snapshot depth limit", async () => {
+		const choose = vi.fn(async () => "make-room" as const);
+		const history = createHistory(choose, 2);
+		const file = { path: "snapshot.html" } as TFile;
+
+		await write(history, file, "zero", "one");
+		const oldest = history.peek(file, "undo")!;
+		await write(history, file, "one", "two");
+		await write(history, file, "two", "three");
+
+		expect(choose).not.toHaveBeenCalled();
+		const newest = history.peek(file, "undo")!;
+		expect(newest).not.toBe(oldest);
+		expect(history.getRestoreSources(file, "undo", newest)).toEqual({ expected: "three", target: "two" });
+		history.prepareRestore(file, "undo", newest, "three", "two").commit();
+		const previous = history.peek(file, "undo")!;
+		expect(history.getRestoreSources(file, "undo", previous)).toEqual({ expected: "two", target: "one" });
+		history.prepareRestore(file, "undo", previous, "two", "one").commit();
+		expect(history.peek(file, "undo")).toBeUndefined();
+	});
+
 	it("reverses multiple patches with offsets adjusted for earlier replacements", async () => {
 		const history = createHistory(async () => "make-room");
 		const file = { path: "snapshot.html" } as TFile;
@@ -240,7 +261,7 @@ describe("shared annotation undo history", () => {
 
 	it("clears every snapshot's history when the user chooses the global cleanup", async () => {
 		const choose = vi.fn(async (_summary: HistoryCapacitySummary, _oversized: boolean) => "clear-all" as const);
-		const history = createHistory(choose, 1, 2000);
+		const history = createHistory(choose, 1, 800);
 		const first = { path: "first.html" } as TFile;
 		const second = { path: "second.html" } as TFile;
 		await write(history, first, "a", "ab");

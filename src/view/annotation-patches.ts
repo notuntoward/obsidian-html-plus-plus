@@ -479,6 +479,227 @@ export function patchNotePosition(
 	], onPatches);
 }
 
+function isTransientNoteElement(element: Element): boolean {
+	return element.tagName === "single-file-note" ||
+		element.attrs.some((attr) => attr.name === "class" && attr.value.split(/\s+/).includes("single-file-mask"));
+}
+
+function isTransientDisplayElement(element: globalThis.Element): boolean {
+	return element.localName === "single-file-note" || element.classList.contains("single-file-mask");
+}
+
+function displayElementPath(element: globalThis.Element, root: globalThis.Element): Array<{ index: number; tag: string }> | null {
+	const path: Array<{ index: number; tag: string }> = [];
+	let current = element;
+	while (current !== root) {
+		const parent = current.parentElement;
+		if (!parent) return null;
+		const siblings = Array.from(parent.children).filter((child) => !isTransientDisplayElement(child));
+		const index = siblings.indexOf(current);
+		if (index < 0) return null;
+		path.push({ index, tag: current.localName });
+		current = parent;
+	}
+	return path.reverse();
+}
+
+function sourceElementForPath(
+	root: Element,
+	path: Array<{ index: number; tag: string }>,
+): Element | null {
+	let current = root;
+	for (const segment of path) {
+		const children = current.childNodes.filter((node): node is Element => "tagName" in node && !isTransientNoteElement(node));
+		const child = children[segment.index];
+		if (!child || child.tagName !== segment.tag) return null;
+		current = child;
+	}
+	return current;
+}
+
+function updateAttribute(
+	element: Element,
+	name: string,
+	value: string | null,
+	source: string,
+	patches: SourcePatch[],
+): void {
+	const current = element.attrs.find((attr) => attr.name === name)?.value ?? null;
+	if (current === value) return;
+	patches.push(element.sourceCodeLocation?.attrs?.[name]
+		? replaceAttribute(element, name, value)
+		: value === null
+			? (() => { throw new Error(`Missing source location for ${name}`); })()
+			: setAttribute(element, name, value, source));
+}
+
+interface NativeNoteStateUpdate {
+	id: string;
+	displayHost: HTMLElement;
+	displayDocument: Document;
+}
+
+interface NativeNoteStatePatchPlan {
+	id: string;
+	patches: SourcePatch[];
+	sourceNoteElements: Element[];
+	sourceRoot: Element;
+	sourceAnchor: Element;
+	sourceAnchors: Element[];
+}
+
+function planNativeNoteStatePatches(
+	source: string,
+	{ id, displayHost, displayDocument }: NativeNoteStateUpdate,
+	located: ReturnType<typeof parseLocated>,
+): NativeNoteStatePatchPlan {
+	const { doc, duplicates } = located;
+	if (!/^\d+$/.test(id) || displayHost.dataset.noteId !== id) {
+		throw new Error("The note cannot be mapped safely.");
+	}
+	const all = elements(doc);
+	const note = findNote(all, id);
+	ensureUniqueAttributes(note, duplicates);
+	const sourceNoteElements = elements(note);
+	const sourcePanel = sourceNoteElements.find((element) => element.tagName === "div" &&
+		element.attrs.some((attr) => attr.name === "class" && attr.value.split(/\s+/).includes("note")));
+	const sourceTextarea = sourceNoteElements.find((element) => element.tagName === "textarea");
+	const displayPanel = displayHost.shadowRoot?.querySelector<HTMLElement>(".note");
+	const displayTextarea = displayHost.shadowRoot?.querySelector<HTMLTextAreaElement>("textarea");
+	if (!sourcePanel || !sourceTextarea || !displayPanel || !displayTextarea) {
+		throw new Error("The note state cannot be mapped safely.");
+	}
+	ensureUniqueAttributes(sourcePanel, duplicates);
+	ensureUniqueAttributes(sourceTextarea, duplicates);
+	const sourceStyle = sourcePanel.attrs.find((attr) => attr.name === "style")?.value;
+	const displayStyle = displayPanel.getAttribute("style");
+	const style = displayDocument.createElement("div").style;
+	if (sourceStyle === undefined || displayStyle === null) {
+		throw new Error("The note position cannot be mapped safely.");
+	}
+	style.cssText = displayStyle;
+	if (!style.left.endsWith("px") || !style.top.endsWith("px")) {
+		throw new Error("The note position cannot be mapped safely.");
+	}
+	const noteX = displayHost.getAttribute("data-note-offset-x");
+	const noteY = displayHost.getAttribute("data-note-offset-y");
+	for (const offset of [noteX, noteY]) {
+		if (offset !== null && !Number.isFinite(Number(offset))) throw new Error("The note position is invalid.");
+	}
+	const sourceRoot = all.find((element) => element.tagName === "html");
+	if (!sourceRoot) throw new Error("The snapshot has no document root.");
+
+	const displayedAnchors = Array.from(displayDocument.querySelectorAll<HTMLElement>("[data-single-file-note-refs]"))
+		.filter((element) => splitNativeNoteRefs(element.getAttribute("data-single-file-note-refs") ?? "").includes(id));
+	if (displayedAnchors.length > 1) throw new Error("The note anchor is ambiguous.");
+	const displayAnchor = displayedAnchors[0] ?? displayDocument.documentElement;
+	const path = displayElementPath(displayAnchor, displayDocument.documentElement);
+	if (!path) throw new Error("The note anchor cannot be mapped safely.");
+	const sourceAnchor = sourceElementForPath(sourceRoot, path);
+	if (!sourceAnchor) throw new Error("The note anchor cannot be mapped safely.");
+
+	const patches: SourcePatch[] = [];
+	const currentClasses = displayPanel.className.split(/\s+/).filter(Boolean);
+	const savedClasses = sourcePanel.attrs.find((attr) => attr.name === "class")?.value.split(/\s+/).filter(Boolean) ?? [];
+	const transientClasses = new Set(["note-selected", "note-moving", "note-hidden"]);
+	const stateClasses = new Set(["note-anchored", "note-collapsed"]);
+	const classes = [
+		...savedClasses.filter((name) => !transientClasses.has(name) && !stateClasses.has(name)),
+		...currentClasses.filter((name) => stateClasses.has(name)),
+	];
+	updateAttribute(sourcePanel, "class", classes.join(" "), source, patches);
+	updateAttribute(sourcePanel, "style", displayStyle, source, patches);
+	updateAttribute(note, "data-note-offset-x", noteX, source, patches);
+	updateAttribute(note, "data-note-offset-y", noteY, source, patches);
+
+	if (displayTextarea.value.includes("\0") || displayTextarea.value.includes("\r")) {
+		throw new Error("The note text cannot be preserved in an HTML textarea.");
+	}
+	const textareaLocation = sourceTextarea.sourceCodeLocation;
+	if (!textareaLocation?.startTag || !textareaLocation.endTag) {
+		throw new Error("The note text has no editable source range.");
+	}
+	const oldText = sourceTextarea.childNodes.map((node) => "value" in node ? node.value : "").join("")
+		.replace(/\r\n?/g, "\n");
+	if (oldText !== displayTextarea.value) {
+		const text = displayTextarea.value;
+		patches.push({
+			start: textareaLocation.startTag.endOffset,
+			end: textareaLocation.endTag.startOffset,
+			replacement: (text.startsWith("\n") ? "\n" : "") + text.replace(/&/g, "&amp;").replace(/</g, "&lt;"),
+		});
+	}
+
+	const sourceAnchors = all.filter((element) =>
+		splitNativeNoteRefs(element.attrs.find((attr) => attr.name === "data-single-file-note-refs")?.value ?? "").includes(id));
+	if (sourceAnchors.length > 1) throw new Error("The note anchor is ambiguous in the snapshot.");
+	for (const element of sourceAnchors) {
+		ensureUniqueAttributes(element, duplicates);
+	}
+	if (sourceAnchor !== sourceRoot && sourceNoteElements.includes(sourceAnchor)) {
+		throw new Error("A note cannot be anchored to another note.");
+	}
+
+	return { id, patches, sourceNoteElements, sourceRoot, sourceAnchor, sourceAnchors };
+}
+
+/** Converts multiple SingleFile note-controller updates into one reversible patch set. */
+export function patchNativeNoteStates(
+	source: string,
+	updates: readonly NativeNoteStateUpdate[],
+	onPatches?: (patches: BytePatch[]) => void,
+): string {
+	if (!updates.length) return source;
+	const located = parseLocated(source);
+	const plans = updates.map((update) => planNativeNoteStatePatches(source, update, located));
+	const patches = plans.flatMap((plan) => plan.patches);
+	const { duplicates } = located;
+	const anchorRefs = new Map<Element, string[]>();
+	const refsFor = (element: Element): string[] => {
+		let refs = anchorRefs.get(element);
+		if (!refs) {
+			refs = splitNativeNoteRefs(
+				element.attrs.find((attr) => attr.name === "data-single-file-note-refs")?.value ?? "",
+			);
+			anchorRefs.set(element, refs);
+		}
+		return refs;
+	};
+
+	for (const plan of plans) {
+		for (const element of plan.sourceAnchors) {
+			if (element === plan.sourceAnchor) continue;
+			const refs = refsFor(element);
+			const index = refs.indexOf(plan.id);
+			if (index >= 0) refs.splice(index, 1);
+		}
+		if (plan.sourceAnchor === plan.sourceRoot) {
+			const refs = refsFor(plan.sourceRoot);
+			if (!refs.includes(plan.id)) refs.push(plan.id);
+			continue;
+		}
+		ensureUniqueAttributes(plan.sourceAnchor, duplicates);
+		const refs = refsFor(plan.sourceAnchor);
+		if (!refs.includes(plan.id)) refs.push(plan.id);
+	}
+
+	for (const [element, refs] of anchorRefs) {
+		updateAttribute(element, "data-single-file-note-refs", refs.length ? refs.join(" ") : null, source, patches);
+	}
+	return applySourcePatches(source, patches, onPatches);
+}
+
+/** Converts SingleFile's live note-controller state into minimal reversible source patches. */
+export function patchNativeNoteState(
+	source: string,
+	id: string,
+	displayHost: HTMLElement,
+	displayDocument: Document,
+	onPatches?: (patches: BytePatch[]) => void,
+): string {
+	return patchNativeNoteStates(source, [{ id, displayHost, displayDocument }], onPatches);
+}
+
 /** Build a new note with SingleFile's own note markup and stylesheet, serialized as a declarative shadow root. */
 function createSingleFileNoteMarkup(displayDocument: Document, id: number, x: number, y: number): string {
 	const win = displayDocument.defaultView;

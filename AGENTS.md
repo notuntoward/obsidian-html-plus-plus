@@ -42,7 +42,7 @@ Always edit, test, and build directly in this vault-linked clone (`C:\Users\scot
 ## Selection links versus annotation editing
 
 - HTML++ handles HTML snapshots, not PDFs. Before giving or running a manual test, identify the actual HTML++ view and text visible in the chosen snapshot; do not assume a named fixture or quoted phrase is available.
-- There is no read mode and no write-free selection link: when the write gate in `src/view/html-view.ts` (`ANNOTATION_WRITES_READY`) is on, choosing a highlight color and **Add note** write to the snapshot directly. Check that gate and the phase gates in `docs/RECOVERY_PLAN.md` before testing writes; while writes are disabled, color choices and **Add note** report that editing is unavailable. Existing `#q=` quote links still navigate.
+- There is no read mode, write switch, or write-free selection link. On supported HTML snapshots, choosing a highlight color and **Add note** write to the snapshot directly. Self-extracting archives are unsupported by the viewer, not read-only documents. Existing `#q=` quote links still navigate.
 
 ## Windows command-line safety & Git rules
 

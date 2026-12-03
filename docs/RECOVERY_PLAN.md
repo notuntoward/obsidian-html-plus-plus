@@ -514,13 +514,14 @@ and the size limit.
 The user selected shared, per-file history across open views and pop-outs,
 stored in memory and cleared when the final view closes or an external change
 makes restoration unsafe. Reversible byte patches retain only the source
-changes, not before/after copies of the complete HTML document. Limits are 10
-edits per snapshot and approximately 16 MiB across HTML++ history. Ctrl/Cmd+Z
-undoes and Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y redoes in the snapshot/view, while
-native note-input text undo remains untouched. Before evicting history, explain
-the memory and undo-step reductions and offer cancel, minimum eviction, or
-global cleanup; an individually oversized edit requires an explicit
-save-without-undo choice.
+changes, not before/after copies of the complete HTML document. History retains
+up to 10 undo edits per snapshot, automatically discarding the oldest undo
+entry when that depth is exceeded, and has an approximately 16 MiB shared byte
+budget. Ctrl/Cmd+Z undoes and Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y redoes in the
+snapshot/view, while native note-input text undo remains untouched. When a new
+edit would exceed the byte budget, explain the memory and undo-step reductions
+and offer cancel, minimum eviction, or global cleanup; an individually
+oversized edit requires an explicit save-without-undo choice.
 
 **10b — Single model.** Before changing interaction, confirm the highlighting
 style default and how existing settings and command/hotkey bindings migrate.
@@ -554,16 +555,19 @@ no read-only setting. Replace HTML++'s note controls with SingleFile's
 `core/notes.js` controller and its compact controls, converting its DOM
 results into byte patches; this replaces the "compact icons" item.
 
-**Status (2026-12-02):** 10a is complete. In 10b, read mode and selection-link
-removal, SingleFile-built new notes, queued undo, flash-free re-renders and
-note reach limits are complete. Still open: write-switch removal, the
-`notes.js` controller, visual acceptance of the undo-capacity dialog, and user
-acceptance.
+**Status (2026-12-03):** 10a and Phase 10b are complete and accepted.
+10b includes read-mode and selection-link removal, SingleFile-built notes,
+queued undo, flash-free re-renders, note reach limits, write-switch removal,
+and the `notes.js` controller. Follow-up fixes cover immediate host/iframe
+undo and redo, linear redo branching, collapse/reopen hit targets, note drag
+scrolling and shared anchors. The user accepted the phase on 2026-12-03.
+The next session starts Phase 11; it has not been implemented yet.
 
 #### Phase 11 — Minimal top bar
 
 Replace the floating in-document editor controls with a thin toolbar that
-does not cover page content. Verify PDF++ as a reference, but keep the result
+does not cover page content. Verify PDF++ as a reference, and also look at
+the more elegant Zotero html highlighting interface but keep the result
 consistent with stock Obsidian. Use accessible icons and tooltips, keyboard
 operation, and an overflow menu at narrow widths. Include only controls that
 work at this stage; add later tools in their own phases instead of inactive

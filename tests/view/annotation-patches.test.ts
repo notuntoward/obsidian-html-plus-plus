@@ -11,9 +11,12 @@ import {
 	patchHighlight,
 	patchNewHighlight,
 	patchNewNote,
+	patchNativeNoteState,
+	patchNativeNoteStates,
 	patchNotePosition,
 	patchNoteText,
 } from "../../src/view/annotation-patches";
+import { applyBytePatches } from "../../src/view/byte-patches";
 
 describe("source-positioned highlight edits", () => {
 	it("patches a snapshot with a large embedded resource within a bounded heap", () => {
@@ -272,6 +275,119 @@ describe("source-positioned highlight edits", () => {
 	it("leaves a note at its existing position byte-identical", () => {
 		const source = "<single-file-note data-note-id='2' data-note-offset-x='10' data-note-offset-y='20'><template><div class='note' style='left:100px;top:200px'></div></template></single-file-note>";
 		expect(patchNotePosition(source, "2", 10, 20, document)).toBe(source);
+	});
+
+	it("records SingleFile note movement, anchoring, collapse and text as reversible byte patches", () => {
+		const initial = "<html><head></head><body><p id='anchor'>Anchor</p><p id='target'>Target</p></body></html>";
+		const source = patchNewNote(initial, document);
+		const display = new DOMParser().parseFromString(source, "text/html");
+		const host = display.querySelector<HTMLElement>('single-file-note[data-note-id="1"]')!;
+		const template = host.querySelector("template")!;
+		const shadow = host.attachShadow({ mode: "open" });
+		shadow.innerHTML = template.innerHTML;
+		template.remove();
+		const panel = shadow.querySelector<HTMLElement>(".note")!;
+		const textarea = shadow.querySelector<HTMLTextAreaElement>("textarea")!;
+		display.documentElement.removeAttribute("data-single-file-note-refs");
+		display.querySelector("#target")!.setAttribute("data-single-file-note-refs", "1");
+		host.dataset.noteOffsetX = "13";
+		host.dataset.noteOffsetY = "15";
+		panel.style.left = "100px";
+		panel.style.top = "200px";
+		panel.classList.add("note-collapsed");
+		textarea.value = "updated & note";
+		const patches: Array<{ start: number; expected: Uint8Array; replacement: Uint8Array }> = [];
+		const updated = patchNativeNoteState(source, "1", host, display, (changed) => patches.push(...changed));
+		const updatedDoc = new DOMParser().parseFromString(updated, "text/html");
+		const updatedNote = updatedDoc.querySelector<HTMLTemplateElement>("single-file-note template")!.content;
+		expect(updatedDoc.documentElement.hasAttribute("data-single-file-note-refs")).toBe(false);
+		expect(updatedDoc.querySelector("#target")?.getAttribute("data-single-file-note-refs")).toBe("1");
+		expect(updatedDoc.querySelector("single-file-note")?.getAttribute("data-note-offset-x")).toBe("13");
+		expect(updatedNote.querySelector(".note")?.classList.contains("note-collapsed")).toBe(true);
+		expect(updatedNote.querySelector(".note")?.getAttribute("style")).toContain("left: 100px");
+		expect(updatedNote.querySelector("textarea")?.value).toBe("updated & note");
+		expect(patches.length).toBeGreaterThan(1);
+		expect(new TextDecoder().decode(applyBytePatches(new TextEncoder().encode(source), patches))).toBe(updated);
+
+		let delta = 0;
+		const inverse = patches.map((patch) => {
+			const result = {
+				start: patch.start + delta,
+				expected: patch.replacement,
+				replacement: patch.expected,
+			};
+			delta += patch.replacement.length - patch.expected.length;
+			return result;
+		});
+		expect(applyBytePatches(new TextEncoder().encode(updated), inverse)).toEqual(new TextEncoder().encode(source));
+	});
+
+	it("combines multiple note updates that share an anchor into reversible byte patches", () => {
+		const initial = "<html><head></head><body><img id='target' src='image.png'></body></html>";
+		const source = patchNewNote(patchNewNote(initial, document), document);
+		const display = new DOMParser().parseFromString(source, "text/html");
+		const hosts = Array.from(display.querySelectorAll<HTMLElement>("single-file-note"));
+		for (const host of hosts) {
+			const template = host.querySelector("template")!;
+			const shadow = host.attachShadow({ mode: "open" });
+			shadow.innerHTML = template.innerHTML;
+			template.remove();
+		}
+		display.documentElement.removeAttribute("data-single-file-note-refs");
+		display.querySelector("#target")!.setAttribute("data-single-file-note-refs", "1 2");
+		const updates = hosts.map((displayHost, index) => {
+			const x = 120 + index * 40;
+			const y = 160 + index * 40;
+			const panel = displayHost.shadowRoot!.querySelector<HTMLElement>(".note")!;
+			panel.style.left = `${x}px`;
+			panel.style.top = `${y}px`;
+			displayHost.dataset.noteOffsetX = String(x);
+			displayHost.dataset.noteOffsetY = String(y);
+			return { id: displayHost.dataset.noteId!, displayHost, displayDocument: display };
+		});
+		const patches: Array<{ start: number; expected: Uint8Array; replacement: Uint8Array }> = [];
+		const updated = patchNativeNoteStates(source, updates, (changed) => patches.push(...changed));
+		const updatedDoc = new DOMParser().parseFromString(updated, "text/html");
+		expect(updatedDoc.documentElement.hasAttribute("data-single-file-note-refs")).toBe(false);
+		expect(updatedDoc.querySelector("#target")?.getAttribute("data-single-file-note-refs")).toBe("1 2");
+		expect(Array.from(updatedDoc.querySelectorAll("single-file-note")).map((host) => [
+			host.getAttribute("data-note-offset-x"), host.getAttribute("data-note-offset-y"),
+		])).toEqual([["120", "160"], ["160", "200"]]);
+		expect(new TextDecoder().decode(applyBytePatches(new TextEncoder().encode(source), patches))).toBe(updated);
+
+		let delta = 0;
+		const inverse = patches.map((patch) => {
+			const result = {
+				start: patch.start + delta,
+				expected: patch.replacement,
+				replacement: patch.expected,
+			};
+			delta += patch.replacement.length - patch.expected.length;
+			return result;
+		});
+		expect(applyBytePatches(new TextEncoder().encode(updated), inverse)).toEqual(new TextEncoder().encode(source));
+	});
+
+	it("preserves the root reference when syncing a root-anchored note", () => {
+		const source = patchNewNote("<html><head></head><body><p>Root anchor</p></body></html>", document);
+		const display = new DOMParser().parseFromString(source, "text/html");
+		const host = display.querySelector<HTMLElement>('single-file-note[data-note-id="1"]')!;
+		const template = host.querySelector("template")!;
+		const shadow = host.attachShadow({ mode: "open" });
+		shadow.innerHTML = template.innerHTML;
+		template.remove();
+
+		const updated = patchNativeNoteState(source, "1", host, display);
+		const updatedDoc = new DOMParser().parseFromString(updated, "text/html");
+		expect(updatedDoc.documentElement.getAttribute("data-single-file-note-refs")).toBe("1");
+	});
+
+	it("allows a root-anchored note retry when an existing header comment changes", () => {
+		const source = `<!-- external header -->${patchNewNote(
+			"<html><head></head><body><p>Root anchor</p></body></html>", document,
+		)}`;
+		const current = source.replace("external header", "external move header");
+		expect(canRetryNoteText(source, current, "1")).toBe(true);
 	});
 
 	it("creates a root-anchored note with a matching reference and unused ID", () => {

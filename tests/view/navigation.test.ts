@@ -198,6 +198,37 @@ describe("HTML++ quote navigation", () => {
 		note.remove();
 	});
 
+	it("handles toolbar undo and redo in a second document without taking over text inputs", () => {
+		const popout = document.implementation.createHTMLDocument("pop-out");
+		const toolbarButton = popout.createElement("button");
+		const note = popout.createElement("single-file-note");
+		const textarea = note.attachShadow({ mode: "open" }).appendChild(popout.createElement("textarea"));
+		popout.body.append(toolbarButton, note);
+		Object.defineProperty(popout, "activeElement", { value: toolbarButton });
+		vi.stubGlobal("activeDocument", popout);
+		vi.stubGlobal("activeWindow", popout.defaultView);
+		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
+			settings: { linkTemplate: "{{link}}", debugLogging: false },
+		});
+		const undo = vi.spyOn(view, "undoLastAnnotationWrite").mockResolvedValue();
+		const redo = vi.spyOn(view, "redoLastAnnotationWrite").mockResolvedValue();
+		popout.addEventListener("keydown", (event) => view.handleAnnotationHistoryKeydown(event), true);
+		for (const [key, shiftKey] of [["z", false], ["z", true], ["y", false]] as const) {
+			const event = new KeyboardEvent("keydown", {
+				key, shiftKey, ctrlKey: true, bubbles: true, cancelable: true, composed: true,
+			});
+			toolbarButton.dispatchEvent(event);
+			expect(event.defaultPrevented).toBe(true);
+			const inputEvent = new KeyboardEvent("keydown", {
+				key, shiftKey, ctrlKey: true, bubbles: true, cancelable: true, composed: true,
+			});
+			textarea.dispatchEvent(inputEvent);
+			expect(inputEvent.defaultPrevented).toBe(false);
+		}
+		expect(undo).toHaveBeenCalledOnce();
+		expect(redo).toHaveBeenCalledTimes(2);
+	});
+
 	it("resolves the flash accent from the host's pop-out window", () => {
 		const popout = document.implementation.createHTMLDocument("pop-out");
 		const host = popout.createElement("div");
