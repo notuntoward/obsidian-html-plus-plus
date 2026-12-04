@@ -38,10 +38,12 @@ describe("editor controls in a second document", () => {
 		const recolor = vi.fn();
 		const note = vi.fn();
 		const copy = vi.fn();
+		const copyDestination = vi.fn();
 		const remove = vi.fn();
 		view["changeNativeHighlight"] = recolor;
 		view["addOrEditNativeNote"] = note;
 		view["copyNativeHighlightLink"] = copy;
+		view["copyNativeHighlightDestination"] = copyDestination;
 		view["removeNativeHighlight"] = remove;
 		MockMenu.last = null;
 		view["installEditorControls"](doc);
@@ -62,15 +64,18 @@ describe("editor controls in a second document", () => {
 			"Recolor to Blue",
 			"Recolor to Green",
 			"Add note",
-			"Copy link",
+			"Copy active preset",
+			"Copy destination",
 			"Delete highlight",
 		]);
 		items?.find((item) => item.title === "Recolor to Green")?.click();
 		expect(recolor).toHaveBeenCalledWith("7", "green");
 		items?.find((item) => item.title === "Add note")?.click();
 		expect(note).toHaveBeenCalledWith(highlight, "7");
-		items?.find((item) => item.title === "Copy link")?.click();
+		items?.find((item) => item.title === "Copy active preset")?.click();
 		expect(copy).toHaveBeenCalledWith(highlight, "7");
+		items?.find((item) => item.title === "Copy destination")?.click();
+		expect(copyDestination).toHaveBeenCalledWith(highlight, "7");
 		items?.find((item) => item.title === "Delete highlight")?.click();
 		expect(remove).toHaveBeenCalledWith("7");
 	});
@@ -99,7 +104,7 @@ describe("editor controls in a second document", () => {
 		range.selectNodeContents(doc.querySelector("p")!);
 		const view = new HtmlPlusPlusView(
 			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}", debugLogging: false, autoCopyHighlightLink: true } },
 		);
 		view["selectedRange"] = range;
 		view.file = new TFile();

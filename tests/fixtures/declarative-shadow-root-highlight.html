@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<title>Declarative shadow-root highlight mapping</title>
+</head>
+<body>
+	<article>
+		<template shadowrootmode="open">
+			<style>:host { display: block; }</style>
+			<slot></slot>
+		</template>
+		<p lang="fr"><span id="target">L’usage de ce domaine</span></p>
+	</article>
+</body>
+</html>

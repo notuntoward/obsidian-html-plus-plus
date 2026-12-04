@@ -1,6 +1,103 @@
 # HTML++ handoff
 
-## Next session — Phase 11: minimal top bar
+## Phase 12: declarative shadow-root highlight fix
+
+The reported 59.5 MB Reddit save appears to be a complete SingleFile capture; I found no truncation indicators. About 57 MB is embedded CSS, including one 253 KB style repeated 215 times. Its Nov 26 timestamp predates HTML++ annotation writes, so the file's size is explained by the captured page, not by HTML++ adding content.
+
+The same mapping refusal reproduced with a synthetic page: the browser consumes declarative shadow-root templates and merges adjacent text nodes in the displayed iframe, while the source parser retains those templates and separate text nodes. The reported file has 798 declarative shadow-root templates, but its exact failing selection was not replayed. `annotation-patches.ts` now aligns source child sequences only when their node shapes match the displayed tree, and refuses a selected source text node that cannot map uniquely. The synthetic [declarative shadow-root fixture](../tests/fixtures/declarative-shadow-root-highlight.html) covers both cases.
+
+Validation passed: `npm run build` (226 unit tests), `npm run test:browser` (74 tests), and 7 real-Obsidian checks covering stock gestures, declarative-shadow-root popover/sticky highlighting, reopen, and main/pop-out undo/redo. The built [main.js](../main.js) contains the new safe-refusal message; SHA-256 `194d55ed325a90a3e587ca158f7b1676be988cfd4d006b96c822424ed54ff263`.
+
+**Open follow-up (revisit before Phase 18 sign-off):** the original Main file was accidentally deleted, and Reddit currently blocks a re-download ("blocked by network security"), so the real-file retest could not run. On 2026-12-03 the user authorized Phase 13 with Phase 12 provisionally closed on the synthetic evidence. When Reddit access returns, save a fresh Reddit thread with SingleFile, reload HTML++, highlight comment text, close and reopen, and confirm the mark persists. If it fails, capture the exact notice and keep the shadow-root mapping fix under suspicion.
+
+## Phase 13: toolbar rebuild — in progress
+
+The current slice adds the four editable color-slot meanings, separate
+highlight-only and saved-mark actions, annotation visibility and reader zoom,
+and click, keyboard, and drag note placement with shared anchor eligibility.
+Note placement previews valid targets and supports arrow-key navigation,
+parent/child movement, Enter to place, and Escape to cancel. Selection markers,
+zoom rules, and labels remain view-only. Saved-mark selection covers single
+and double clicks, while the linked-mark double-click check still verifies
+backlink behavior.
+
+The five reported annotation regressions are repaired in this slice:
+
+- Visibility explicitly hides the native note panel inside its shadow root;
+  SingleFile's `all: initial` had defeated inherited host visibility.
+- Sidebar color-marker sizing no longer affects popup swatches. Saved-mark
+  clicks retain whole-ID selection across browser selection updates; Delete
+  or Backspace removes all fragments, with undo.
+- A selected saved mark is shown by one faint accent region around all its
+  fragments (an element outside `<body>`, positioned through a stylesheet
+  rule and corrected for reader zoom), not a solid outline per fragment. The
+  action popup is placed relative to the union of the fragments so it does
+  not cover a wrapped highlight.
+- Note-placement arrow keys move by layout (left/right across columns and
+  infoboxes, up/down out of link rows) through the shared
+  `commons/geometry` `directionalNeighbor`; Alt+Up/Down still move to the
+  containing or contained block. Placement candidates, the active target and
+  its label use the placed note's color (the active slot, or the moving
+  note's own color), matching SingleFile's drag target.
+- Highlighter cancels armed note placement, highlights a pending text
+  selection in the active color, and otherwise toggles highlight mode.
+  Highlighter and Note show a pressed accent state; swatches have spacing so
+  the active ring no longer touches Highlighter.
+- Orphans now mean marks lost through an outside change only. When the
+  rendered snapshot is one HTML++ wrote (edit, undo, redo, or another view's
+  write), marks that disappeared are forgotten instead of orphaned. Orphans
+  already stored from earlier in-app deletions remain until orphan management
+  (later sidebar work) can dismiss them.
+- Collapsed notes project into an anchor-aligned host margin. Pins remain
+  keyboard reachable across updates, history restores and frame replacement;
+  projection does not replace native note storage.
+- Escape from a note editor saves or preserves its draft before closing to a
+  focused pin. Enter reopens; header arrows move the card (Shift moves faster);
+  M from the header or pin reuses the target picker to reattach; Delete or
+  Backspace removes. Armed placement takes precedence over card/pin shortcuts.
+- Reattachment preserves the native ID, text and color, with byte-exact
+  undo/redo. Canceling reattachment leaves the file and write count unchanged.
+
+Validation on the committed source (2026-12-03): `npm run build` passed (236
+unit tests, lint, community-review lint, typecheck, README check, and bundle);
+`npm run test:browser` passed all 92 tests. The orphan regression was
+verified to fail with the fix disabled. Commons `npm run check` passed 598
+tests and its required consumer `next-tab-group` passed. The root `main.js`
+was rebuilt after the build started and verified for the
+`hpp-highlight-mode-active` fingerprint; SHA-256
+`ea1c53505cfcee4bf3ae645c1ce952b84d58b3fed3eea0da9ba3277b1a8ec74d`.
+HTML++ was reloaded in Obsidian and the user accepted the live Highlighter,
+placement-color, spatial-arrow and orphan behavior. No screenshot baselines
+were updated.
+
+### Next session: remaining Phase 13 stages
+
+Phase 13 is **not complete**. Continue in small, separately validated stages:
+
+1. Extract the shared action registry and per-view state object into
+   `src/view/annotation-toolbar.ts` (buttons, More menu, commands and context
+   actions dispatch from one registry; tool, active slot, selected annotation,
+   visibility and zoom stay out of file undo).
+2. Exact toolbar order, icon buttons and leaf container-query breakpoints, with
+   checks at 280, 348, 479, 480, 759 and 760 px. Render only delivered tools;
+   Cleanup, Capture and the full copy-preset/automation menu belong to Phases
+   14–16, which must add them to this registry.
+3. The exit interaction gate: ten alternating-color highlights without popup,
+   note switch or clipboard change; select, recolor, delete and undo a mark;
+   all four note colors; light/dark; shared history across views; native Find
+   and Incremental Search.
+4. Unchanged file-hash checks after renaming colors, toggling visibility,
+   zooming and using settings.
+5. Disposable stock SingleFile open/edit/save plus Zotero open for the new
+   note-anchor write path, and live checks including pop-outs. Screenshot
+   review first; update baselines only after user approval.
+
+Optional follow-ups the user has not yet requested: a sidebar Dismiss action
+for stale orphans recorded before the orphan fix, ordering the sidebar by page
+position or numeric ID, and layout of narrow sidebar rows. Keep the Phase 12
+Reddit retest above open.
+
+## Historical handoff: Phase 11 minimal top bar
 
 Phase 11 has an interim toolbar implementation. The accepted pass adds a
 persistent top bar with Pointer, Highlight, Add note, Copy link and narrow-width

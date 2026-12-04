@@ -180,6 +180,8 @@ export function reconcileAnnotationSelectors(
 	path: string,
 	doc: Document,
 	index: DocumentTextIndex,
+	/** Set when HTML++ itself produced this snapshot: marks it removed are forgotten instead of becoming orphans. */
+	forgetRemovedMarks = false,
 ): AnnotationSelectorRecord[] {
 	const store = readStore(app);
 	const previous = store.files[path] ?? [];
@@ -191,6 +193,7 @@ export function reconcileAnnotationSelectors(
 	}));
 	for (const record of previous) {
 		if (liveKeys.has(recordKey(record))) continue;
+		if (forgetRemovedMarks && record.status === "active") continue;
 		const resolved = resolveTextQuoteSelector(index.text, record.selector, {
 			positionHint: record.positionHint,
 		});

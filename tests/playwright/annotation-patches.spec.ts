@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { buildSync } from "esbuild";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import type * as Patches from "../../src/view/annotation-patches";
 
@@ -123,7 +124,7 @@ for (const width of [280, 760]) {
 			await expect(overflow).toBeVisible();
 		} else {
 			await expect(secondary).toBeVisible();
-			await expect(overflow).toBeHidden();
+			await expect(overflow).toBeVisible();
 		}
 		const bar = await page.locator(".hpp-top-toolbar").boundingBox();
 		const note = await frame.locator("single-file-note .note").boundingBox();
@@ -149,6 +150,30 @@ test("unchanged textarea values preserve carriage-return entities", async ({ pag
 		return { value, unchanged: window.htmlPatchTest.patchNoteText(source, "1", value) === source };
 	});
 	expect(result).toEqual({ value: "A\nB", unchanged: true });
+});
+
+test("refuses text merged across a declarative shadow root", async ({ page }) => {
+	const source = readFileSync(path.resolve("tests/fixtures/declarative-shadow-root-highlight.html"), "utf8");
+	await page.setContent("<iframe></iframe>");
+	await page.addScriptTag({ content: bundle });
+	await page.locator("iframe").evaluate((frame, html) => {
+		(frame as HTMLIFrameElement).srcdoc = html;
+	}, source);
+	await page.frameLocator("iframe").locator("article").waitFor();
+	const message = await page.evaluate((html) => {
+		const doc = document.querySelector("iframe")!.contentDocument!;
+		const text = doc.querySelector("article")!.firstChild!;
+		const range = doc.createRange();
+		range.setStart(text, 0);
+		range.setEnd(text, 1);
+		try {
+			window.htmlPatchTest.patchNewHighlight(html, range, "blue");
+			return null;
+		} catch (error) {
+			return error instanceof Error ? error.message : String(error);
+		}
+	}, source);
+	expect(message).toBe("This selection cannot be safely mapped across a declarative shadow root.");
 });
 
 test("upstream SingleFile restores and removes an HTML++ note", async ({ page }) => {

@@ -141,7 +141,7 @@
 	min-width: 0;
 }
 
-.hpp-annotation-color {
+.hpp-annotation-sidebar .hpp-annotation-color {
 	background: var(--hpp-annotation-color);
 	border-radius: 50%;
 	grid-column: 1;
@@ -308,6 +308,8 @@
 	max-width: min(100%, 28rem);
 	padding: var(--size-2-1);
 	position: absolute;
+	width: max-content;
+	box-sizing: border-box;
 	z-index: var(--layer-popover);
 }
 
@@ -319,6 +321,77 @@
 	min-width: 0;
 	overflow-wrap: anywhere;
 	white-space: normal;
+}
+
+.hpp-selection-toolbar .hpp-annotation-action-group {
+	display: flex;
+	flex: 1 0 100%;
+	gap: var(--size-2-1);
+	min-width: 0;
+	flex-wrap: wrap;
+}
+
+.hpp-selection-toolbar .hpp-annotation-action-group button {
+	background: var(--interactive-normal);
+	color: var(--text-normal);
+}
+
+.hpp-selection-toolbar .hpp-annotation-colors .hpp-annotation-color {
+	align-items: center;
+	background: var(--hpp-highlight-slot-color);
+	color: var(--hpp-highlight-slot-text-color);
+	border-radius: 50%;
+	display: inline-flex;
+	flex: 0 0 24px;
+	height: 26px;
+	justify-content: center;
+	padding: 0;
+	width: 24px;
+}
+
+.hpp-selection-toolbar .hpp-annotation-colors button[aria-pressed="true"] {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 1px;
+}
+
+.hpp-selection-toolbar .hpp-annotation-delete {
+	margin-inline-start: auto;
+}
+
+.hpp-note-margin {
+	background: var(--background-primary);
+	flex: 0 0 30px;
+	position: relative;
+	width: 30px;
+	overflow: hidden;
+}
+
+.hpp-note-margin[hidden],
+.hpp-note-pin[hidden] {
+	display: none;
+}
+
+.hpp-note-pin {
+	align-items: center;
+	background: var(--background-secondary);
+	border-left: 3px solid var(--hpp-note-pin-color);
+	display: flex;
+	justify-content: center;
+	height: 26px;
+	padding: 3px;
+	position: absolute;
+	top: var(--hpp-note-pin-top);
+	width: 26px;
+}
+
+.hpp-note-pin svg {
+	height: 16px;
+	width: 16px;
+}
+
+.hpp-note-pin:focus-visible {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: -2px;
 }
 
 .hpp-find-bar {
@@ -416,6 +489,7 @@
 	border: 1px solid var(--background-modifier-border);
 	border-radius: var(--radius-m);
 	display: flex;
+	flex-wrap: wrap;
 	gap: var(--size-2-1);
 	margin: var(--size-4-1) var(--size-4-2) 0;
 	padding: var(--size-2-1);
@@ -429,22 +503,99 @@
 	white-space: normal;
 }
 
-.hpp-top-overflow {
-	display: none;
+.hpp-top-toolbar .hpp-highlight-slot {
+	align-items: center;
+	background: var(--background-modifier-form-field);
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 50%;
+	box-sizing: border-box;
+	color: var(--hpp-highlight-slot-text-color);
+	display: inline-flex;
+	flex: 0 0 24px;
+	height: 26px;
+	justify-content: center;
+	margin-inline: 3px;
+	padding: 0;
+	position: relative;
 }
 
-@container (max-width: 22rem) {
+.hpp-top-toolbar .hpp-mode-toggle[aria-pressed="true"] {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+.hpp-top-toolbar .hpp-mode-toggle[aria-pressed="true"]:hover {
+	background: var(--interactive-accent-hover);
+}
+
+.hpp-top-toolbar .hpp-highlight-slot::before {
+	background: var(--hpp-highlight-slot-color);
+	border-radius: 50%;
+	content: "";
+	inset: 0.22rem;
+	position: absolute;
+}
+
+.hpp-top-toolbar .hpp-highlight-slot[aria-pressed="true"] {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 1px;
+}
+
+.hpp-top-toolbar .hpp-highlight-slot:focus-visible {
+	box-shadow: 0 0 0 2px var(--background-primary), 0 0 0 4px var(--text-accent);
+}
+
+.hpp-top-toolbar .hpp-highlight-slot[aria-pressed="true"] {
+	font-size: var(--font-ui-smaller);
+	font-weight: var(--font-semibold);
+	z-index: 1;
+}
+
+.hpp-top-toolbar .hpp-zoom-controls {
+	align-items: center;
+	display: inline-flex;
+	gap: var(--size-2-1);
+}
+
+.hpp-top-toolbar .hpp-zoom-controls button {
+	min-height: 26px;
+	min-width: 26px;
+}
+
+.hpp-note-placement-status {
+	clip-path: inset(50%);
+	height: 1px;
+	overflow: hidden;
+	position: absolute;
+	white-space: nowrap;
+	width: 1px;
+}
+
+.hpp-top-overflow {
+	display: inline-flex;
+}
+
+@container (max-width: 759px) {
 	.hpp-top-toolbar {
 		width: calc(100% - var(--size-4-4));
 	}
 
-	.hpp-top-toolbar .hpp-top-secondary {
+	.hpp-top-toolbar .hpp-annotation-visibility {
+		display: none;
+	}
+
+	.hpp-top-toolbar .hpp-zoom-controls {
 		display: none;
 	}
 
 	.hpp-top-overflow {
-		display: inline-flex;
 		margin-inline-start: auto;
+	}
+}
+
+@container (max-width: 479px) {
+	.hpp-top-toolbar .hpp-top-secondary {
+		display: none;
 	}
 }
 

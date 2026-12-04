@@ -101,6 +101,23 @@ describe("device-local annotation selector recovery", () => {
 		expect(reconcile(app, "page.html", deleted)).toEqual(records);
 	});
 
+	it("forgets a mark HTML++ deleted itself but keeps orphans from earlier outside edits", () => {
+		const app = new App();
+		reconcile(app, "page.html", snapshot(
+			'<p><span class="single-file-highlight" data-singlefile-highlight-id="4">outside</span> ' +
+			'<span class="single-file-highlight" data-singlefile-highlight-id="5">in app</span></p>',
+		));
+		reconcile(app, "page.html", snapshot(
+			'<p>outside <span class="single-file-highlight" data-singlefile-highlight-id="5">in app</span></p>',
+		));
+		const doc = snapshot("<p>outside in app</p>");
+
+		const records = reconcileAnnotationSelectors(app, "page.html", doc, createDocumentTextIndex(doc.body), true);
+
+		expect(records).toEqual([expect.objectContaining({ id: "4", status: "orphan" })]);
+		expect(readAnnotationSelectorRecords(app, "page.html")).toEqual(records);
+	});
+
 	it("retains unresolved selectors as orphans after a native note anchor disappears", () => {
 		const app = new App();
 		const marked = snapshot('<p data-single-file-note-refs="7">original anchor</p>');

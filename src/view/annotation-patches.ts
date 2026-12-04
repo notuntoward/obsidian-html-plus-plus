@@ -108,22 +108,56 @@ function applySourcePatches(
 	return decoder.decode(applyBytePatches(input, bytePatches));
 }
 
+function sourceChildrenForDisplay(sourceParent: Node, displayChildNames: string[]): Node[][] | null {
+	if (!("childNodes" in sourceParent)) return null;
+	const sourceChildren = sourceParent.childNodes;
+	const shadowTemplates = sourceChildren.filter((child) =>
+		"tagName" in child && child.tagName === "template" &&
+		child.attrs.some((attr) => attr.name === "shadowrootmode" &&
+			(attr.value === "open" || attr.value === "closed")),
+	);
+	if (!shadowTemplates.length) return sourceChildren.map((child) => [child]);
+	const normalizedChildren: Node[][] = [];
+	for (const child of sourceChildren) {
+		if (shadowTemplates.includes(child)) continue;
+		const previous = normalizedChildren.at(-1);
+		if (child.nodeName === "#text" && previous?.[0]?.nodeName === "#text") previous.push(child);
+		else normalizedChildren.push([child]);
+	}
+	const matchesDisplay = normalizedChildren.length === displayChildNames.length &&
+		normalizedChildren.every(([child], index) =>
+			child.nodeName.toLowerCase() === displayChildNames[index].toLowerCase(),
+		);
+	return matchesDisplay
+		? normalizedChildren
+		: sourceChildren.map((child) => [child]);
+}
+
 function sourceNodeFor(displayNode: globalThis.Node, body: HTMLElement, sourceBody: Element): Node {
-	const ancestry: Array<{ index: number; name: string }> = [];
+	const ancestry: Array<{ index: number; name: string; childNames: string[] }> = [];
 	let current: globalThis.Node | null = displayNode;
 	while (current && current !== body) {
 		const parent: globalThis.Node | null = current.parentNode;
 		if (!parent) throw new Error("The selection is outside the snapshot body.");
-		ancestry.push({ index: Array.from<globalThis.Node>(parent.childNodes).indexOf(current), name: current.nodeName });
+		ancestry.push({
+			index: Array.from<globalThis.Node>(parent.childNodes).indexOf(current),
+			name: current.nodeName,
+			childNames: Array.from(parent.childNodes).map((child) => child.nodeName),
+		});
 		current = parent;
 	}
 	if (current !== body) throw new Error("The selection is outside the snapshot body.");
 	let target: Node = sourceBody;
-	for (const { index, name } of ancestry.reverse()) {
-		if (!("childNodes" in target) || !target.childNodes[index]) {
+	for (const { index, name, childNames } of ancestry.reverse()) {
+		const children = sourceChildrenForDisplay(target, childNames);
+		const child = children?.[index];
+		if (!child) {
 			throw new Error("The selection no longer matches the snapshot.");
 		}
-		target = target.childNodes[index];
+		if (child.length !== 1) {
+			throw new Error("This selection cannot be safely mapped across a declarative shadow root.");
+		}
+		target = child[0];
 		if (target.nodeName.toLowerCase() !== name.toLowerCase()) {
 			throw new Error("The selection no longer matches the snapshot.");
 		}
@@ -701,7 +735,9 @@ export function patchNativeNoteState(
 }
 
 /** Build a new note with SingleFile's own note markup and stylesheet, serialized as a declarative shadow root. */
-function createSingleFileNoteMarkup(displayDocument: Document, id: number, x: number, y: number): string {
+function createSingleFileNoteMarkup(
+	displayDocument: Document, id: number, x: number, y: number, color: HighlightColorName,
+): string {
 	const win = displayDocument.defaultView;
 	if (!win) throw new Error("The note can only be created for a displayed snapshot.");
 	const scratch = displayDocument.implementation.createHTMLDocument("");
@@ -711,7 +747,7 @@ function createSingleFileNoteMarkup(displayDocument: Document, id: number, x: nu
 	const previous = scratch.createElement("single-file-note");
 	previous.dataset.noteId = String(id - 1);
 	scratch.body.append(previous);
-	const host = initSingleFileNotes(scratch).addNote({ color: "note-yellow" });
+	const host = initSingleFileNotes(scratch).addNote({ color: `note-${color}` });
 	previous.remove();
 	const shadow = host.shadowRoot;
 	const panel = shadow?.querySelector<HTMLElement>(".note");
@@ -726,12 +762,63 @@ function createSingleFileNoteMarkup(displayDocument: Document, id: number, x: nu
 	return host.outerHTML;
 }
 
+function validatedNoteAnchor(
+	anchor: HTMLElement,
+	displayDocument: Document,
+	sourceBody: Element,
+): Element {
+	const displayBody = displayDocument.body;
+	if (!displayBody?.contains(anchor) ||
+		!anchor.matches("p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, td, th, figcaption, dt, dd, div") ||
+		anchor.closest("single-file-note, template, [data-hpp-ui], [data-hpp-note-placement]")) {
+		throw new Error("The selected note anchor is no longer valid.");
+	}
+	const mapped = sourceNodeFor(anchor, displayBody, sourceBody);
+	if (!("tagName" in mapped)) throw new Error("The selected note anchor no longer matches the snapshot.");
+	return mapped;
+}
+
+export function patchMoveNoteAnchor(
+	source: string,
+	displayDocument: Document,
+	id: string,
+	anchorElement: HTMLElement,
+	onPatches?: (patches: BytePatch[]) => void,
+): string {
+	const { doc, duplicates } = parseLocated(source);
+	const all = elements(doc);
+	const note = findNote(all, id);
+	const body = all.find((element) => element.tagName === "body");
+	if (!body) throw new Error("The snapshot has no body.");
+	const anchor = validatedNoteAnchor(anchorElement, displayDocument, body);
+	ensureUniqueAttributes(note, duplicates);
+	ensureUniqueAttributes(anchor, duplicates);
+	const referenced = all.filter((element) => splitNativeNoteRefs(
+		element.attrs.find((attr) => attr.name === "data-single-file-note-refs")?.value ?? "",
+	).includes(id));
+	if (referenced.length === 1 && referenced[0] === anchor) return source;
+	const patches: SourcePatch[] = [];
+	for (const element of new Set([...referenced, anchor])) {
+		ensureUniqueAttributes(element, duplicates);
+		const refs = splitNativeNoteRefs(element.attrs.find((attr) => attr.name === "data-single-file-note-refs")?.value ?? "")
+			.filter((ref) => ref !== id);
+		if (element === anchor) refs.push(id);
+		updateAttribute(element, "data-single-file-note-refs", refs.length ? refs.join(" ") : null, source, patches);
+	}
+	updateAttribute(note, "data-note-offset-x", "16", source, patches);
+	updateAttribute(note, "data-note-offset-y", "0", source, patches);
+	return applySourcePatches(source, patches, onPatches);
+}
+
 export function patchNewNote(
 	source: string,
 	displayDocument: Document,
 	highlightId?: string,
 	onPatches?: (patches: BytePatch[]) => void,
 	position: { x: number; y: number } = { x: 8, y: 64 },
+	anchorElement?: HTMLElement,
+	onCreated?: (id: string) => void,
+	color: HighlightColorName = "yellow",
 ): string {
 	const x = Math.round(position.x);
 	const y = Math.round(position.y);
@@ -741,9 +828,11 @@ export function patchNewNote(
 	const root = all.find((element) => element.tagName === "html");
 	const body = all.find((element) => element.tagName === "body");
 	const bodyLocation = body?.sourceCodeLocation;
-	if (!root || !bodyLocation?.startTag) throw new Error("The snapshot has no explicit root and body.");
+	if (!root || !body || !bodyLocation?.startTag) throw new Error("The snapshot has no explicit root and body.");
 	const end = bodyLocation.endTag?.startOffset ?? source.length;
-	const anchor = highlightId === undefined ? root : nativeHighlightElements(all, highlightId)
+	const anchor = anchorElement
+		? validatedNoteAnchor(anchorElement, displayDocument, body)
+		: highlightId === undefined ? root : nativeHighlightElements(all, highlightId)
 		.filter((element) => {
 			let current: Node | null = element;
 			while (current && current !== body) {
@@ -762,10 +851,11 @@ export function patchNewNote(
 	})).filter((id) => Number.isSafeInteger(id) && id >= 0);
 	const id = ids.reduce((max, value) => Math.max(max, value), 0) + 1;
 	if (!Number.isSafeInteger(id)) throw new Error("No note ID is available.");
+	onCreated?.(String(id));
 	const refs = splitNativeNoteRefs(anchor.attrs.find((attr) => attr.name === "data-single-file-note-refs")?.value ?? "");
 	if (refs.includes(String(id))) throw new Error("The new note ID is already referenced.");
 	refs.push(String(id));
-	const note = createSingleFileNoteMarkup(displayDocument, id, x, y);
+	const note = createSingleFileNoteMarkup(displayDocument, id, x, y, color);
 	const refPatch = setAttribute(anchor, "data-single-file-note-refs", refs.join(" "), source);
 	const result = applySourcePatches(source, [
 		refPatch,

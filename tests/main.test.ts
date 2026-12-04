@@ -87,6 +87,30 @@ describe("HTML++ plugin", () => {
 		expect(registrations.protocolHandlers).toContain("html-plus-plus");
 	});
 
+	it("keeps automatic highlight-link copying for existing settings and defaults it off for fresh installs", async () => {
+		const app = new App();
+		const existing = new HtmlPlusPlusPlugin(app, { id: "html-plus-plus", name: "HTML++" } as any);
+		vi.spyOn(existing, "loadData").mockResolvedValue({ linkTemplate: "{{link}}" });
+		const persist = vi.spyOn(existing, "saveData").mockResolvedValue();
+		await existing.loadSettings();
+		expect(existing.settings.autoCopyHighlightLink).toBe(true);
+		expect(persist).toHaveBeenCalledWith(existing.settings);
+
+		const fresh = new HtmlPlusPlusPlugin(app, { id: "html-plus-plus", name: "HTML++" } as any);
+		vi.spyOn(fresh, "loadData").mockResolvedValue(null);
+		await fresh.loadSettings();
+		expect(fresh.settings.autoCopyHighlightLink).toBe(false);
+	});
+
+	it("preserves an existing disabled auto-copy preference", async () => {
+		const plugin = new HtmlPlusPlusPlugin(new App(), { id: "html-plus-plus", name: "HTML++" } as any);
+		vi.spyOn(plugin, "loadData").mockResolvedValue({ autoCopyHighlightLink: false });
+		const persist = vi.spyOn(plugin, "saveData").mockResolvedValue();
+		await plugin.loadSettings();
+		expect(plugin.settings.autoCopyHighlightLink).toBe(false);
+		expect(persist).not.toHaveBeenCalled();
+	});
+
 	it("restores saved note drafts into their already open HTML++ views", async () => {
 		const app = new App();
 		setEmptyViewRegistry(app);
@@ -338,18 +362,23 @@ describe("HTML++ plugin", () => {
 	it("uses declarative settings and persists link-template updates", async () => {
 		const app = new App();
 		setEmptyViewRegistry(app);
+		Object.defineProperty(app.workspace, "getLeavesOfType", { value: () => [] });
 		const plugin = new HtmlPlusPlusPlugin(app, { id: "html-plus-plus", name: "HTML++" } as any);
 		await plugin.onload();
 
 		const tab = new HtmlPlusPlusSettingTab(app, plugin);
 		const defs = tab.getSettingDefinitions();
-		expect(defs).toHaveLength(2);
+		expect(defs).toHaveLength(3);
 		const group = defs[0] as SettingDefinitionGroup;
 		expect(group.heading).toBe("HTML++");
-		const captureGroup = defs[1] as SettingDefinitionGroup;
+		const paletteGroup = defs[1] as SettingDefinitionGroup;
+		expect(paletteGroup.items).toHaveLength(8);
+		expect(paletteGroup.items?.filter((item) => item.name.endsWith("appearance"))).toHaveLength(4);
+		const captureGroup = defs[2] as SettingDefinitionGroup;
 		expect(captureGroup.heading).toBe("Page capture");
 		expect(plugin.settings).toEqual(DEFAULT_SETTINGS);
 		expect(plugin.settings.autoPrepareCapture).toBe(false);
+		expect(plugin.settings.autoCopyHighlightLink).toBe(false);
 		await tab.setControlValue("autoPrepareCapture", true);
 		expect(plugin.settings.autoPrepareCapture).toBe(true);
 
@@ -357,6 +386,11 @@ describe("HTML++ plugin", () => {
 		expect(plugin.settings.linkTemplate).toBe("{{link}}");
 		await tab.setControlValue("defaultHighlightColor", "blue");
 		expect(plugin.settings.defaultHighlightColor).toBe("blue");
+		expect((group.items ?? []).map((item) => item.name)).toContain("Copy link after highlighting");
+		await tab.setControlValue("highlightLabelGreen", "Definition");
+		expect(plugin.settings.highlightLabelGreen).toBe("Definition");
+		await tab.setControlValue("autoCopyHighlightLink", true);
+		expect(plugin.settings.autoCopyHighlightLink).toBe(true);
 		const update = vi.fn();
 		Object.defineProperty(tab, "update", { value: update });
 		await tab.setControlValue("linkTemplatePreset", "callout");

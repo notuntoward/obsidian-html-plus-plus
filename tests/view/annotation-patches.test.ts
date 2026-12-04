@@ -9,6 +9,7 @@ import {
 	canRetryNoteText,
 	patchDeleteNote,
 	patchHighlight,
+	patchMoveNoteAnchor,
 	patchNewHighlight,
 	patchNewNote,
 	patchNativeNoteState,
@@ -407,6 +408,14 @@ describe("source-positioned highlight edits", () => {
 		expect(patchDeleteNote(result, "4")).toBe(source);
 	});
 
+	it.each(["pink", "yellow", "blue", "green"] as const)("creates a native note in the %s slot", (color) => {
+		const source = "<html><head></head><body><p>Root anchor</p></body></html>";
+		const result = patchNewNote(source, document, undefined, undefined, undefined, undefined, undefined, color);
+		const note = new DOMParser().parseFromString(result, "text/html")
+			.querySelector<HTMLTemplateElement>("single-file-note template");
+		expect(note?.content.querySelector(".note")?.classList.contains(`note-${color}`)).toBe(true);
+	});
+
 	it("creates a note at the requested document position", () => {
 		const source = readFileSync(resolve("tests", "fixtures", "singlefile-structure.html"), "utf8");
 		const doc = new DOMParser().parseFromString(patchNewNote(source, document, undefined, undefined, { x: 40, y: 1220 }), "text/html");
@@ -416,6 +425,55 @@ describe("source-positioned highlight edits", () => {
 		const panel = host?.querySelector("template")?.content.querySelector<HTMLElement>(".note");
 		expect(panel?.style.left).toBe("40px");
 		expect(panel?.style.top).toBe("1220px");
+	});
+
+	it("anchors a paragraph note to the mapped source element and reports its ID", () => {
+		const source = "<html><head></head><body><p>First paragraph</p><p>Second paragraph</p></body></html>";
+		const display = new DOMParser().parseFromString(source, "text/html");
+		Object.defineProperty(display, "defaultView", { value: window });
+		const anchor = display.querySelectorAll<HTMLElement>("p")[1];
+		let createdId = "";
+		const result = patchNewNote(source, display, undefined, undefined, undefined, anchor, (id) => {
+			createdId = id;
+		});
+		const saved = new DOMParser().parseFromString(result, "text/html");
+		expect(createdId).toBe("1");
+		expect(saved.querySelectorAll("[data-single-file-note-refs~='1']")).toHaveLength(1);
+		expect(saved.querySelector("p[data-single-file-note-refs~='1']")?.textContent).toBe("Second paragraph");
+		expect(saved.documentElement.hasAttribute("data-single-file-note-refs")).toBe(false);
+	});
+
+	it("refuses a detached paragraph note anchor", () => {
+		const source = "<html><head></head><body><p>Paragraph</p></body></html>";
+		const display = new DOMParser().parseFromString(source, "text/html");
+		const anchor = display.querySelector<HTMLElement>("p")!;
+		anchor.remove();
+		expect(() => patchNewNote(source, display, undefined, undefined, undefined, anchor))
+			.toThrow("selected note anchor is no longer valid");
+	});
+
+	it("reattaches the same native note with source patches and preserves its text and color", () => {
+		const initial = '<html><head></head><body><p id="first">First anchor</p><p id="second">Second anchor</p></body></html>';
+		const display = new DOMParser().parseFromString(initial, "text/html");
+		Object.defineProperty(display, "defaultView", { value: window });
+		const source = patchNewNote(initial, display, undefined, undefined, undefined,
+			display.querySelector<HTMLElement>("#first")!, undefined, "green");
+		const withText = patchNoteText(source, "1", "Keep this note");
+		const reopened = new DOMParser().parseFromString(withText, "text/html");
+		let patches: Parameters<typeof applyBytePatches>[1] = [];
+		const moved = patchMoveNoteAnchor(withText, reopened, "1", reopened.querySelector<HTMLElement>("#second")!,
+			(recorded) => { patches = recorded; });
+		const result = new DOMParser().parseFromString(moved, "text/html");
+		expect(result.querySelector("#first")?.hasAttribute("data-single-file-note-refs")).toBe(false);
+		expect(result.querySelector("#second")?.getAttribute("data-single-file-note-refs")).toBe("1");
+		const template = result.querySelector<HTMLTemplateElement>("single-file-note template")!;
+		expect(template.content.querySelector("textarea")?.textContent).toBe("Keep this note");
+		expect(template.content.querySelector(".note-green")).not.toBeNull();
+		expect(result.querySelectorAll("single-file-note")).toHaveLength(1);
+		expect(new TextDecoder().decode(applyBytePatches(new TextEncoder().encode(withText), patches))).toBe(moved);
+		const target = reopened.querySelector<HTMLElement>("#second")!;
+		target.remove();
+		expect(() => patchMoveNoteAnchor(withText, reopened, "1", target)).toThrow("selected note anchor is no longer valid");
 	});
 
 	it("anchors a new note to the first fragment of the requested highlight", () => {

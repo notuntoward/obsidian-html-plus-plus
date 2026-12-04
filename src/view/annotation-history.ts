@@ -200,6 +200,12 @@ export class AnnotationHistory {
 		return false;
 	}
 
+	/** True when the source is one HTML++ wrote or already knew for this file, so no outside edit is involved. */
+	isKnownSource(file: TFile, source: string): boolean {
+		const state = this.files.get(file);
+		return !!state && (state.pendingSource === source || state.expectedSource === source);
+	}
+
 	acceptLoadedSource(file: TFile, source: string): void {
 		const state = this.getFile(file);
 		if (state.pendingSource === source) {

@@ -30,14 +30,24 @@ import { registerHtmlHoverPreviews } from "./view/hover-preview";
 import { AnnotationSuggest } from "./view/annotation-suggest";
 import { registerAnnotationEmbeds } from "./view/annotation-embed";
 import { NoteDraftRecoveryModal, readNoteDrafts, removeNoteDraft, type NoteDraft } from "./view/note-draft-recovery";
+import {
+	DEFAULT_HIGHLIGHT_SLOT_APPEARANCES,
+	DEFAULT_HIGHLIGHT_SLOT_LABELS,
+	HIGHLIGHT_SLOT_APPEARANCE_KEYS,
+	HIGHLIGHT_SLOT_LABEL_KEYS,
+	type HighlightSlotAppearanceSettingKey,
+	type HighlightSlotLabelSettingKey,
+} from "./view/annotation-toolbar";
 
 const VIEW_TYPE = "html-plus-plus";
 
-export interface HtmlPlusPlusSettings {
+export interface HtmlPlusPlusSettings
+	extends Record<HighlightSlotLabelSettingKey, string>, Record<HighlightSlotAppearanceSettingKey, string> {
 	ownHtmlExtension: boolean;
 	linkTemplate: string;
 	linkTemplatePreset: LinkTemplatePreset;
 	defaultHighlightColor: HighlightColorName;
+	autoCopyHighlightLink: boolean;
 	debugLogging: boolean;
 	captureFolder: string;
 	autoPrepareCapture: boolean;
@@ -49,6 +59,15 @@ export const DEFAULT_SETTINGS: HtmlPlusPlusSettings = {
 	linkTemplate: LINK_TEMPLATE_PRESETS.quote,
 	linkTemplatePreset: "custom",
 	defaultHighlightColor: "yellow",
+	highlightLabelPink: DEFAULT_HIGHLIGHT_SLOT_LABELS.pink,
+	highlightLabelYellow: DEFAULT_HIGHLIGHT_SLOT_LABELS.yellow,
+	highlightLabelBlue: DEFAULT_HIGHLIGHT_SLOT_LABELS.blue,
+	highlightLabelGreen: DEFAULT_HIGHLIGHT_SLOT_LABELS.green,
+	highlightAppearancePink: DEFAULT_HIGHLIGHT_SLOT_APPEARANCES.pink,
+	highlightAppearanceYellow: DEFAULT_HIGHLIGHT_SLOT_APPEARANCES.yellow,
+	highlightAppearanceBlue: DEFAULT_HIGHLIGHT_SLOT_APPEARANCES.blue,
+	highlightAppearanceGreen: DEFAULT_HIGHLIGHT_SLOT_APPEARANCES.green,
+	autoCopyHighlightLink: false,
 	debugLogging: false,
 	captureFolder: "HTML++ Captures",
 	autoPrepareCapture: false,
@@ -211,10 +230,39 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 	async loadSettings(): Promise<void> {
 		const saved = (await this.loadData()) as Partial<HtmlPlusPlusSettings> | null;
 		this.settings = { ...DEFAULT_SETTINGS, ...saved };
+		let shouldSave = false;
+		if (saved && saved.autoCopyHighlightLink === undefined) {
+			this.settings.autoCopyHighlightLink = true;
+			shouldSave = true;
+		} else if (typeof this.settings.autoCopyHighlightLink !== "boolean") {
+			this.settings.autoCopyHighlightLink = DEFAULT_SETTINGS.autoCopyHighlightLink;
+			new Notice("HTML++ reset an invalid automatic highlight-link setting.");
+			shouldSave = true;
+		}
+		let resetSlotSettings = false;
+		for (const { name } of HIGHLIGHT_PALETTE) {
+			const labelKey = HIGHLIGHT_SLOT_LABEL_KEYS[name];
+			const appearanceKey = HIGHLIGHT_SLOT_APPEARANCE_KEYS[name];
+			const label = this.settings[labelKey];
+			if (typeof label !== "string" || !label.trim() || label.trim().length > 40) {
+				this.settings[labelKey] = DEFAULT_HIGHLIGHT_SLOT_LABELS[name];
+				resetSlotSettings = true;
+			}
+			if (this.settings[appearanceKey] !== "singlefile-default") {
+				this.settings[appearanceKey] = DEFAULT_HIGHLIGHT_SLOT_APPEARANCES[name];
+				resetSlotSettings = true;
+			}
+		}
 		if (!HIGHLIGHT_PALETTE.some(({ name }) => name === this.settings.defaultHighlightColor)) {
 			this.settings.defaultHighlightColor = DEFAULT_SETTINGS.defaultHighlightColor;
 			new Notice("HTML++ reset an invalid default highlight color to yellow.");
+			shouldSave = true;
 		}
+		if (resetSlotSettings) {
+			new Notice("HTML++ reset invalid highlight slot settings.");
+			shouldSave = true;
+		}
+		if (shouldSave) await this.saveData(this.settings);
 	}
 
 	async saveSettings(): Promise<void> {
@@ -429,6 +477,11 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 						},
 					},
 					{
+						name: "Copy link after highlighting",
+						desc: "Copy a link only after a highlight is saved. Existing installs keep their previous behavior; new installs leave the clipboard unchanged.",
+						control: { type: "toggle", key: "autoCopyHighlightLink" },
+					},
+					{
 						name: "Annotation link format",
 						desc: "Choose a built-in template or use your own.",
 						control: {
@@ -454,6 +507,30 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 						control: { type: "toggle", key: "debugLogging" },
 					},
 				],
+			},
+			{
+				type: "group",
+				heading: "Highlight palette",
+				items: HIGHLIGHT_PALETTE.flatMap((color, index) => {
+					const labelKey = HIGHLIGHT_SLOT_LABEL_KEYS[color.name];
+					const appearanceKey = HIGHLIGHT_SLOT_APPEARANCE_KEYS[color.name];
+					return [
+						{
+							name: `${color.label} · slot ${index + 1} meaning`,
+							desc: "Editable name for this fixed SingleFile color slot.",
+							control: { type: "text" as const, key: labelKey },
+						},
+						{
+							name: `${color.label} · slot ${index + 1} appearance`,
+							desc: "The stock appearance is fixed; existing snapshot colors are never rewritten.",
+							control: {
+								type: "dropdown" as const,
+								key: appearanceKey,
+								options: { "singlefile-default": `SingleFile default: ${color.label}` },
+							},
+						},
+					];
+				}),
 			},
 			{
 				type: "group",
@@ -490,10 +567,28 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 	}
 
 	async setControlValue(key: string, value: unknown): Promise<void> {
+		const labelSetting = Object.values(HIGHLIGHT_SLOT_LABEL_KEYS).some((candidate) => candidate === key);
+		const appearanceSetting = Object.values(HIGHLIGHT_SLOT_APPEARANCE_KEYS).some((candidate) => candidate === key);
+		if (labelSetting) {
+			if (typeof value !== "string" || !value.trim() || value.trim().length > 40) {
+				new Notice("Highlight slot meanings must contain 1 to 40 characters.");
+				return;
+			}
+			value = value.trim();
+		}
+		if (appearanceSetting && value !== "singlefile-default") {
+			new Notice("Only the SingleFile default appearance is supported for highlight slots.");
+			return;
+		}
 		const previousOwnership = this.plugin.settings.ownHtmlExtension;
 		await super.setControlValue(key, value);
 		await this.plugin.saveSettings();
 		if (key === "linkTemplatePreset") this.update();
+		if (labelSetting) {
+			for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
+				if (leaf.view instanceof HtmlPlusPlusView) leaf.view.refreshHighlightSlotLabels();
+			}
+		}
 		if (
 			key === "ownHtmlExtension" &&
 			typeof value === "boolean" &&

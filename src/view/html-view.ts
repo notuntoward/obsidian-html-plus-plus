@@ -4,6 +4,7 @@ import {
 	Notice,
 	TFile,
 	parseLinktext,
+	setIcon,
 	type HoverParent,
 	type IconName,
 	type LinkCache,
@@ -23,6 +24,11 @@ import { focusLeafAndWindow } from "commons/workspace";
 import { reconcileAnnotationSelectors, type AnnotationSelectorRecord } from "./annotation-selector-recovery";
 import { createAnnotationSidebar, type AnnotationSidebar, type AnnotationSidebarItem } from "./annotation-sidebar";
 import {
+	createHighlightSwatch,
+	getHighlightSlotDescription,
+	type HighlightSlotLabelSettingKey,
+} from "./annotation-toolbar";
+import {
 	getAnnotationHistory,
 	type AnnotationHistory,
 	type PreparedHistoryWrite,
@@ -33,6 +39,7 @@ import {
 	canRetryNoteText,
 	patchDeleteNote,
 	patchHighlight,
+	patchMoveNoteAnchor,
 	patchNewHighlight,
 	patchNewNote,
 	patchNativeNoteState,
@@ -44,6 +51,14 @@ import { init as initSingleFileNotes } from "single-file-core/core/notes.js";
 import { AnnotationWriteCancelledError, writeAnnotationPatch } from "./annotation-write";
 import { createDocumentTextIndex, type DocumentTextIndex } from "./document-text";
 import { externalAnnotationUrl } from "./external-link";
+import {
+	firstVisibleNoteAnchor,
+	getNoteAnchorCandidates,
+	noteAnchorForPoint,
+	noteAnchorForRange,
+	relatedNoteAnchor,
+	spatialNoteAnchor,
+} from "./element-target";
 import { addPreviewHeader, markMarkdownReference, openMarkdownReference } from "./hover-preview";
 import {
 	createNativeFindBar,
@@ -51,7 +66,7 @@ import {
 	type NativeFindBar,
 } from "./native-find";
 import {
-	findUnanchoredNativeNotes, nativeNoteCite, newNativeNotePosition, splitNativeNoteRefs,
+	findUnanchoredNativeNotes, nativeNoteCite, splitNativeNoteRefs,
 } from "./native-notes";
 import { resolveSubpathRange, setDocumentHighlight, targetHighlightColor } from "./navigation";
 import {
@@ -77,11 +92,12 @@ export const LINK_TEMPLATE_PRESETS = {
 } as const;
 export type LinkTemplatePreset = keyof typeof LINK_TEMPLATE_PRESETS | "custom";
 
-interface HtmlViewSettings {
+interface HtmlViewSettings extends Partial<Record<HighlightSlotLabelSettingKey, string>> {
 	linkTemplate: string;
 	linkTemplatePreset?: LinkTemplatePreset;
 	debugLogging: boolean;
 	defaultHighlightColor?: HighlightColorName;
+	autoCopyHighlightLink?: boolean;
 }
 
 interface HtmlViewPlugin {
@@ -96,6 +112,18 @@ interface HoverHighlight {
 	reference: LinkCache;
 	occurrence: number;
 	matchCount: number;
+}
+
+interface NotePlacement {
+	doc: Document;
+	candidates: HTMLElement[];
+	target: HTMLElement | null;
+	previousHighlightMode: boolean;
+	style: HTMLStyleElement;
+	baseStyle: string;
+	label: HTMLDivElement;
+	placing: boolean;
+	movingNoteId: string | null;
 }
 
 interface HtmlParserWindow extends Window {
@@ -119,8 +147,7 @@ export function forwardIframeKeydown(ownerDocument: Document, event: KeyboardEve
 	if (event.isComposing) return false;
 	// Let the browser copy the iframe selection instead of dispatching a host hotkey.
 	if (event.ctrlKey !== event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "c") return false;
-	const target = event.target as Element | null;
-	if (target?.closest?.("input, textarea, select, [contenteditable]:not([contenteditable='false'])")) return false;
+	if (isEditableEvent(event)) return false;
 	const ownerWindow = ownerDocument.defaultView;
 	if (!ownerWindow) return false;
 	const ownerTarget = ownerDocument.activeElement ?? ownerDocument.body ?? ownerDocument.documentElement;
@@ -143,15 +170,19 @@ export function forwardIframeKeydown(ownerDocument: Document, event: KeyboardEve
 	return delivered;
 }
 
-export function annotationHistoryShortcut(event: KeyboardEvent): "undo" | "redo" | undefined {
-	if (event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return undefined;
+function isEditableEvent(event: KeyboardEvent): boolean {
 	const editableSelector = "input, textarea, select, [contenteditable]:not([contenteditable='false'])";
-	if (event.composedPath().some((target) => {
+	const target = event.target as Element | null;
+	if (target?.closest?.(editableSelector)) return true;
+	return event.composedPath().some((target) => {
 		const element = target as Element;
 		return typeof element.matches === "function" && element.matches(editableSelector);
-	})) {
-		return undefined;
-	}
+	});
+}
+
+export function annotationHistoryShortcut(event: KeyboardEvent): "undo" | "redo" | undefined {
+	if (event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return undefined;
+	if (isEditableEvent(event)) return undefined;
 	const key = event.key.toLowerCase();
 	if (key === "z") return event.shiftKey ? "redo" : "undo";
 	if (key === "y" && !event.shiftKey) return "redo";
@@ -208,8 +239,19 @@ export class HtmlPlusPlusView extends FileView {
 	private selectedRange: Range | null = null;
 	private selectedQuote: ReturnType<typeof createTextQuoteSelector> | null = null;
 	private selectionToolbar: HTMLDivElement | null = null;
+	private selectionToolbarOpen = false;
 	private highlightMode = false;
 	private activeHighlightColor: HighlightColorName = DEFAULT_COLOR;
+	private annotationsVisible = true;
+	private zoomPercent = 100;
+	private zoomReadout: HTMLButtonElement | null = null;
+	private notePlacement: NotePlacement | null = null;
+	private notePlacementStatus: HTMLDivElement | null = null;
+	private noteMargin: HTMLDivElement | null = null;
+	private notePins = new Map<string, HTMLButtonElement>();
+	private reflowNativeNotes: (() => void) | null = null;
+	private highlightDocuments = new WeakSet<Document>();
+	private selectedHighlight: { element: HTMLElement; id: string } | null = null;
 	private navigationAnnotation: string | null = null;
 	private hoverHighlights: HoverHighlight[] = [];
 	private sidebar: AnnotationSidebar | null = null;
@@ -229,12 +271,14 @@ export class HtmlPlusPlusView extends FileView {
 	private topAddNoteButton: HTMLButtonElement | null = null;
 	private topCopyLinkButton: HTMLButtonElement | null = null;
 	private topHighlightButton: HTMLButtonElement | null = null;
+	private hostKeydownCleanup: (() => void) | null = null;
 	private pendingEditorWrite: Promise<void> = Promise.resolve();
 	private noteSaveTimers = new Map<HTMLTextAreaElement, () => void>();
 	private noteEditors = new Map<HTMLTextAreaElement, { id: string; token: string; persisted: string | null }>();
 	private closingDrafts: Promise<void> | null = null;
 	private modificationGeneration = 0;
 	private editorReloadRequired = false;
+	private sourceWrittenInApp = false;
 	private readonly annotationHistory: AnnotationHistory;
 	private historyFile: TFile | null = null;
 
@@ -354,8 +398,9 @@ export class HtmlPlusPlusView extends FileView {
 		}
 	}
 
-	private applyLoadedSource(source: string, file: TFile): void {
+	private applyLoadedSource(source: string, file: TFile, writtenInApp = this.annotationHistory.isKnownSource(file, source)): void {
 		this.sourceHtml = source;
+		this.sourceWrittenInApp = writtenInApp;
 		this.editorReloadRequired = false;
 		this.annotationHistory.acceptLoadedSource(file, source);
 		if (file.stat.size > 50 * 1024 * 1024) {
@@ -386,6 +431,7 @@ export class HtmlPlusPlusView extends FileView {
 
 	protected override async onOpen(): Promise<void> {
 		await super.onOpen();
+		this.activeHighlightColor = this.plugin.settings.defaultHighlightColor ?? DEFAULT_COLOR;
 		this.contentEl.empty();
 		this.contentEl.addClass("hpp-view");
 		this.toolbar = this.contentEl.createDiv({
@@ -398,26 +444,59 @@ export class HtmlPlusPlusView extends FileView {
 		});
 		pointerButton.addEventListener("click", () => this.clearSelection());
 		this.createHighlightControls();
-		this.topAddNoteButton = this.toolbar.createEl("button", {
-			text: "Add note",
-			cls: "hpp-top-secondary",
-			attr: { type: "button", "aria-label": "Add SingleFile note", title: "Add note" },
-		});
-		this.topAddNoteButton.addEventListener("click", () => void this.addEditorNote());
 		this.topCopyLinkButton = this.toolbar.createEl("button", {
 			text: "Copy link",
 			cls: "hpp-top-secondary",
 			attr: { type: "button", "aria-label": "Copy link to selected text", title: "Copy link" },
 		});
-		this.topCopyLinkButton.addEventListener("click", () => void this.copySelectionLink());
+		this.topCopyLinkButton.addEventListener("click", () => void this.copyCurrentTarget());
+		const undoButton = this.toolbar.createEl("button", {
+			text: "Undo",
+			cls: "hpp-top-secondary hpp-top-history",
+			attr: { type: "button", "aria-label": "Undo annotation edit", title: "Undo" },
+		});
+		undoButton.addEventListener("click", () => void this.undoLastAnnotationWrite());
+		const redoButton = this.toolbar.createEl("button", {
+			text: "Redo",
+			cls: "hpp-top-secondary hpp-top-history",
+			attr: { type: "button", "aria-label": "Redo annotation edit", title: "Redo" },
+		});
+		redoButton.addEventListener("click", () => void this.redoLastAnnotationWrite());
 		const overflowButton = this.toolbar.createEl("button", {
 			text: "More",
 			cls: "hpp-top-overflow",
 			attr: { type: "button", "aria-label": "More snapshot actions", title: "More actions" },
 		});
 		overflowButton.addEventListener("click", (event) => this.openTopOverflowMenu(event));
+		const visibilityButton = this.toolbar.createEl("button", {
+			text: "Hide annotations",
+			cls: "hpp-top-secondary hpp-annotation-visibility",
+			attr: { type: "button", "aria-label": "Hide annotations", title: "Hide annotations", "aria-pressed": "true" },
+		});
+		visibilityButton.addEventListener("click", () => this.setAnnotationsVisible(!this.annotationsVisible));
+		const zoomControls = this.toolbar.createDiv({ cls: "hpp-zoom-controls" });
+		const zoomOut = zoomControls.createEl("button", {
+			text: "-",
+			attr: { type: "button", "aria-label": "Zoom out", title: "Zoom out" },
+		});
+		zoomOut.addEventListener("click", () => this.setSnapshotZoom(this.zoomPercent - 10));
+		this.zoomReadout = zoomControls.createEl("button", {
+			text: "100%",
+			attr: { type: "button", "aria-label": "Fit width", title: "Fit width" },
+		});
+		this.zoomReadout.addEventListener("click", () => this.fitSnapshotWidth());
+		const zoomIn = zoomControls.createEl("button", {
+			text: "+",
+			attr: { type: "button", "aria-label": "Zoom in", title: "Zoom in" },
+		});
+		zoomIn.addEventListener("click", () => this.setSnapshotZoom(this.zoomPercent + 10));
+		this.notePlacementStatus = this.contentEl.createDiv({
+			cls: "hpp-note-placement-status",
+			attr: { role: "status", "aria-live": "polite", "aria-atomic": "true" },
+		});
 		const documentEl = this.contentEl.createDiv({ cls: "hpp-document" });
 		this.frame = this.createSnapshotFrame(documentEl, "hpp-frame");
+		this.installHostKeydown();
 		this.sidebar = createAnnotationSidebar(documentEl, (error) =>
 			new Notice("HTML++ could not prepare the dragged link: " + String(error)));
 		this.addAction("list", "Toggle annotations and backlinks", () => this.toggleAnnotationSidebar());
@@ -446,6 +525,9 @@ export class HtmlPlusPlusView extends FileView {
 	}
 
 	protected override async onClose(): Promise<void> {
+		this.clearNotePlacement(false);
+		this.hostKeydownCleanup?.();
+		this.hostKeydownCleanup = null;
 		try {
 			await this.flushNoteDrafts();
 		} catch (error) {
@@ -455,6 +537,11 @@ export class HtmlPlusPlusView extends FileView {
 		this.clearFrame();
 		this.toolbar?.remove();
 		this.toolbar = null;
+		this.notePlacementStatus?.remove();
+		this.notePlacementStatus = null;
+		this.noteMargin?.remove();
+		this.noteMargin = null;
+		this.notePins.clear();
 		this.nativeFindBar?.element.remove();
 		this.nativeFindBar = null;
 		this.annotationToolbar?.remove();
@@ -540,51 +627,354 @@ export class HtmlPlusPlusView extends FileView {
 
 	private installEditorControls(doc: Document): void {
 		doc.querySelectorAll<HTMLElement>(".single-file-highlight[data-singlefile-highlight-id]").forEach((element) => {
-			if (element.dataset.hppEditorBound === "true") return;
-			element.dataset.hppEditorBound = "true";
-			element.addEventListener("click", (event) => {
-				event.preventDefault();
-				event.stopPropagation();
-				const id = element.dataset.singlefileHighlightId;
-				if (id) this.openHighlightActions(element, id);
-			});
-			element.addEventListener("contextmenu", (event) => {
-				event.preventDefault();
-				event.stopPropagation();
-				const id = element.dataset.singlefileHighlightId;
-				if (id) this.openHighlightContextMenu(element, id, event);
-			});
+			element.tabIndex = 0;
+			element.setAttribute("role", "button");
+			element.setAttribute("aria-label", "Saved highlight; Delete or Backspace to remove");
 		});
-
+		if (!this.highlightDocuments.has(doc)) {
+			const findHighlight = (target: EventTarget | null): HTMLElement | null => {
+				const element = target as Element | null;
+				return element?.closest?.<HTMLElement>(".single-file-highlight[data-singlefile-highlight-id]") ?? null;
+			};
+			const onClick = (event: MouseEvent): void => {
+				const element = findHighlight(event.target);
+				const id = element?.dataset.singlefileHighlightId;
+				if (!element || !id || event.button !== 0 || this.notePlacement || !this.annotationsVisible) return;
+				event.preventDefault();
+				event.stopPropagation();
+				this.openHighlightActions(element, id);
+				element.focus({ preventScroll: true });
+			};
+			const onContextMenu = (event: MouseEvent): void => {
+				const element = findHighlight(event.target);
+				const id = element?.dataset.singlefileHighlightId;
+				if (!element || !id || this.notePlacement || !this.annotationsVisible) return;
+				event.preventDefault();
+				event.stopPropagation();
+				this.openHighlightContextMenu(element, id, event);
+			};
+			const onKeydown = (event: KeyboardEvent): void => {
+				if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey ||
+					(event.key !== "Enter" && event.key !== " ") || this.notePlacement) return;
+				const element = findHighlight(event.target);
+				const id = element?.dataset.singlefileHighlightId;
+				if (!element || !id || !this.annotationsVisible) return;
+				event.preventDefault();
+				event.stopPropagation();
+				this.openHighlightActions(element, id);
+			};
+			doc.addEventListener("click", onClick, true);
+			doc.addEventListener("contextmenu", onContextMenu, true);
+			doc.addEventListener("keydown", onKeydown, true);
+			const onResize = (): void => {
+				if (this.selectedHighlight?.element.ownerDocument === doc) this.drawSelectedHighlightRegion();
+			};
+			doc.defaultView?.addEventListener("resize", onResize);
+			this.highlightDocuments.add(doc);
+			this.frameCleanups.push(() => {
+				doc.removeEventListener("click", onClick, true);
+				doc.removeEventListener("contextmenu", onContextMenu, true);
+				doc.removeEventListener("keydown", onKeydown, true);
+				doc.defaultView?.removeEventListener("resize", onResize);
+				this.highlightDocuments.delete(doc);
+			});
+		}
 		this.installNoteController(doc);
 	}
 
 	private openHighlightActions(element: HTMLElement, id: string): void {
 		const toolbar = this.annotationToolbar;
 		if (!toolbar) return;
+		this.cancelSelectionTimer?.();
+		this.cancelSelectionTimer = null;
+		this.selectedRange = null;
+		this.selectedQuote = null;
+		this.setSelectionToolbarVisible(false);
+		this.selectNativeHighlight(element, id);
 		toolbar.empty();
+		toolbar.addClass("hpp-saved-highlight-actions");
 		const theme = this.containerEl.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
+		const colors = toolbar.createDiv({ cls: "hpp-annotation-action-group hpp-annotation-colors" });
 		for (const color of HIGHLIGHT_PALETTE) {
-			const button = toolbar.createEl("button", {
-				text: color.label,
-				attr: { type: "button", "aria-label": `Change highlight to ${color.label.toLowerCase()}` },
+			createHighlightSwatch(colors, color.name, {
+				className: "hpp-annotation-color",
+				theme,
+				text: element.classList.contains(`single-file-highlight-${color.name}`) ? "✓" : "",
+				label: `Change highlight to ${getHighlightSlotDescription(this.plugin.settings, color.name)}`,
+				title: getHighlightSlotDescription(this.plugin.settings, color.name),
+				pressed: element.classList.contains(`single-file-highlight-${color.name}`),
+				onClick: () => void this.changeNativeHighlight(id, color.name),
 			});
-			button.style.setProperty("--hpp-selection-color", getHighlightColor(color.name, theme));
-			button.style.setProperty("--hpp-selection-text-color", getHighlightTextColor(color.name, theme));
-			button.addEventListener("click", () => void this.changeNativeHighlight(id, color.name));
 		}
-		const deleteButton = toolbar.createEl("button", {
+		const actions = toolbar.createDiv({ cls: "hpp-annotation-action-group" });
+		const destinationButton = actions.createEl("button", {
+			text: "Destination",
+			attr: { type: "button", "aria-label": "Copy destination" },
+		});
+		destinationButton.addEventListener("click", () => void this.copyNativeHighlightDestination(element, id));
+		const presetButton = actions.createEl("button", {
+			text: "Copy",
+			attr: { type: "button", "aria-label": "Copy active preset" },
+		});
+		presetButton.addEventListener("click", () => void this.copyNativeHighlightLink(element, id));
+		const noteLabel = this.findNativeNoteForHighlight(element) ? "Open note" : "Add note";
+		const noteButton = actions.createEl("button", {
+			text: noteLabel,
+			attr: { type: "button", "aria-label": noteLabel },
+		});
+		noteButton.addEventListener("click", () => void this.addOrEditNativeNote(element, id));
+		const deleteButton = actions.createEl("button", {
 			text: "Delete",
+			cls: "hpp-annotation-delete",
 			attr: { type: "button", "aria-label": "Delete highlight" },
 		});
 		deleteButton.addEventListener("click", () => void this.removeNativeHighlight(id));
-		const rect = element.getBoundingClientRect();
+		const rects = Array.from(element.ownerDocument.querySelectorAll<HTMLElement>(".single-file-highlight.hpp-selected-highlight"))
+			.flatMap((fragment) => Array.from(fragment.getClientRects()))
+			.filter((fragmentRect) => fragmentRect.width > 0 && fragmentRect.height > 0);
+		const elementRect = element.getBoundingClientRect();
+		const rect = rects.length ? {
+			left: Math.min(...rects.map((fragmentRect) => fragmentRect.left)),
+			top: Math.min(...rects.map((fragmentRect) => fragmentRect.top)),
+			bottom: Math.max(...rects.map((fragmentRect) => fragmentRect.bottom)),
+		} : elementRect;
 		const frameRect = this.frame?.getBoundingClientRect();
 		const contentRect = this.contentEl.getBoundingClientRect();
 		if (!frameRect) return;
-		toolbar.style.left = `${Math.max(0, frameRect.left + rect.left - contentRect.left)}px`;
-		toolbar.style.top = `${Math.max(0, frameRect.top + rect.top - contentRect.top - 40)}px`;
 		toolbar.show();
+		const left = frameRect.left + rect.left - contentRect.left;
+		const above = frameRect.top + rect.top - contentRect.top - toolbar.offsetHeight - 8;
+		const top = above >= 0 ? above : frameRect.top + rect.bottom - contentRect.top + 8;
+		toolbar.style.left = `${clamp(left, 0, Math.max(0, contentRect.width - toolbar.offsetWidth))}px`;
+		toolbar.style.top = `${clamp(top, 0, Math.max(0, contentRect.height - toolbar.offsetHeight))}px`;
+	}
+
+	private selectNativeHighlight(element: HTMLElement, id: string): void {
+		const doc = element.ownerDocument;
+		if (this.selectedHighlight?.element.ownerDocument !== doc ||
+			this.selectedHighlight.id !== id) this.clearSelectedHighlight();
+		for (const fragment of Array.from(doc.querySelectorAll<HTMLElement>(
+			".single-file-highlight[data-singlefile-highlight-id]",
+		))) {
+			fragment.classList.toggle("hpp-selected-highlight", fragment.dataset.singlefileHighlightId === id);
+		}
+		this.selectedHighlight = { element, id };
+		this.drawSelectedHighlightRegion();
+	}
+
+	// One faint box around every fragment of the selected mark, kept outside <body> so source mapping is untouched.
+	private drawSelectedHighlightRegion(): void {
+		const selected = this.selectedHighlight;
+		if (!selected) return;
+		const doc = selected.element.ownerDocument;
+		const rects = Array.from(doc.querySelectorAll<HTMLElement>(".single-file-highlight.hpp-selected-highlight"))
+			.flatMap((fragment) => Array.from(fragment.getClientRects()))
+			.filter((rect) => rect.width > 0 && rect.height > 0);
+		let region = doc.querySelector<HTMLElement>("[data-hpp-selected-region]");
+		let style = doc.querySelector<HTMLStyleElement>("style[data-hpp-selected-region-style]");
+		if (!rects.length) {
+			region?.remove();
+			style?.remove();
+			return;
+		}
+		if (!style) {
+			style = doc.createElement("style");
+			style.dataset.hppSelectedRegionStyle = "true";
+			style.dataset.hppUi = "true";
+			doc.head?.append(style);
+		}
+		if (!region) {
+			region = doc.createElement("div");
+			region.dataset.hppSelectedRegion = "true";
+			region.dataset.hppUi = "true";
+			region.setAttribute("aria-hidden", "true");
+			doc.documentElement.append(region);
+		}
+		const accent = targetHighlightColor(this.containerEl);
+		const base = [
+			`[data-hpp-selected-region] { position: absolute !important; display: block !important; pointer-events: none !important; z-index: 2147483645 !important; box-sizing: border-box !important; margin: 0 !important; padding: 0 !important; border: 1px solid color-mix(in srgb, ${accent} 45%, transparent) !important; border-radius: 3px !important; background: color-mix(in srgb, ${accent} 7%, transparent) !important; }`,
+			"html.hpp-annotations-hidden [data-hpp-selected-region] { display: none !important; }",
+		].join("\n");
+		// Measure the box's own origin and zoom so placement stays correct at any reader zoom or scroll position.
+		style.textContent = `${base}\n[data-hpp-selected-region] { left: 0 !important; top: 0 !important; width: 100px !important; height: 100px !important; }`;
+		const origin = region.getBoundingClientRect();
+		const zoom = origin.width > 0 ? origin.width / 100 : 1;
+		const pad = 3;
+		const left = Math.min(...rects.map((rect) => rect.left));
+		const top = Math.min(...rects.map((rect) => rect.top));
+		const right = Math.max(...rects.map((rect) => rect.right));
+		const bottom = Math.max(...rects.map((rect) => rect.bottom));
+		const px = (value: number): string => `${Math.round(value * 100) / 100}px`;
+		style.textContent = `${base}\n[data-hpp-selected-region] { left: ${px((left - origin.left) / zoom - pad)} !important; top: ${px((top - origin.top) / zoom - pad)} !important; width: ${px((right - left) / zoom + pad * 2)} !important; height: ${px((bottom - top) / zoom + pad * 2)} !important; }`;
+	}
+
+	private clearSelectedHighlight(): void {
+		const selected = this.selectedHighlight;
+		if (selected) {
+			const doc = selected.element.ownerDocument;
+			for (const fragment of Array.from(doc.querySelectorAll<HTMLElement>(
+				".single-file-highlight.hpp-selected-highlight",
+			))) fragment.classList.remove("hpp-selected-highlight");
+			doc.querySelector("[data-hpp-selected-region]")?.remove();
+			doc.querySelector("style[data-hpp-selected-region-style]")?.remove();
+		}
+		this.selectedHighlight = null;
+		this.annotationToolbar?.hide();
+	}
+
+	private nativeNoteById(id: string): HTMLElement | undefined {
+		return Array.from(this.frame?.contentDocument?.querySelectorAll<HTMLElement>("single-file-note") ?? [])
+			.find((host) => host.dataset.noteId === id);
+	}
+
+	private installHostKeydown(): void {
+		this.hostKeydownCleanup?.();
+		const hostDocument = this.contentEl.ownerDocument;
+		const onHostKeydown = (event: KeyboardEvent): void => {
+			const active = hostDocument.activeElement;
+			if (!active || !this.contentEl.contains(active)) return;
+			const doc = this.frame?.contentDocument;
+			if (doc && this.handleNotePlacementKeydown(event, doc)) {
+				event.stopPropagation();
+				return;
+			}
+			if (doc && this.handleHighlightShortcut(event)) event.stopPropagation();
+		};
+		hostDocument.addEventListener("keydown", onHostKeydown);
+		this.hostKeydownCleanup = () => hostDocument.removeEventListener("keydown", onHostKeydown);
+	}
+
+	private updateNoteMargin(): void {
+		const frame = this.frame;
+		const doc = frame?.contentDocument;
+		const parent = frame?.parentElement;
+		if (!frame || !doc || !parent) return;
+		const notes = Array.from(doc.querySelectorAll<HTMLElement>("single-file-note"));
+		if (!this.noteMargin && notes.length) {
+			this.noteMargin = parent.createDiv({ cls: "hpp-note-margin", attr: { "data-hpp-ui": "", "aria-label": "Collapsed notes" } });
+		}
+		const margin = this.noteMargin;
+		const collapsed = notes.filter((host) => host.shadowRoot?.querySelector(".note-collapsed"));
+		for (const host of notes) {
+			host.toggleAttribute("data-hpp-annotations-hidden", !this.annotationsVisible);
+			host.toggleAttribute("data-hpp-note-in-margin", !!margin && collapsed.includes(host));
+		}
+		if (!margin) return;
+		if (frame.nextElementSibling !== margin) frame.after(margin);
+		margin.hidden = !this.annotationsVisible || !collapsed.length;
+		const ids = new Set(collapsed.map((host) => host.dataset.noteId));
+		for (const [id, pin] of this.notePins) {
+			if (!ids.has(id)) {
+				pin.remove();
+				this.notePins.delete(id);
+			}
+		}
+		const frameRect = frame.getBoundingClientRect();
+		const marginRect = margin.getBoundingClientRect();
+		let nextTop = 0;
+		for (const host of collapsed) {
+			const id = host.dataset.noteId;
+			if (!id) continue;
+			let pin = this.notePins.get(id);
+			if (!pin) {
+				pin = margin.createEl("button", {
+					cls: "hpp-note-pin",
+					attr: {
+						type: "button", "aria-label": `Open note ${id}`,
+						title: "Enter: open note; M: reattach; Delete or Backspace: remove; Escape: return to snapshot",
+					},
+				});
+				setIcon(pin, "sticky-note");
+				pin.addEventListener("click", () => this.openNativeNote(id));
+				pin.addEventListener("keydown", (event) => {
+					if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+					const live = this.nativeNoteById(id);
+					if (!live) return;
+					if (this.notePlacement?.doc === live.ownerDocument) return;
+					if (event.key === "Delete" || event.key === "Backspace") {
+						event.preventDefault();
+						event.stopPropagation();
+						void this.deleteNativeNote(live);
+					} else if (event.key.toLowerCase() === "m") {
+						event.preventDefault();
+						event.stopPropagation();
+						this.startNotePlacement(live.ownerDocument, id);
+					} else if (event.key === "Escape") {
+						event.preventDefault();
+						event.stopPropagation();
+						this.frame?.focus();
+					}
+				});
+				this.notePins.set(id, pin);
+			}
+			const anchor = Array.from(doc.querySelectorAll<HTMLElement>("[data-single-file-note-refs]"))
+				.find((element) => element !== doc.documentElement &&
+					splitNativeNoteRefs(element.getAttribute("data-single-file-note-refs") ?? "").includes(id));
+			const panel = host.shadowRoot?.querySelector<HTMLElement>(".note");
+			const y = anchor?.getBoundingClientRect().top ??
+				(parseFloat(panel?.style.top ?? "0") * this.zoomPercent / 100 - (doc.defaultView?.scrollY ?? 0));
+			const top = frameRect.top + y - marginRect.top;
+			pin.hidden = y < -26 || y >= frameRect.height;
+			const position = clamp(Math.max(nextTop, top), 0, Math.max(0, frameRect.height - 28));
+			pin.style.setProperty("--hpp-note-pin-top", `${position}px`);
+			const theme = this.containerEl.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
+			const color = HIGHLIGHT_PALETTE.find((entry) => panel?.classList.contains(`note-${entry.name}`))?.name ?? DEFAULT_COLOR;
+			pin.style.setProperty("--hpp-note-pin-color", getHighlightColor(color, theme));
+			if (!pin.hidden) nextTop = position + 30;
+		}
+	}
+
+	private openNativeNote(id: string): void {
+		const host = this.nativeNoteById(id);
+		if (!host) {
+			new Notice("The selected note is no longer available.");
+			return;
+		}
+		this.setNativeNoteCollapsed(host, false);
+	}
+
+	private setNativeNoteCollapsed(host: HTMLElement, collapsed: boolean): void {
+		const panel = host.shadowRoot?.querySelector<HTMLElement>(".note");
+		if (!panel) return;
+		panel.classList.toggle("note-collapsed", collapsed);
+		this.updateNoteMargin();
+		if (!collapsed) {
+			this.reflowNativeNotes?.();
+			this.constrainNoteToReach(host);
+			host.shadowRoot?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
+		} else if (host.dataset.noteId) {
+			this.notePins.get(host.dataset.noteId)?.focus({ preventScroll: true });
+		}
+		this.handleNoteControllerUpdate(host.ownerDocument, host);
+	}
+
+	private async closeNativeNote(host: HTMLElement, textarea: HTMLTextAreaElement): Promise<void> {
+		const id = host.dataset.noteId;
+		if (!id) return;
+		this.noteSaveTimers.get(textarea)?.();
+		this.noteSaveTimers.delete(textarea);
+		this.persistNoteDraft(textarea);
+		if (textarea.value !== textarea.defaultValue &&
+			!await this.updateNativeNote(id, textarea.value, textarea, true)) return;
+		if (host.isConnected) this.setNativeNoteCollapsed(host, true);
+	}
+
+	private async deleteNativeNote(host: HTMLElement): Promise<void> {
+		const id = host.dataset.noteId;
+		if (!id) return;
+		try {
+			await this.flushTrackedNoteDrafts();
+			const saved = await this.saveNativeEditor(
+				(source, recordPatches) => patchDeleteNote(source, id, recordPatches),
+				undefined, true, (original, current) => canRetryNoteText(original, current, id),
+			);
+			if (!saved) return;
+			await this.waitForFrameReady();
+			this.frame?.focus();
+			new Notice("Note deleted and saved.");
+		} catch (error) {
+			new Notice("HTML++ could not delete the note: " + String(error));
+		}
 	}
 
 	private installNoteController(doc: Document): void {
@@ -598,6 +988,7 @@ export class HtmlPlusPlusView extends FileView {
 			editable: true,
 			onUpdate: () => this.handleNoteControllerUpdate(doc),
 		});
+		this.reflowNativeNotes = () => controller.reflowNotes();
 		for (const host of Array.from(doc.querySelectorAll<HTMLElement>("single-file-note"))) {
 			controller.attachNoteListeners(host, true);
 			this.installNoteEditor(host);
@@ -663,6 +1054,14 @@ export class HtmlPlusPlusView extends FileView {
 		const onMouseUpCleanup = (): void => stopAutoScroll();
 		win.addEventListener("mouseup", onMouseUpCleanup);
 		this.frameCleanups.push(() => win.removeEventListener("mouseup", onMouseUpCleanup));
+		const updateMargin = (): void => this.updateNoteMargin();
+		doc.addEventListener("scroll", updateMargin, true);
+		win.addEventListener("resize", updateMargin);
+		this.frameCleanups.push(() => {
+			doc.removeEventListener("scroll", updateMargin, true);
+			win.removeEventListener("resize", updateMargin);
+			this.reflowNativeNotes = null;
+		});
 		controller.watchNotesLayout();
 		controller.reflowNotes();
 		for (const host of Array.from(doc.querySelectorAll<HTMLElement>("single-file-note"))) {
@@ -680,6 +1079,7 @@ export class HtmlPlusPlusView extends FileView {
 					this.updateNativeNoteAccessibility(
 						host instanceof doc.defaultView!.HTMLElement ? host : null,
 					);
+					this.updateNoteMargin();
 					const before = (record.oldValue ?? "").split(/\s+/).includes("note-collapsed");
 					if (before !== panel.classList.contains("note-collapsed")) {
 						this.handleNoteControllerUpdate(doc, host instanceof doc.defaultView!.HTMLElement ? host : null);
@@ -702,6 +1102,7 @@ export class HtmlPlusPlusView extends FileView {
 					});
 				}
 			}
+			this.updateNoteMargin();
 		}
 	}
 
@@ -713,11 +1114,34 @@ export class HtmlPlusPlusView extends FileView {
 		header.tabIndex = 0;
 		header.setAttribute("role", "button");
 		header.setAttribute("aria-label", "Move or collapse note");
+		header.title = "Enter: open or close; arrows: move; M: reattach; Delete: remove; Escape: close";
 		header.addEventListener("keydown", (event) => {
-			if ((event.key !== "Enter" && event.key !== " ") || event.composedPath()[0] !== header) return;
-			event.preventDefault();
-			panel.classList.toggle("note-collapsed");
-			this.handleNoteControllerUpdate(host.ownerDocument, host);
+			if (event.composedPath()[0] !== header || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+			if (this.notePlacement?.doc === host.ownerDocument) return;
+			if (event.key === "Enter" || event.key === " ") {
+				event.preventDefault();
+				this.setNativeNoteCollapsed(host, !panel.classList.contains("note-collapsed"));
+			} else if (event.key === "Escape") {
+				event.preventDefault();
+				this.setNativeNoteCollapsed(host, true);
+			} else if (event.key === "Delete" || event.key === "Backspace") {
+				event.preventDefault();
+				void this.deleteNativeNote(host);
+			} else if (event.key.toLowerCase() === "m") {
+				event.preventDefault();
+				this.startNotePlacement(host.ownerDocument, host.dataset.noteId);
+			} else if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) {
+				event.preventDefault();
+				const distance = event.shiftKey ? 50 : 10;
+				const dx = event.key === "ArrowLeft" ? -distance : event.key === "ArrowRight" ? distance : 0;
+				const dy = event.key === "ArrowUp" ? -distance : event.key === "ArrowDown" ? distance : 0;
+				panel.style.left = `${parseFloat(panel.style.left) + dx}px`;
+				panel.style.top = `${parseFloat(panel.style.top) + dy}px`;
+				host.dataset.noteOffsetX = String(Number(host.dataset.noteOffsetX ?? 0) + dx);
+				host.dataset.noteOffsetY = String(Number(host.dataset.noteOffsetY ?? 0) + dy);
+				this.handleNoteControllerUpdate(host.ownerDocument, host);
+			} else return;
+			event.stopPropagation();
 		});
 		this.installNativeNoteHeaderGesture(host, header, panel);
 		const anchor = shadow.querySelector<HTMLElement>(".note-anchor");
@@ -768,8 +1192,7 @@ export class HtmlPlusPlusView extends FileView {
 			cancelGesture = null;
 		};
 		const toggleCollapse = (): void => {
-			panel.classList.toggle("note-collapsed");
-			this.handleNoteControllerUpdate(doc, host);
+			this.setNativeNoteCollapsed(host, !panel.classList.contains("note-collapsed"));
 		};
 
 		header.addEventListener("mousedown", (startEvent) => {
@@ -884,6 +1307,12 @@ export class HtmlPlusPlusView extends FileView {
 			}
 			if (textarea.dataset.hppEditorBound !== "true") {
 				textarea.dataset.hppEditorBound = "true";
+				textarea.addEventListener("keydown", (event) => {
+					if (event.key !== "Escape" || event.isComposing) return;
+					event.preventDefault();
+					event.stopPropagation();
+					void this.closeNativeNote(host, textarea);
+				});
 				textarea.addEventListener("input", () => {
 					this.noteSaveTimers.get(textarea)?.();
 					this.noteSaveTimers.delete(textarea);
@@ -919,7 +1348,8 @@ export class HtmlPlusPlusView extends FileView {
 		const win = host.ownerDocument.defaultView;
 		const left = parseFloat(panel?.style.left ?? "");
 		const top = parseFloat(panel?.style.top ?? "");
-		if (!panel || !win || !Number.isFinite(left) || !Number.isFinite(top)) return;
+		if (!panel || panel.classList.contains("note-collapsed") || !win ||
+			!Number.isFinite(left) || !Number.isFinite(top)) return;
 		const bounds = noteMoveBounds(panel, win);
 		const dx = clamp(0, bounds.minX, bounds.maxX);
 		const dy = clamp(0, bounds.minY, bounds.maxY);
@@ -935,6 +1365,7 @@ export class HtmlPlusPlusView extends FileView {
 			this.constrainNoteToReach(host);
 			this.updateNativeNoteAccessibility(host);
 		}
+		this.updateNoteMargin();
 		const changedId = changedHost?.dataset.noteId;
 		if (changedId) this.pendingNoteStateIds.add(changedId);
 		else this.noteStateWriteAll = true;
@@ -1144,10 +1575,12 @@ export class HtmlPlusPlusView extends FileView {
 					}
 				}
 				this.sourceHtml = updated;
+				this.sourceWrittenInApp = before === original;
 				if (historyRecorded === false) {
 					new Notice("Annotation saved, but this edit is too large to undo within the history limit.");
 				}
-				const needsReload = updated !== original && !(preserveNoteView && savedNote && before === original);
+				const needsReload = updated !== original &&
+					!(preserveNoteView && before === original && (savedNote || !this.hasUnsavedNotes()));
 				if (needsReload && this.hasUnsavedNotes()) {
 					this.editorReloadRequired = true;
 					new Notice("Annotation saved. Copy unsaved note text and reopen the snapshot before editing again.");
@@ -1298,6 +1731,7 @@ export class HtmlPlusPlusView extends FileView {
 				void this.refreshModifiedSnapshot(file);
 				return;
 			}
+			const writtenInApp = this.annotationHistory.isKnownSource(file, source);
 			this.annotationHistory.acceptModifiedSource(file, source);
 			if (source === this.sourceHtml) return;
 			if (this.hasUnsavedNotes() || this.annotationHistory.hasUnsavedNotesInOtherViews(file, this)) {
@@ -1306,7 +1740,7 @@ export class HtmlPlusPlusView extends FileView {
 			}
 			this.loadGeneration++;
 			this.frameReady = false;
-			this.applyLoadedSource(source, file);
+			this.applyLoadedSource(source, file, writtenInApp);
 			new Notice("HTML++ reloaded the changed snapshot.");
 		} catch (error) {
 			new Notice("HTML++ could not refresh the changed snapshot: " + String(error));
@@ -1315,7 +1749,6 @@ export class HtmlPlusPlusView extends FileView {
 
 	private async addNativeSelectionHighlight(color: HighlightColorName): Promise<void> {
 		if (!this.selectedRange) return;
-		this.activeHighlightColor = color;
 		const range = this.selectedRange;
 		const file = this.file;
 		const text = this.selectedQuote?.exact ?? range.toString();
@@ -1327,12 +1760,13 @@ export class HtmlPlusPlusView extends FileView {
 		);
 		this.selectedRange = null;
 		this.selectedQuote = null;
-		this.selectionToolbar?.hide();
+		this.setSelectionToolbarVisible(false);
 		this.updateTopToolbarState();
 		if (!saved) {
 			new Notice("The selected text could not be highlighted.");
 			return;
 		}
+		if (!this.plugin.settings.autoCopyHighlightLink) return;
 		if (!file || this.file !== file) {
 			new Notice("The highlight was saved, but the snapshot changed before its link could be copied.");
 			return;
@@ -1359,7 +1793,7 @@ export class HtmlPlusPlusView extends FileView {
 			}, undefined, true,
 			(original, current) => canRetryHighlight(original, current, id),
 		);
-		this.annotationToolbar?.hide();
+		this.clearSelectedHighlight();
 		new Notice(!saved ? "The highlight could not be changed."
 			: changed ? `Highlight changed to ${color} and saved.` : `Highlight is already ${color}; nothing was saved.`);
 	}
@@ -1369,11 +1803,12 @@ export class HtmlPlusPlusView extends FileView {
 			(source, recordPatches) => patchHighlight(source, id, null, recordPatches), undefined, true,
 			(original, current) => canRetryHighlight(original, current, id),
 		);
-		this.annotationToolbar?.hide();
+		this.clearSelectedHighlight();
 		new Notice(saved ? "Highlight deleted and saved." : "The highlight could not be deleted.");
 	}
 
 	private openHighlightContextMenu(element: HTMLElement, id: string, event: MouseEvent): void {
+		this.selectNativeHighlight(element, id);
 		const frameRect = this.frame?.getBoundingClientRect();
 		const x = (frameRect?.left ?? 0) + event.clientX;
 		const y = (frameRect?.top ?? 0) + event.clientY;
@@ -1385,13 +1820,17 @@ export class HtmlPlusPlusView extends FileView {
 				.onClick(() => void this.changeNativeHighlight(id, color.name)));
 		}
 		menu.addItem((item) => item
-			.setTitle(this.findNativeNoteForHighlight(element) ? "Edit note" : "Add note")
+			.setTitle(this.findNativeNoteForHighlight(element) ? "Open note" : "Add note")
 			.setIcon("message-square")
 			.onClick(() => void this.addOrEditNativeNote(element, id)));
 		menu.addItem((item) => item
-			.setTitle("Copy link")
+			.setTitle("Copy active preset")
 			.setIcon("link")
 			.onClick(() => void this.copyNativeHighlightLink(element, id)));
+		menu.addItem((item) => item
+			.setTitle("Copy destination")
+			.setIcon("link-2")
+			.onClick(() => void this.copyNativeHighlightDestination(element, id)));
 		menu.addItem((item) => item
 			.setTitle("Delete highlight")
 			.setIcon("trash")
@@ -1427,14 +1866,22 @@ export class HtmlPlusPlusView extends FileView {
 				this.handleNoteControllerUpdate(element.ownerDocument);
 			}
 			textarea.focus();
-			textarea.select();
 			return;
 		}
+		let createdId = "";
 		const saved = await this.saveNativeEditor(
-			(source, recordPatches) => patchNewNote(source, this.containerEl.ownerDocument, highlightId, recordPatches),
+			(source, recordPatches) => patchNewNote(
+				source, this.containerEl.ownerDocument, highlightId, recordPatches, undefined, undefined,
+				(id) => { createdId = id; }, this.activeHighlightColor,
+			),
 			undefined, true, canRetryCreation,
 		);
-		new Notice(saved ? "Note added to the highlight and saved." : "A note could not be added to the highlight.");
+		if (!saved) {
+			new Notice("A note could not be added to the highlight.");
+			return;
+		}
+		await this.focusNativeNote(createdId);
+		new Notice("Note added to the highlight and saved.");
 	}
 
 	private async copyNativeHighlightLink(element: HTMLElement, id: string): Promise<void> {
@@ -1453,12 +1900,30 @@ export class HtmlPlusPlusView extends FileView {
 		}
 	}
 
+	private async copyNativeHighlightDestination(element: HTMLElement, id: string): Promise<void> {
+		const color = HIGHLIGHT_PALETTE.find((entry) =>
+			element.classList.contains(`single-file-highlight-${entry.name}`))?.name ?? DEFAULT_COLOR;
+		try {
+			const subpath = buildAnnotationSubpath({ type: "highlight", id, color });
+			const file = this.file;
+			if (!file) throw new Error("No snapshot is open.");
+			const destination = externalAnnotationUrl(this.app, file, subpath) ?? `[[${file.path}${subpath}]]`;
+			const win = ownerWindow(this.contentEl);
+			if (!win) throw new Error("The snapshot's containing window is unavailable.");
+			const copied = await writeClipboardIn(win, destination);
+			new Notice(copied ? "Highlight destination copied." : "HTML++ could not access the clipboard in this window.");
+		} catch (error) {
+			new Notice("HTML++ could not copy the highlight destination: " + String(error));
+		}
+	}
+
 	private clearSelection(): void {
 		this.frame?.contentWindow?.getSelection()?.removeAllRanges();
 		this.selectedRange = null;
 		this.selectedQuote = null;
+		this.clearSelectedHighlight();
 		this.setHighlightMode(false);
-		this.selectionToolbar?.hide();
+		this.setSelectionToolbarVisible(false);
 		this.updateTopToolbarState();
 	}
 
@@ -1466,60 +1931,123 @@ export class HtmlPlusPlusView extends FileView {
 		const toolbar = this.toolbar;
 		if (!toolbar) return;
 		this.topHighlightButton = toolbar.createEl("button", {
-			text: "Highlight",
-			attr: { type: "button", "aria-label": "Highlight selected text", title: "Highlight" },
+			text: "Highlighter",
+			cls: "hpp-mode-toggle",
+			attr: {
+				type: "button",
+				"aria-label": "Toggle Highlighter",
+				"aria-keyshortcuts": "H",
+				title: "Highlighter",
+			},
 		});
-		this.topHighlightButton.addEventListener("click", (event) => this.handleTopHighlightClick(event));
+		this.topHighlightButton.addEventListener("click", () => {
+			if (this.notePlacement) this.clearNotePlacement(true);
+			if (!this.highlightMode && this.selectedRange && this.selectedQuote) {
+				void this.highlightSelection(this.activeHighlightColor);
+				return;
+			}
+			this.setHighlightMode(!this.highlightMode);
+		});
+		const theme = this.contentEl.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
+		for (const [index, color] of HIGHLIGHT_PALETTE.entries()) {
+			const description = getHighlightSlotDescription(this.plugin.settings, color.name);
+			createHighlightSwatch(toolbar, color.name, {
+				className: "hpp-highlight-slot",
+				theme,
+				text: color.name === this.activeHighlightColor ? "✓" : "",
+				label: `Next highlight color ${description}`,
+				title: description,
+				pressed: color.name === this.activeHighlightColor,
+				keyShortcut: String(index + 1),
+				onClick: () => {
+					this.activeHighlightColor = color.name;
+					this.updateTopToolbarState();
+				},
+			});
+		}
+		const noteButton = toolbar.createEl("button", {
+			text: "Note",
+			cls: "hpp-top-secondary hpp-mode-toggle",
+			attr: { type: "button", "aria-label": "Place a note", title: "Place a note", draggable: "true" },
+		});
+		this.topAddNoteButton = noteButton;
+		noteButton.addEventListener("click", () => void this.addEditorNote());
+		noteButton.addEventListener("dragstart", (event) => {
+			if (!event.dataTransfer) return;
+			event.dataTransfer.effectAllowed = "copy";
+			event.dataTransfer.setData("text/plain", "html-plus-plus-note");
+			this.startNotePlacement();
+		});
+		noteButton.addEventListener("dragend", () => {
+			if (this.notePlacement && !this.notePlacement.placing) this.cancelNotePlacement();
+		});
 		this.selectionToolbar = this.contentEl.createDiv({
 			cls: "hpp-selection-toolbar hpp-highlight-picker",
 			attr: { "aria-label": "Choose highlight color", "data-hpp-ui": "" },
 		});
-		this.selectionToolbar.hide();
+		this.setSelectionToolbarVisible(false);
 		for (const color of HIGHLIGHT_PALETTE) {
-			const button = this.selectionToolbar.createEl("button", {
-				text: color.label,
-				attr: { type: "button", "aria-label": `Highlight ${color.label.toLowerCase()}` },
-			});
 			const theme = this.contentEl.ownerDocument.body.classList.contains("theme-dark")
 				? "dark"
 				: "light";
-			button.style.setProperty("--hpp-selection-color", getHighlightColor(color.name, theme));
-			button.style.setProperty("--hpp-selection-text-color", getHighlightTextColor(color.name, theme));
-			button.addEventListener("click", () => void this.highlightSelection(color.name));
+			createHighlightSwatch(this.selectionToolbar, color.name, {
+				className: "hpp-highlight-picker-color",
+				theme,
+				text: color.label,
+				label: `Highlight ${getHighlightSlotDescription(this.plugin.settings, color.name)}`,
+				title: getHighlightSlotDescription(this.plugin.settings, color.name),
+				pressed: false,
+				onClick: () => void this.highlightSelection(color.name),
+			});
 		}
 		this.updateTopToolbarState();
 	}
 
-	private handleTopHighlightClick(event: MouseEvent): void {
-		if (this.selectedRange && this.selectedQuote) {
-			this.openTopHighlightMenu(event);
-			return;
-		}
-		this.setHighlightMode(!this.highlightMode);
-	}
-
-	private openTopHighlightMenu(event: MouseEvent): void {
-		const menu = new Menu();
-		for (const color of HIGHLIGHT_PALETTE) {
-			menu.addItem((item) => item
-				.setTitle(`Highlight ${color.label}`)
-				.setIcon("highlighter")
-				.onClick(() => void this.highlightSelection(color.name)));
-		}
-		const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-		menu.showAtPosition({ x: rect.left, y: rect.bottom }, this.contentEl.ownerDocument);
-	}
-
 	private openTopOverflowMenu(event: MouseEvent): void {
 		const menu = new Menu();
-		menu.addItem((item) => item
-			.setTitle("Add note")
-			.setIcon("message-square")
-			.onClick(() => void this.addEditorNote()));
-		menu.addItem((item) => item
-			.setTitle("Copy link")
-			.setIcon("link")
-			.onClick(() => void this.copySelectionLink()));
+		const width = this.contentEl.getBoundingClientRect().width;
+		if (width < 480) {
+			menu.addItem((item) => item
+				.setTitle("Add note")
+				.setIcon("message-square")
+				.onClick(() => void this.addEditorNote()));
+			menu.addItem((item) => item
+				.setTitle("Copy link")
+				.setIcon("link")
+				.onClick(() => void this.copyCurrentTarget()));
+			menu.addItem((item) => item
+				.setTitle("Undo")
+				.setIcon("undo-2")
+				.onClick(() => void this.undoLastAnnotationWrite()));
+			menu.addItem((item) => item
+				.setTitle("Redo")
+				.setIcon("redo-2")
+				.onClick(() => void this.redoLastAnnotationWrite()));
+		}
+		if (width < 760) {
+			menu.addItem((item) => item
+				.setTitle("Zoom out")
+				.setIcon("minus")
+				.onClick(() => this.setSnapshotZoom(this.zoomPercent - 10)));
+			menu.addItem((item) => item
+				.setTitle("Fit width")
+				.setIcon("maximize")
+				.onClick(() => this.fitSnapshotWidth()));
+			menu.addItem((item) => item
+				.setTitle("Zoom in")
+				.setIcon("plus")
+				.onClick(() => this.setSnapshotZoom(this.zoomPercent + 10)));
+			menu.addItem((item) => item
+				.setTitle(this.annotationsVisible ? "Hide annotations" : "Show annotations")
+				.setIcon(this.annotationsVisible ? "eye-off" : "eye")
+				.onClick(() => this.setAnnotationsVisible(!this.annotationsVisible)));
+		}
+		if (width >= 760) {
+			menu.addItem((item) => item
+				.setTitle("Toggle annotations and backlinks")
+				.setIcon("panel-right")
+				.onClick(() => this.toggleAnnotationSidebar()));
+		}
 		const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
 		menu.showAtPosition({ x: rect.left, y: rect.bottom }, this.contentEl.ownerDocument);
 	}
@@ -1529,6 +2057,7 @@ export class HtmlPlusPlusView extends FileView {
 			new Notice("Select text in the HTML snapshot first.");
 			return;
 		}
+
 		try {
 			const subpath = buildAnnotationSubpath({ type: "quote", quote: this.selectedQuote });
 			const copied = await this.copyAnnotationLink(subpath, this.selectedRange.toString(), DEFAULT_COLOR, "");
@@ -1538,21 +2067,175 @@ export class HtmlPlusPlusView extends FileView {
 		}
 	}
 
+	private async copyCurrentTarget(): Promise<void> {
+		const selected = this.selectedHighlight;
+		if (selected && selected.element.ownerDocument === this.frame?.contentDocument) {
+			await this.copyNativeHighlightLink(selected.element, selected.id);
+			return;
+		}
+		await this.copySelectionLink();
+	}
+
 	private updateTopToolbarState(): void {
 		this.topHighlightButton?.setAttribute("aria-pressed", String(this.highlightMode));
 		this.topHighlightButton?.classList.toggle("is-active", this.highlightMode);
 		this.topHighlightButton?.setAttribute(
 			"title",
 			this.highlightMode
-				? `Drag at least 3 px to highlight with ${this.activeHighlightColor}; press Escape or Pointer to exit`
-				: "Highlight selected text or enable drag-to-highlight mode",
+				? `Drag at least 3 px to highlight with ${this.activeHighlightColor}; press H or Escape to exit`
+				: `Toggle drag-to-highlight mode; next color is ${this.activeHighlightColor}`,
 		);
+		for (const button of Array.from(this.toolbar?.querySelectorAll<HTMLButtonElement>(".hpp-highlight-slot") ?? [])) {
+			const selected = button.dataset.highlightColor === this.activeHighlightColor;
+			button.setAttribute("aria-pressed", String(selected));
+			button.textContent = selected ? "✓" : "";
+		}
+	}
+
+	public refreshHighlightSlotLabels(): void {
+		const buttons = this.contentEl.querySelectorAll<HTMLButtonElement>("[data-highlight-color]");
+		for (const button of Array.from(buttons)) {
+			const color = button.dataset.highlightColor;
+			if (!isColorName(color)) continue;
+			const description = getHighlightSlotDescription(this.plugin.settings, color);
+			if (button.classList.contains("hpp-highlight-slot")) {
+				button.setAttribute("aria-label", `Next highlight color ${description}`);
+				button.title = description;
+			} else if (button.classList.contains("hpp-highlight-picker-color")) {
+				button.setAttribute("aria-label", `Highlight ${description}`);
+				button.title = description;
+			} else if (button.classList.contains("hpp-annotation-color")) {
+				button.setAttribute("aria-label", `Change highlight to ${description}`);
+				button.title = description;
+			}
+		}
+		this.updateTopToolbarState();
+		const selected = this.selectedHighlight;
+		if (selected) this.openHighlightActions(selected.element, selected.id);
 	}
 
 	private setHighlightMode(enabled: boolean): void {
 		this.highlightMode = enabled;
-		if (enabled) this.selectionToolbar?.hide();
+		if (enabled) this.setSelectionToolbarVisible(false);
+		this.frame?.contentDocument?.documentElement.classList.toggle("hpp-highlight-mode-active", enabled);
 		this.updateTopToolbarState();
+	}
+
+	private setSelectionToolbarVisible(visible: boolean): void {
+		if (!this.selectionToolbar) {
+			this.selectionToolbarOpen = false;
+			return;
+		}
+		if (visible) this.selectionToolbar.show();
+		else this.selectionToolbar.hide();
+		this.selectionToolbarOpen = visible;
+	}
+
+	private setAnnotationsVisible(visible: boolean): void {
+		this.annotationsVisible = visible;
+		const doc = this.frame?.contentDocument;
+		doc?.documentElement.classList.toggle("hpp-annotations-hidden", !visible);
+		if (!visible) {
+			this.clearSelectedHighlight();
+			this.setSelectionToolbarVisible(false);
+		}
+		this.updateNoteMargin();
+		const button = this.toolbar?.querySelector<HTMLButtonElement>(".hpp-annotation-visibility");
+		button?.setAttribute("aria-label", visible ? "Hide annotations" : "Show annotations");
+		button?.setAttribute("title", visible ? "Hide annotations" : "Show annotations");
+		button?.setAttribute("aria-pressed", String(visible));
+		this.refreshBacklinks();
+	}
+
+	private setSnapshotZoom(percent: number): void {
+		this.zoomPercent = Math.min(200, Math.max(50, Math.round(percent / 10) * 10));
+		this.applySnapshotZoom();
+		this.updateNoteMargin();
+	}
+
+	private fitSnapshotWidth(): void {
+		const doc = this.frame?.contentDocument;
+		if (!doc?.body) {
+			new Notice("HTML++ could not fit the snapshot width.");
+			return;
+		}
+		this.applySnapshotZoom(doc, 100);
+		const available = doc.documentElement.clientWidth;
+		const content = Math.max(doc.documentElement.scrollWidth, doc.body.scrollWidth);
+		if (!available || !content) {
+			new Notice("HTML++ could not measure the snapshot width.");
+			return;
+		}
+		this.setSnapshotZoom(Math.floor(available / content * 100));
+	}
+
+	private applySnapshotZoom(doc = this.frame?.contentDocument, percent = this.zoomPercent): void {
+		const root = doc?.documentElement;
+		if (root) {
+			let style = doc.querySelector<HTMLStyleElement>("style[data-hpp-zoom-styles]");
+			if (!style) {
+				style = doc.createElement("style");
+				style.dataset.hppZoomStyles = "true";
+				style.dataset.hppUi = "true";
+				style.textContent = Array.from({ length: 16 }, (_, index) => {
+					const zoom = 50 + index * 10;
+					return `html[data-hpp-zoom="${zoom}"] { zoom: ${zoom}% !important; }`;
+				}).join("\n");
+				doc.head?.append(style);
+			}
+			root.dataset.hppZoom = String(percent);
+			if (this.selectedHighlight?.element.ownerDocument === doc) this.drawSelectedHighlightRegion();
+		}
+		if (this.zoomReadout) {
+			this.zoomReadout.textContent = `${this.zoomPercent}%`;
+			this.zoomReadout.setAttribute("aria-label", `Fit width; current zoom ${this.zoomPercent}%`);
+			this.zoomReadout.title = `Fit width (current zoom ${this.zoomPercent}%)`;
+		}
+	}
+
+	private handleHighlightShortcut(event: KeyboardEvent): boolean {
+		if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+			isEditableEvent(event)) return false;
+		const key = event.key.toLowerCase();
+		if (key === "escape") {
+			if (this.selectedHighlight) {
+				event.preventDefault();
+				this.clearSelectedHighlight();
+				return true;
+			}
+			if (this.selectionToolbarOpen) {
+				event.preventDefault();
+				this.setSelectionToolbarVisible(false);
+				return true;
+			}
+			if (this.highlightMode) {
+				event.preventDefault();
+				this.setHighlightMode(false);
+				return true;
+			}
+		}
+		if (key === "h") {
+			event.preventDefault();
+			this.setHighlightMode(!this.highlightMode);
+			return true;
+		}
+		if ((key === "delete" || key === "backspace") && this.selectedHighlight) {
+			event.preventDefault();
+			void this.removeNativeHighlight(this.selectedHighlight.id);
+			return true;
+		}
+		const selection = this.frame?.contentWindow?.getSelection();
+		if (key === "c" && this.selectedHighlight && (!selection || selection.isCollapsed)) {
+			event.preventDefault();
+			void this.copyNativeHighlightDestination(this.selectedHighlight.element, this.selectedHighlight.id);
+			return true;
+		}
+		const color = /^\d$/.test(key) ? HIGHLIGHT_PALETTE[Number(key) - 1] : undefined;
+		if (!color) return false;
+		event.preventDefault();
+		this.activeHighlightColor = color.name;
+		this.updateTopToolbarState();
+		return true;
 	}
 
 	private positionSelectionToolbar(range: Range): void {
@@ -1572,12 +2255,247 @@ export class HtmlPlusPlusView extends FileView {
 
 	private async addEditorNote(): Promise<void> {
 		const doc = this.frame?.contentDocument;
-		const position = doc ? newNativeNotePosition(doc) : undefined;
+		if (!doc) {
+			new Notice("HTML++ could not access the snapshot for note placement.");
+			return;
+		}
+		this.startNotePlacement(doc);
+	}
+
+	private startNotePlacement(doc = this.frame?.contentDocument ?? undefined, movingNoteId?: string): void {
+		if (!doc?.body) {
+			new Notice("HTML++ could not access the snapshot for note placement.");
+			return;
+		}
+		if (this.notePlacement) {
+			this.cancelNotePlacement();
+			return;
+		}
+		const candidates = getNoteAnchorCandidates(doc);
+		if (!candidates.length) {
+			new Notice("No visible paragraph or text block can anchor a note.");
+			return;
+		}
+		const style = doc.createElement("style");
+		style.dataset.hppNotePlacement = "true";
+		const theme = this.containerEl.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
+		const movingColor = movingNoteId
+			? this.nativeNoteById(movingNoteId)?.shadowRoot?.querySelector<HTMLElement>(".note")?.dataset.color?.replace(/^note-/, "")
+			: undefined;
+		const noteColor = isColorName(movingColor) ? movingColor : this.activeHighlightColor;
+		// Match SingleFile's own drag target: a 30% wash of the note's color, with a darker edge of the same hue.
+		const fill = getHighlightColor(noteColor, theme);
+		const edge = `color-mix(in srgb, ${fill} 65%, ${theme === "dark" ? "#fff" : "#000"})`;
+		const baseStyle = [
+			"html.hpp-note-placement-active, html.hpp-note-placement-active * { cursor: not-allowed !important; }",
+			`.hpp-note-anchor-candidate { outline: 1px dashed color-mix(in srgb, ${edge} 55%, transparent) !important; outline-offset: 2px !important; background-color: color-mix(in srgb, ${fill} 8%, transparent) !important; }`,
+			"html.hpp-note-placement-active .hpp-note-anchor-candidate { cursor: pointer !important; }",
+			`html.hpp-note-placement-active .hpp-note-anchor-active { cursor: copy !important; outline: 2px solid ${edge} !important; outline-offset: 2px !important; background-color: color-mix(in srgb, ${fill} 30%, transparent) !important; }`,
+			`[data-hpp-note-target-label] { display: none !important; position: fixed !important; z-index: 2147483647 !important; pointer-events: none !important; padding: 3px 7px !important; border-radius: 4px !important; background: ${fill} !important; color: ${getHighlightTextColor(noteColor, theme)} !important; border: 1px solid ${edge} !important; font: 12px sans-serif !important; white-space: nowrap !important; left: 0 !important; top: 0 !important; }`,
+			"[data-hpp-note-target-label].hpp-note-target-label-visible { display: block !important; }",
+		].join("\n");
+		style.textContent = baseStyle;
+		doc.head?.append(style);
+		doc.documentElement.classList.add("hpp-note-placement-active");
+		for (const candidate of candidates) candidate.classList.add("hpp-note-anchor-candidate");
+		const label = doc.createElement("div");
+		label.dataset.hppNoteTargetLabel = "true";
+		label.dataset.hppNotePlacement = "true";
+		label.textContent = movingNoteId ? "Move note here" : "Attach note here";
+		label.setAttribute("aria-hidden", "true");
+		doc.documentElement.append(label);
+		this.notePlacement = {
+			doc,
+			candidates,
+			target: null,
+			previousHighlightMode: this.highlightMode,
+			style,
+			baseStyle,
+			label,
+			placing: false,
+			movingNoteId: movingNoteId ?? null,
+		};
+		this.setHighlightMode(false);
+		this.topAddNoteButton?.setAttribute("aria-pressed", "true");
+		this.notePlacementStatus && (this.notePlacementStatus.textContent =
+			"Choose a marked paragraph or text block. Use the arrow keys to select one; press Enter to place a note or Escape to cancel.");
+		const selection = doc.defaultView?.getSelection();
+		const selectedTarget = selection?.rangeCount
+			? noteAnchorForRange(selection.getRangeAt(0), candidates)
+			: null;
+		const currentAnchor = movingNoteId ? candidates.find((element) =>
+			splitNativeNoteRefs(element.getAttribute("data-single-file-note-refs") ?? "").includes(movingNoteId)) : null;
+		this.updateNotePlacementTarget(currentAnchor ?? selectedTarget ?? firstVisibleNoteAnchor(doc, candidates), true);
+	}
+
+	private updateNotePlacementTarget(target: HTMLElement | null, announce: boolean): void {
+		const placement = this.notePlacement;
+		if (!placement) return;
+		if (target && !placement.candidates.includes(target)) target = null;
+		placement.target?.classList.remove("hpp-note-anchor-active");
+		placement.target = target;
+		if (!target) {
+			placement.label.classList.remove("hpp-note-target-label-visible");
+			return;
+		}
+		target.classList.add("hpp-note-anchor-active");
+		const rect = target.getBoundingClientRect();
+		placement.label.classList.add("hpp-note-target-label-visible");
+		const left = Math.max(0, Math.min(Math.round(rect.left), placement.doc.defaultView!.innerWidth - 150));
+		const top = Math.max(0, Math.round(rect.top - 28));
+		placement.style.textContent =
+			`${placement.baseStyle}\n[data-hpp-note-target-label].hpp-note-target-label-visible { left: ${left}px !important; top: ${top}px !important; }`;
+		if (announce && this.notePlacementStatus) {
+			const index = placement.candidates.indexOf(target);
+			this.notePlacementStatus.textContent =
+				`Text block ${index + 1} of ${placement.candidates.length}. Press Enter to place a note or Escape to cancel.`;
+		}
+	}
+
+	private clearNotePlacement(restoreTool: boolean): void {
+		const placement = this.notePlacement;
+		if (!placement) return;
+		for (const candidate of placement.candidates) {
+			candidate.classList.remove("hpp-note-anchor-candidate", "hpp-note-anchor-active");
+		}
+		placement.doc.documentElement.classList.remove("hpp-note-placement-active");
+		placement.label.remove();
+		placement.style.remove();
+		this.notePlacement = null;
+		this.topAddNoteButton?.setAttribute("aria-pressed", "false");
+		if (this.notePlacementStatus) this.notePlacementStatus.textContent = "";
+		if (restoreTool) this.setHighlightMode(placement.previousHighlightMode);
+	}
+
+	private cancelNotePlacement(): void {
+		if (!this.notePlacement) return;
+		this.clearNotePlacement(true);
+		new Notice("Note placement canceled; the snapshot was not changed.");
+	}
+
+	private handleNotePlacementKeydown(event: KeyboardEvent, doc: Document): boolean {
+		if (event.isComposing || isEditableEvent(event)) return false;
+		const key = event.key.toLowerCase();
+		const placement = this.notePlacement;
+		if (placement?.doc === doc) {
+			if (key === "n") {
+				event.preventDefault();
+				return true;
+			}
+			if (event.key === "Escape") {
+				event.preventDefault();
+				this.cancelNotePlacement();
+				return true;
+			}
+			const arrow = ({ ArrowDown: "below", ArrowUp: "above", ArrowLeft: "left", ArrowRight: "right" } as const)[
+				event.key as "ArrowDown" | "ArrowUp" | "ArrowLeft" | "ArrowRight"];
+			if (arrow) {
+				event.preventDefault();
+				this.updateNotePlacementTarget(
+					event.altKey && (arrow === "below" || arrow === "above")
+						? relatedNoteAnchor(placement.candidates, placement.target, arrow === "below" ? 1 : -1)
+						: spatialNoteAnchor(placement.candidates, placement.target, arrow),
+					true,
+				);
+				placement.target?.scrollIntoView({ block: "nearest", inline: "nearest" });
+				this.updateNotePlacementTarget(placement.target, false);
+				return true;
+			}
+			if (event.key === "Enter" && placement.target) {
+				event.preventDefault();
+				void this.placeEditorNote(placement.target);
+				return true;
+			}
+		}
+		if (key !== "n" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+		if (this.selectedHighlight?.element.ownerDocument === doc) {
+			event.preventDefault();
+			void this.addOrEditNativeNote(this.selectedHighlight.element, this.selectedHighlight.id);
+			return true;
+		}
+		if (this.selectedRange) {
+			const target = noteAnchorForRange(this.selectedRange, getNoteAnchorCandidates(doc));
+			if (!target) {
+				event.preventDefault();
+				new Notice("Select text within one visible paragraph or text block to anchor a note.");
+				return true;
+			}
+			event.preventDefault();
+			void this.placeEditorNote(target);
+			return true;
+		}
+		event.preventDefault();
+		this.startNotePlacement(doc);
+		return true;
+	}
+
+	private async placeEditorNote(anchor: HTMLElement): Promise<void> {
+		const placement = this.notePlacement;
+		if (placement?.placing) return;
+		const doc = anchor.ownerDocument;
+		if (!doc.defaultView || this.frame?.contentDocument !== doc || !anchor.isConnected ||
+			(placement && (placement.doc !== doc || !placement.candidates.includes(anchor)))) {
+			new Notice("The selected note anchor is no longer valid.");
+			return;
+		}
+		if (placement) placement.placing = true;
+		if (placement?.movingNoteId) {
+			const id = placement.movingNoteId;
+			const collapsed = !!this.nativeNoteById(id)?.shadowRoot?.querySelector(".note-collapsed");
+			const saved = await this.saveNativeEditor(
+				(source, recordPatches) => patchMoveNoteAnchor(source, doc, id, anchor, recordPatches),
+			);
+			if (!saved) {
+				placement.placing = false;
+				return;
+			}
+			this.clearNotePlacement(true);
+			if (collapsed) {
+				await this.waitForFrameReady();
+				this.notePins.get(id)?.focus({ preventScroll: true });
+			} else await this.focusNativeNote(id);
+			new Notice("Note moved to the selected paragraph and saved.");
+			return;
+		}
+		if (this.notePlacementStatus) this.notePlacementStatus.textContent = "Saving note at the selected paragraph.";
+		const rect = anchor.getBoundingClientRect();
+		const position = {
+			x: Math.max(0, Math.round(rect.left + doc.defaultView.scrollX + 16)),
+			y: Math.max(0, Math.round(rect.top + doc.defaultView.scrollY)),
+		};
+		let createdId = "";
 		const saved = await this.saveNativeEditor(
-			(source, recordPatches) => patchNewNote(source, this.containerEl.ownerDocument, undefined, recordPatches, position),
+			(source, recordPatches) => patchNewNote(
+				source, doc, undefined, recordPatches, position, anchor,
+				(id) => { createdId = id; }, this.activeHighlightColor,
+			),
 			undefined, true, canRetryCreation,
 		);
-		new Notice(saved ? "Note added and saved." : "The note could not be added.");
+		if (!saved) {
+			if (placement) placement.placing = false;
+			return;
+		}
+		if (placement) this.clearNotePlacement(true);
+		await this.focusNativeNote(createdId);
+		new Notice("Note added to the selected paragraph and saved.");
+	}
+
+	private async focusNativeNote(id: string): Promise<void> {
+		if (!id) return;
+		try {
+			await this.waitForFrameReady();
+			const host = Array.from(this.frame?.contentDocument?.querySelectorAll<HTMLElement>("single-file-note") ?? [])
+				.find((element) => element.dataset.noteId === id);
+			const textarea = host?.shadowRoot?.querySelector<HTMLTextAreaElement>("textarea");
+			if (!textarea) {
+				new Notice("The note was saved, but its editor could not be focused.");
+				return;
+			}
+			if (host?.shadowRoot?.querySelector(".note-collapsed")) this.setNativeNoteCollapsed(host, false);
+			else textarea.focus();
+		} catch (error) {
+			new Notice("The note was saved, but HTML++ could not focus its editor: " + String(error));
+		}
 	}
 
 	private async updateNativeNote(
@@ -1687,6 +2605,8 @@ export class HtmlPlusPlusView extends FileView {
 	private onFrameLoad(): void {
 		this.snapshotFind?.clear();
 		this.snapshotFind = null;
+		this.clearSelectedHighlight();
+		this.clearNotePlacement(true);
 		this.clearFrameListeners();
 		this.noteEditors.clear();
 		const frame = this.frame;
@@ -1701,11 +2621,13 @@ export class HtmlPlusPlusView extends FileView {
 			return;
 		}
 		this.frameReady = true;
+		doc.documentElement.classList.toggle("hpp-annotations-hidden", !this.annotationsVisible);
+		this.applySnapshotZoom(doc);
 		this.renderedPath = this.file.path;
 		const textIndex = createDocumentTextIndex(doc.body);
 		this.textIndex = textIndex;
 		try {
-			this.selectorRecords = reconcileAnnotationSelectors(this.app, this.file.path, doc, textIndex);
+			this.selectorRecords = reconcileAnnotationSelectors(this.app, this.file.path, doc, textIndex, this.sourceWrittenInApp);
 			this.selectorError = undefined;
 		} catch (error) {
 			this.selectorRecords = [];
@@ -1808,6 +2730,7 @@ export class HtmlPlusPlusView extends FileView {
 			".note.note-collapsed blockquote { height: 0 !important; min-height: 0 !important; visibility: hidden !important; overflow: hidden !important; }",
 			".note.note-collapsed textarea { visibility: hidden !important; }",
 			".note.note-collapsed .note-resize { display: none !important; }",
+			":host([data-hpp-annotations-hidden]) .note, :host([data-hpp-note-in-margin]) .note { display: none !important; }",
 		].join("\n");
 	}
 
@@ -1824,6 +2747,10 @@ export class HtmlPlusPlusView extends FileView {
 		const accent = targetHighlightColor(this.containerEl);
 		style.textContent = [
 			"@property --hpp-navigation-flash-opacity { syntax: '<number>'; inherits: true; initial-value: 0.55; }",
+			".hpp-selected-highlight:focus { outline: none !important; }",
+			"html.hpp-highlight-mode-active body { cursor: text !important; }",
+			"html.hpp-annotations-hidden .single-file-highlight { background-color: transparent !important; color: inherit !important; text-decoration-color: transparent !important; }",
+			"html.hpp-annotations-hidden single-file-note { visibility: hidden !important; pointer-events: none !important; }",
 			...HIGHLIGHT_PALETTE.flatMap((color) => [
 				`::highlight(hpp-backlink-${color.name}) { background-color: ${getHighlightColor(color.name, theme)}; color: ${getHighlightTextColor(color.name, theme)}; }`,
 			]),
@@ -1869,18 +2796,15 @@ export class HtmlPlusPlusView extends FileView {
 		let highlightDragStart: { pointerId: number; x: number; y: number } | null = null;
 		let highlightDragDetected = false;
 		const onKeydown = (event: KeyboardEvent): void => {
-			if (event.key === "Escape" && this.highlightMode) {
-				event.preventDefault();
-				this.setHighlightMode(false);
-				return;
-			}
+			if (this.handleNotePlacementKeydown(event, doc)) return;
+			if (this.handleHighlightShortcut(event)) return;
 			if (this.handleAnnotationHistoryKeydown(event)) return;
 			forwardIframeKeydown(this.containerEl.ownerDocument, event);
 		};
 		const onPointerDown = (event: PointerEvent): void => {
 			highlightDragStart = null;
 			highlightDragDetected = false;
-			if (this.highlightMode && event.button === 0 &&
+			if (!this.notePlacement && this.highlightMode && event.button === 0 &&
 				!(event.target instanceof doc.defaultView!.Element &&
 					event.target.closest("single-file-note, [data-hpp-ui]"))) {
 				highlightDragStart = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
@@ -1913,6 +2837,12 @@ export class HtmlPlusPlusView extends FileView {
 				Math.hypot(event.clientX - highlightDragStart.x, event.clientY - highlightDragStart.y) >= 3) {
 				highlightDragDetected = true;
 			}
+			if (this.notePlacement?.doc === doc) {
+				this.updateNotePlacementTarget(
+					noteAnchorForPoint(doc, this.notePlacement.candidates, event.target, event.clientX, event.clientY),
+					false,
+				);
+			}
 			this.handleHover(event);
 		};
 		const onPointerCancel = (event: PointerEvent): void => {
@@ -1922,9 +2852,24 @@ export class HtmlPlusPlusView extends FileView {
 		};
 		const onDoubleClick = (event: MouseEvent): void => this.handleBacklinkDoubleClick(event, doc, win);
 		const onClick = (event: MouseEvent): void => {
+			if (this.notePlacement?.doc === doc) {
+				const target = noteAnchorForPoint(doc, this.notePlacement.candidates, event.target, event.clientX, event.clientY);
+				event.preventDefault();
+				event.stopPropagation();
+				if (target) void this.placeEditorNote(target);
+				return;
+			}
+			const clickedTarget = event.target;
+			const selected = this.selectedHighlight;
+			if (selected?.element.ownerDocument === doc &&
+				(!(clickedTarget instanceof doc.defaultView!.Element) ||
+					clickedTarget.closest(".single-file-highlight[data-singlefile-highlight-id]")?.getAttribute("data-singlefile-highlight-id") !==
+						selected.id)) {
+				this.clearSelectedHighlight();
+			}
 			if (event.defaultPrevented || event.button !== 0 || event.altKey ||
-				!(event.target instanceof doc.defaultView!.Element)) return;
-			const link = event.target.closest("a[href]");
+				!(clickedTarget instanceof doc.defaultView!.Element)) return;
+			const link = clickedTarget.closest("a[href]");
 			if (!(link instanceof doc.defaultView!.HTMLAnchorElement) || link.hasAttribute("download")) return;
 			const href = link.getAttribute("href")!;
 			if (!href.startsWith("#")) {
@@ -1956,8 +2901,25 @@ export class HtmlPlusPlusView extends FileView {
 			if (target) target.scrollIntoView();
 			else new Notice("HTML++ could not find the linked section in this snapshot.");
 		};
+		const onDragOver = (event: DragEvent): void => {
+			const placement = this.notePlacement;
+			if (placement?.doc !== doc) return;
+			const target = noteAnchorForPoint(doc, placement.candidates, event.target, event.clientX, event.clientY);
+			if (!target) return;
+			event.preventDefault();
+			if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+			this.updateNotePlacementTarget(target, false);
+		};
+		const onDrop = (event: DragEvent): void => {
+			const placement = this.notePlacement;
+			if (placement?.doc !== doc) return;
+			event.preventDefault();
+			const target = noteAnchorForPoint(doc, placement.candidates, event.target, event.clientX, event.clientY);
+			if (target) void this.placeEditorNote(target);
+		};
 		const onPointerLeave = (): void => {
 			this.lastHoveredSubpath = "";
+			if (this.notePlacement?.doc === doc) this.updateNotePlacementTarget(null, false);
 		};
 		doc.addEventListener("keydown", onKeydown);
 		doc.addEventListener("pointerdown", onPointerDown, true);
@@ -1968,6 +2930,8 @@ export class HtmlPlusPlusView extends FileView {
 		doc.addEventListener("dblclick", onDoubleClick);
 		doc.addEventListener("click", onClick);
 		doc.addEventListener("pointerleave", onPointerLeave);
+		doc.addEventListener("dragover", onDragOver);
+		doc.addEventListener("drop", onDrop);
 		this.frameCleanups.push(
 			() => doc.removeEventListener("keydown", onKeydown),
 			() => doc.removeEventListener("pointerdown", onPointerDown, true),
@@ -1978,6 +2942,8 @@ export class HtmlPlusPlusView extends FileView {
 			() => doc.removeEventListener("dblclick", onDoubleClick),
 			() => doc.removeEventListener("click", onClick),
 			() => doc.removeEventListener("pointerleave", onPointerLeave),
+			() => doc.removeEventListener("dragover", onDragOver),
+			() => doc.removeEventListener("drop", onDrop),
 		);
 	}
 
@@ -1988,7 +2954,7 @@ export class HtmlPlusPlusView extends FileView {
 		if (!range || range.collapsed || !index) {
 			this.selectedRange = null;
 			this.selectedQuote = null;
-			this.selectionToolbar?.hide();
+			this.setSelectionToolbarVisible(false);
 			this.updateTopToolbarState();
 			return;
 		}
@@ -1997,15 +2963,28 @@ export class HtmlPlusPlusView extends FileView {
 		if (start === null || end === null || end <= start) {
 			this.selectedRange = null;
 			this.selectedQuote = null;
-			this.selectionToolbar?.hide();
+			this.setSelectionToolbarVisible(false);
 			this.updateTopToolbarState();
 			return;
 		}
 		this.selectedRange = range.cloneRange();
 		this.selectedQuote = createTextQuoteSelector(index.text, start, end);
-		if (this.highlightMode) this.selectionToolbar?.hide();
+		if (this.selectedHighlight?.element.ownerDocument === doc) {
+			const highlightIdAt = (node: Node): string | undefined => {
+				const element = node.nodeType === 1 ? node as Element : node.parentElement;
+				return element?.closest<HTMLElement>(".single-file-highlight[data-singlefile-highlight-id]")?.dataset.singlefileHighlightId;
+			};
+			if (highlightIdAt(range.startContainer) === this.selectedHighlight.id &&
+				highlightIdAt(range.endContainer) === this.selectedHighlight.id) {
+				this.setSelectionToolbarVisible(false);
+				this.updateTopToolbarState();
+				return;
+			}
+		}
+		this.clearSelectedHighlight();
+		if (this.highlightMode) this.setSelectionToolbarVisible(false);
 		else {
-			this.selectionToolbar?.show();
+			this.setSelectionToolbarVisible(true);
 			this.positionSelectionToolbar(range);
 		}
 		this.updateTopToolbarState();
@@ -2163,7 +3142,7 @@ export class HtmlPlusPlusView extends FileView {
 		for (const [color, highlights] of grouped) {
 			this.setHighlight(
 				`hpp-backlink-${color}`,
-				highlights.map((highlight) => highlight.range),
+				this.annotationsVisible ? highlights.map((highlight) => highlight.range) : [],
 			);
 			this.hoverHighlights.push(...highlights);
 		}
@@ -2351,7 +3330,7 @@ export class HtmlPlusPlusView extends FileView {
 		this.selectedRange = null;
 		this.selectedQuote = null;
 		this.setHighlightMode(false);
-		this.selectionToolbar?.hide();
+		this.setSelectionToolbarVisible(false);
 		this.hoverHighlights = [];
 		this.selectorRecords = [];
 		this.selectorError = undefined;

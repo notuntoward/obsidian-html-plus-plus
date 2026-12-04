@@ -612,169 +612,129 @@ hide-toolbar setting is justified, keep commands usable while hidden.
 both themes, including Incremental Search coexistence; pop-out check and user
 approval of the actual toolbar and updated screenshots.
 
-#### Phase 12 — Highlighting styles
+Design reference (v2): [Highlighting and saved-mark actions](design/highlighting.png) · [Both cleanup tools and narrow layout](design/cleanup.png) · [Place and edit a note](design/notes.png) · [Clipboard and four color slots](design/clipboard-and-colors.png). These are proposed interfaces, not proof of working plugin behavior.
 
-Offer a selection-popover style and a sticky highlighter-tool style, with the
-default and migration confirmed in Phase 10. The highlighter tool selects a
-color, supports repeated native drag selections, and commits a safe
-SingleFile-native highlight on release. Provide clear deactivation, a way to
-make a normal selection, and accessible selection/actions for saved highlights.
-An optional copy-after-highlighting setting can control link copying; preserve
-the confirmed migration behavior. Copying a link alone never writes.
-In highlighter-tool style, aim for a visible selected-highlight outline,
-Delete/Backspace to remove it, Escape to deselect, Ctrl/Cmd+C to copy its link,
-and a context menu for recolor, note, link and delete. Ensure a click on a
-selected mark does not implicitly recolor it. In popover style, retain the
-selection color controls and add an explicit copy-link action. Confirm any
-Alt-key bypass and optional number-key shortcuts against existing bindings.
+#### Phase 12: Restore the existing highlight workflow
 
-The current patcher deliberately rejects selections through existing
-highlights or note content. Do not promise those gestures will succeed or
-weaken the patcher: either safely support a case with evidence and tests or
-refuse it clearly. Protect normal clipboard behavior, text input, backlink
-double-clicks, link clicks, pending selections, Find and Incremental Search,
-and iframe/pop-out keyboard routing. Route changes through the Phase 10 undo
-mechanism.
+**Status:** provisionally closed on 2026-12-03 on synthetic and disposable-Obsidian evidence; the user authorized Phase 13. **Open follow-up:** retest highlighting on a fresh real Reddit SingleFile save (the original failing file was lost and Reddit blocked a re-download). See `HANDOFF.md`.
 
-**Exit:** real-pointer browser tests cover forward/backward dragging, color
-switching, deactivation, copying, safe refusals and undo/redo; the user checks
-both styles and a pop-out and accepts the behavior.
+**Deliverable: a narrow regression fix before any toolbar redesign.** Do not rewrite the highlighter, change the copy default, introduce new gestures, or update visual baselines in this phase. The code has two entry paths, a shared save path and a view refresh. A missing mark on screen does not by itself establish which part failed. [HTML++ view, gesture and selection routing](https://github.com/notuntoward/obsidian-html-plus-plus/blob/cc6b77e/src/view/html-view.ts#L1863-L2013)
 
-#### Phase 13 — Link formats and keyboard preview
+| Work item | Where to investigate | Evidence or decision |
+|---|---|---|
+| Verify the loaded build | Record local branch, commit, dirty state, installed bundle fingerprint and Obsidian version. Use the existing disposable-app harness; do not modify the Main vault. | First rule out testing a different `main.js` than the one the user ran. On a disposable copy of a failing snapshot, try ordinary select → color; sticky Highlight → drag; keyboard select → existing color command. Compare with a known-good older build for the paths that actually existed then. |
+| Locate the first failure | `html-view.ts`: `bindFrameEvents` → `updateSelectionToolbar` → `highlightSelection` → `addNativeSelectionHighlight` → `saveNativeEditor` → `onFrameLoad`. | Record whether a noncollapsed native range survives focus changes, both endpoints map, a patch is prepared, the vault write succeeds, and the replacement frame displays the mark. Capture reason codes, lengths and IDs, not private page text. Distinguish “highlight saved, clipboard failed” from “no highlight saved.” [Gesture code](https://github.com/notuntoward/obsidian-html-plus-plus/blob/cc6b77e/src/view/html-view.ts#L1863-L2013) · [save and copy sequence](https://github.com/notuntoward/obsidian-html-plus-plus/blob/cc6b77e/src/view/html-view.ts#L1316-L1351) |
+| Investigate mapping only if implicated | `sandbox.ts`, `capture-image-placeholders.ts`, `document-text.ts`, then `annotation-patches.ts`: `sourceNodeFor`, `patchNewHighlight`, `applySourcePatches`. | Compare the transformed iframe with the original source for the failing range. Include nested inline markup and hidden placeholder/warning nodes. Test an unannotated passage first. Preserve refusals for ambiguous mapping, existing highlights and note content. Do not serialize the displayed DOM back to the file. [Patcher](https://github.com/notuntoward/obsidian-html-plus-plus/blob/cc6b77e/src/view/annotation-patches.ts#L76-L265) |
+| Replace the defective chunk only | Add a failing case to `tests/playwright/annotation-editor-flow.spec.ts` or `tests/view/annotation-patches.test.ts` according to the first failing boundary. Add a real-input acceptance case to `tests/obsidian-app/plugin.spec.ts`. | Drive a real pointer with down/move/up through the actual sandboxed viewer; do not manufacture a `Range`, set private view fields, or substitute a fake write callback in the acceptance test. Check the on-disk HTML, not just an active button, notice, or mock. [Existing editor-flow fixtures](https://github.com/notuntoward/obsidian-html-plus-plus/blob/cc6b77e/tests/playwright/annotation-editor-flow.spec.ts#L230-L320) |
 
-Verify PDF++ formats and template variables against its source or docs before
-claiming parity. Reconcile them with the existing plain, quote, callout and
-custom templates without losing user settings. Consider link, text quotation,
-callout, quote in callout and whole-snapshot embed formats; first prove the
-whole-snapshot embed renders and navigates in actual Obsidian. Define behavior
-for selections versus saved highlights and use the selected format consistently
-across entry points. The intended entry points are a toolbar link/format menu,
-a selection context menu and bindable commands, including per-format commands
-where useful; persist the selected default without discarding custom templates.
+**Exit:** reproduce on the pre-fix build, demonstrate failure of the new regression, and pass it with the narrow fix. In disposable Obsidian, verify both gestures produce the intended text, color and one logical ID on disk; reopen, undo, redo, and repeat in a pop-out. Test a click without a drag, a canceled drag, and a safely refused selection: none may write. Confirm unchanged bytes outside intended patches, including expected stock stylesheet insertion on the first highlight. If fixtures pass but the user's case does not, keep Phase 12 open; obtain a sanitized failing example or short local trace rather than replacing speculative code. No downstream UI acceptance substitutes for this gate.
 
-Investigate a keyboard-triggered preview using the existing hover-preview
-integration. Prove the event payload, anchor, focus and Escape lifecycle in
-Obsidian, including pop-outs, before depending on it. Check the existing
-Markdown-side keyboard path separately.
+#### Phase 13: Rebuild the controls around the repaired editing path
 
-**Exit:** output, escaping, setting migration and each entry point have focused
-tests; actual pasted formats and preview behavior are checked in Obsidian.
-Report any PDF++ differences or unsupported formats.
+Use the persistent strip already mounted above the document. Make the common actions direct: change color without selecting text, highlight without copying, and review an existing mark without accidentally recoloring it. Stage this as small changes, not a rewrite of `HtmlPlusPlusView`.
 
-#### Phase 14 — Element and rectangle capture
+| Replace or extend | Proposed implementation |
+|---|---|
+| Inline button creation in `onOpen`, `createHighlightControls`, `handleTopHighlightClick`, `openTopHighlightMenu`, `openTopOverflowMenu`, `updateTopToolbarState`; relevant portions of `onClose` | Extract a host-side `annotation-toolbar.ts`. Use one action registry for buttons, overflow, context actions and command dispatch; one per-view state object for tool, active slot, selected annotation, visibility and zoom. Preserve file load/unload, event subscriptions, frame replacement, sidebar, Find and history services. Keep zoom, visibility and tool changes out of file undo. [Toolbar mount](https://github.com/notuntoward/obsidian-html-plus-plus/blob/cc6b77e/src/view/html-view.ts#L387-L467) · [toolbar handlers](https://github.com/notuntoward/obsidian-html-plus-plus/blob/cc6b77e/src/view/html-view.ts#L1456-L1572) |
+| Color loops in `createHighlightControls`, `openHighlightActions`, `openHighlightContextMenu`; default-color settings in `HtmlPlusPlusSettingTab.getSettingDefinitions()` | Use a shared swatch renderer. Storage keys remain exactly `pink`, `yellow`, `blue`, `green`; a user label such as “Definition” is independent of the key. Settings show **slot / editable meaning / appearance**. Each appearance picker offers exactly one entry, “SingleFile default: [color]”. No arbitrary CSS input, fifth swatch, CSS injection or rewriting existing files. Preserve `defaultHighlightColor` and existing command IDs; use `commons/color` for shared display logic. [Selection picker](https://github.com/notuntoward/obsidian-html-plus-plus/blob/cc6b77e/src/view/html-view.ts#L1465-L1492) · [settings](https://github.com/notuntoward/obsidian-html-plus-plus/blob/cc6b77e/src/main.ts#L403-L462) |
+| `createSingleFileNoteMarkup` → `patchNewNote` → `addEditorNote` / `addOrEditNativeNote` | Pass the chosen stock slot through both note-creation paths: the builder currently literally calls `addNote({ color: "note-yellow" })`. Test all four in serialized note shadow markup, after reopening, and in the native note controller. Recolor existing notes only by a proven narrow patch. Keep the upstream controller, positioning, anchor references, drag/collapse, draft recovery and text-input undo. A margin marker is a display projection, not replacement note storage. [Note builder and insertion](https://github.com/notuntoward/obsidian-html-plus-plus/blob/cc6b77e/src/view/annotation-patches.ts#L703-L789) |
+| `addNativeSelectionHighlight` post-save clipboard block | Separate “save highlight” from a configurable post-save action. Use highlight-only for the user's bulk workflow: clipboard unchanged, focus stays put, no success notice on every drag. Retain failures visibly. Offer legacy “highlight and copy” during migration; never silently change existing users' behavior. A standalone copy action must not create another mark. [Current unconditional copy](https://github.com/notuntoward/obsidian-html-plus-plus/blob/cc6b77e/src/view/html-view.ts#L1316-L1351) |
+| `installEditorControls`, `openHighlightActions`, `openHighlightContextMenu`, note actions | Represent a review target by kind and stock ID, not just its first span. One contextual Delete dispatches to the existing highlight or note deletion path exactly once. One visibility toggle hides note hosts, annotation fills and annotation backlink overlays without hiding passage text or Find matches; restore after a frame swap. Do not drive the note-collapse observer to implement visibility. |
+| `.hpp-top-toolbar`, `.hpp-top-secondary`, `.hpp-top-overflow`, `.hpp-selection-toolbar` in `styles.css`; `noteShadowCss` only where needed | Replace wrapping text buttons with theme-token icon buttons, labeled tooltips, four swatches and a visible focus/pressed indicator. Keep Pointer to exit sticky mode. Width priorities: current tool and palette first; optional actions collapse into an accessible More menu. Compact zoom out/readout/in plus explicit Fit width. Apply zoom to the reading surface, not the Obsidian window; preserve normal scrolling/panning for large equations. Test coordinates of popovers, search hits and note placement at nondefault zoom. [Existing strip CSS](https://github.com/notuntoward/obsidian-html-plus-plus/blob/cc6b77e/styles.css#L413-L448) |
 
-**14a — Feasibility spike and decision.** Independently prove (1) safe,
-isolated rendering of a selected element in a Markdown embed and (2) accurate
-desktop capture of a rectangle from the correct sandboxed frame/window. Check
-scrolling, zoom, clipping, resource handling, themes, pop-outs and mobile
-limitations. Existing annotation embeds render a stripped text projection,
-not arbitrary figures or tables. Evaluate script, CSS, SVG, links and resource
-isolation without weakening the snapshot sandbox. If either capability is not
-safe or reliable, report it and obtain a decision before implementing it.
+Keep the selection popover for occasional highlighting. In sticky mode, choosing a toolbar swatch changes the **next** highlight; an explicit saved-mark popover swatch recolors the **selected** highlight. Make these different actions even when they share the renderer. Offer bindable commands first; optional single keys `1`–`4`, `H`, `Esc`, Delete apply only in the focused snapshot, never a note textarea, search box, Markdown editor, or composition session. Preserve native copying when ordinary text is selected.
 
-**14b — Approved capture tool.** Only after the spike, design the smallest
-usable element/rectangle interaction. The proposed tool outlines an element
-under the pointer, supports parent/child selection, uses a click for an
-element and a drag for a rectangle, and offers only applicable actions. Define
-stable element selectors and unambiguous recovery, orphan placeholders,
-navigation, previews, rename/move behavior and embed compatibility before
-introducing a subpath. Save images using Obsidian attachment-folder rules and
-link back to the snapshot. Capturing from a read-only snapshot may create a
-**vault image file**, but must not alter the snapshot; define its lifecycle
-separately from snapshot undo and never silently delete it. Optional insertion
-into a Markdown editor requires explicitly defined focus and failure behavior.
+**Exit:** ten alternating-color highlights without a popup, note switch, or clipboard change; then select one saved mark, recolor it, delete and undo it. Verify all four note colors, narrow/wide layouts, light/dark, shared history across views, native Find, Incremental Search, pop-outs and keyboard-only operation. Require unchanged file hash after renaming colors, toggling visibility, zooming or using the settings stub. Approve screenshots before updating baselines.
 
-**Exit:** focused selection, embed, navigation and image tests plus a real
-desktop capture in disposable Obsidian; user acceptance and explicit mobile
-limitations. Do not claim one-click operation or mobile support without proof.
+##### Phase 13 visual and interaction contract
 
-#### Phase 15 — Undoable page-element deletion
+**Note placement contract (new implementation work).** The labeled Note control, scoped N shortcut and More → Add note all arm a one-shot tool without writing. Retain the previous tool. While armed, faintly mark every valid anchor in the visible reading area. Give the hovered or nearest valid anchor a strong outline and the label “Attach note here”, so a click between paragraphs still finds a target. Ineligible areas show a not-allowed cursor. Use the same eligibility rule as the stock note-anchor drag; never offer an anchor that `patchNewNote` would refuse. Markers are view-only and never serialized. Clicking a valid anchor creates the pin and focuses the new card's textarea. With text selected inside exactly one eligible block, scoped N may place immediately on that block; a selection crossing blocks is refused. With a saved mark selected, N adds or opens its attached note. Restore the prior canvas tool without stealing typing focus. Escape before placement cancels without a history entry. Escape from the editor flushes or preserves a recoverable draft before dismissal. If a note is already attached, display Open note and reuse it.
 
-After Phase 10 undo is proven, verify stock SingleFile's removal behavior and
-implement a clearly identified deletion tool. Map the displayed element back
-to an exact safe source range; refuse ambiguous or transformed cases. Preview
-the impact and define confirmation for deletion involving annotations. Support
-repeated removals and an obvious exit without obscuring ordinary navigation.
-Account for highlights with multiple fragments, note hosts and anchors on
-different sides of the deleted range, and actual note text: local orphan
-records are not a backup. Never silently remove or corrupt note content or
-references. Backlinks and deleted targets must have a clear orphan outcome.
+**Staging.** First slice: create a read-only `element-target.ts` for anchor eligibility, candidate markers and the strong target outline, then use it for click placement. Phase 14 Cleanup and Phase 16 Capture extend this module rather than creating their own targeting. Second slice, still within Phase 13 because keyboard-only operation is part of its exit: (B) keyboard placement — N or Enter on Note targets the block containing the selection or focus, otherwise the first visible valid block; the arrow keys move spatially to the nearest valid block in that direction by layout (`commons/geometry` `directionalNeighbor`), not DOM order, and scroll it into view; Alt+↑/↓ moves to the parent or child block; Enter places; Escape cancels. Announce the target position, for example “Paragraph 3 of 12”, without reading page text aloud. (C) drag the Note button onto the page using the same markers and outline. Click, keyboard and drag share one renderer and one anchor rule.
 
-**Exit:** fixture tests establish exact unchanged bytes outside the deletion,
-safe behavior for partial highlights and notes, refusal of ambiguous mappings,
-and exact undo/redo. Require a live stock SingleFile round trip and Zotero
-open, plus user acceptance of the destructive workflow.
+**Keyboard note lifecycle.** Escape in the textarea saves or preserves a recoverable draft before closing to a focused margin pin; a failed save leaves the editor open. Enter on the pin reopens and focuses the editor. On the header, arrows move the floating card by 10 px (Shift: 50 px), Enter/Space toggles collapse, and Escape closes. M from either header or pin reuses the visible/keyboard target picker to reattach the same native note; Escape cancels without writing. Placement shortcuts take precedence while the picker is armed. Delete or Backspace from the header or pin removes the note through shared history, never from a textarea. Verify preserved ID/text/color, pin focus after frame replacement, and byte-exact reattachment undo/redo.
 
-#### Phase 16 — Navigation, tabs and external opening
+**Implementation and gate for paragraph anchoring:** change `html-view.ts:addEditorNote` from immediate viewport insertion to arming and consuming a target. Add a validated anchor argument to `annotation-patches.ts:patchNewNote` (root for existing compatible callers, saved highlight ID, or verified source element). Map the paragraph against unchanged source, then patch its stock note-reference list and insert the native note host in the same history entry. Retain note text, color slot, anchor references and draft recovery. Refuse ambiguous/stale/detached anchors with feedback, never silently attach elsewhere. A margin pin is a view projection, not the persisted coordinate model. Verify all four slots, no write on cancel, focus and typing after frame swap, reopening at the same paragraph, and exact undo/redo; require a stock SingleFile open/edit/save plus Zotero open on disposable fixtures before accepting this new write path. [Existing insertion and anchor choice](https://github.com/notuntoward/obsidian-html-plus-plus/blob/cc6b77e/src/view/annotation-patches.ts#L729-L789)
 
-Reproduce the reported duplicate-tab behavior in disposable Obsidian across
-relevant link types, existing leaves, splits, pop-outs, modifiers and history.
-Fix demonstrated causes and add regressions; do not assume every existing leaf
-should be reused when the user explicitly requested another tab or window.
-If the bounded matrix cannot reproduce the report, request a concrete user
-example instead of guessing.
+The eleven rendered states depict one editor, not eleven modes. In particular **there is no Review mode**. Model `tool`, `nextColorSlot`, `selectedAnnotationId`, and `openPopover` separately. Clicking a saved mark in Pointer or Highlighter selects the whole logical mark, shows its local actions, and preserves both the current tool and its next color. A drag over eligible unmarked text in Highlighter still creates a mark. A click cannot create one. While Cut or Capture is actively targeting page elements, its explicit targeting gesture takes precedence. Selection and toolbar chrome are view-only, never serialized.
 
-Investigate an optional side-pane behavior, preserving normal modifier and
-history semantics. For opening a snapshot externally, prove the platform API
-and whether it opens the default *browser*, not merely the default file
-handler. Explain that opening raw HTML outside the sandbox can execute page
-scripts or contact remote resources. Guard unsupported platforms and failures;
-other external applications remain out of scope.
+| Surface | Required geometry and behavior |
+|---|---|
+| Wide bar, leaf width ≥760 CSS px | Mount a single 38 px row below the view breadcrumb and above the scrollable document. From left: Scissors (Remove element), crop corners (Keep only this content), Undo, Redo; divider; Pointer, Highlighter, four swatches; divider; dashed rectangle (capture), folded note icon **plus visible Note label** (one-shot placement); flexible spacer; split **Copy destination ▾** (chain + verb + current preset; adjacent chevron), divider; minus, zoom readout, plus; Eye (show/hide all), More. Clicking the readout fits width; tooltip and accessible name say so. No Add note floater, second palette dropdown or Review icon. Render only delivered tools; keep a single action registration for header/overflow/command. |
+| Width 480–759 px | Keep **Clean ▾** (Remove element and Keep only this content), Undo/Redo, Pointer, Highlighter, four swatches, labeled Note, split Copy, More. Move Capture, Zoom/Fit width and Visibility to More. At 280–479 px keep Clean ▾, Pointer, Highlighter, four swatches and More; Add note remains under More and on N. Within More, list each displaced action exactly once; a grouped submenu is acceptable for history, presets or zoom. Use leaf container queries, never global window width. Test at 280, 348, 479, 480, 759 and 760 px. |
+| Visual tokens | Host UI uses `--background-primary`, `--background-secondary`, `--text-normal`, `--text-muted`, `--background-modifier-border`, `--interactive-accent`, `--interactive-hover`, `--font-interface`. Use 16 px line icons, minimum 26 × 26 px desktop icon cells, 24 × 26 px swatch cells with a 14 px disc, 1 px dividers, 4 px button and 6 px popover corner radii. Apply theme focus outline on keyboard focus. Tool activation uses tinted background + `aria-pressed`. Active slot uses an outer ring **and check**, not hue alone. The stock colors illustrated are sample display swatches, not hex values to write into HTML. The saved page keeps its own stylesheet in either chrome theme. |
+| Four slot meanings | Fixed visual/shortcut order for this design: `1 Pink`, `2 Yellow`, `3 Blue`, `4 Green`. Preview example meanings: Main point, General, Link, Definition. They are examples, not defaults imposed on existing users. Tooltip/accessibility label example: “Definition · Green · 4”. Settings: stock key read-only; meaning editable; Appearance menu has exactly one selected choice, “SingleFile default: Green” for that slot. No custom hex entry. |
+| One-off selection | In Pointer, a qualifying live text selection shows a single four-swatch row. Anchor to the first visible selection rect, centered when practical; place 6–8 px above with a small caret, flip below if needed, clamp within the leaf and avoid covering the selected text. Swatch click commits once; Escape/outside dismisses without writing. Keyboard focus can enter, traverse and activate the palette. Preserve the target across focus change. Sticky drag does **not** show this picker on every selection. |
+| Click a saved mark | Outline all fragments sharing its ID. Popover row 1 is the mark's current slot and four recolor actions; row 2 is chain (Copy destination), copy (Copy active preset), note (Add note / Open note), trash (Delete selected annotation). No mode switch, even when Highlighter is active. Toolbar swatches always change the **next** slot; local swatches change **only this mark**. Outside click or first Escape dismisses; second Escape exits the active tool. Scoped `C` copies destination with a saved mark focused; Ctrl/Cmd+C remains native with a text selection. |
+| Note and cleanup | A folded note icon in the margin opens a neutral card aligned to its anchor, with color stripe, drag grip and More for Copy destination / Change color / Delete. Do not lose drafts on dismissal, or change stored note coordinates just to align the card. Show cut targets with both a red outline and the label “Remove · element”; Keep only uses a green outline plus “Keep”, impact preview and explicit confirmation. No color-only safety signals. |
+| Presets and status | Main split button repeats the last preset; only its chevron opens the chooser. Default for the illustrated profile: Destination. Main formats: Destination, Inline link, Compact quote, Callout; custom entries follow. Auto-copy, Auto-focus, Auto-paste come below a divider and are Off in the highlight-only profile; the Auto-copy render shows just Auto-copy On. Expose active tool, semantic color and enabled automation in accessible status text. The bottom status line in the renders illustrates this feedback, not a second toolbar; avoid announcing every pointer movement. |
 
-**Exit:** regressions cover each reproduced issue and intended tab behavior;
-the side-pane and default-browser actions are verified and accepted in
-Obsidian. Report any platform limitation.
+**Required interaction regression:** enable Highlighter with Green, click a saved Pink mark, recolor that mark Blue, dismiss, then drag fresh text. The old mark must be Blue, the new one Green, the active tool still Highlighter, the clipboard unchanged and history exactly two writes richer. Repeat with a fragmented saved ID, keyboard focus, a narrow leaf, and a pop-out. Save screenshots of the one-off picker and the selected mark side by side; they must be distinguishable without guessing from hue. Do not treat these renders as evidence that Phase 12 is fixed.
 
-#### Phase 17 — Page metadata
+#### Phase 14: Clean the downloaded page before reading
 
-Start with read-only extraction and display, preserving each value's source
-and distinguishing page claims from HTML++'s known capture URL/time. Assess
-SingleFile header comments, title/canonical, citation, Dublin Core, Open Graph,
-Twitter, author/description, language and relevant JSON-LD. Define precedence,
-multiple authors, conflicting or missing values, malformed or oversized data,
-and identifiers without treating guesses or file timestamps as facts.
+The wide-toolbar sequence is scissors → red Remove preview → click to remove → scissors remains armed. The neighboring crop-corners sequence is Keep only → green Keep target → click to preview retained content and list removals/affected annotations → Cancel or explicitly Keep → one undo entry. Escape before confirmation writes nothing. The dashed rectangle later in the toolbar is image capture, not the crop-corners cleanup action. Compact Clean ▾ exposes exactly the same two operations. Verify both tools from their actual wide and narrow entry points, not just direct command invocation.
 
-Only after reviewing the data model and a stock SingleFile compatibility
-experiment, consider an additive, recoverable namespaced block written by byte
-patch and capture-time storage. Do not overwrite page-owned metadata or
-execute scripts. Read-only snapshots remain display-only. The existing
-companion note has capture fields; extend it with Obsidian frontmatter APIs
-only after defining conflict and overwrite behavior, including for copying
-properties to an existing note.
+Promote old Phase 15 ahead of advanced linking and capture. Show **Remove element** and **Keep only this content** side by side at full width. In narrower leaves use the visible two-item Clean menu. Gate the destructive operation with preview/confirmation, not by hiding the tool. Show the candidate outline and element name before removal, allow moving to parent/child, support repeated cuts, and exit with Escape. Source reference: [SingleFile cut validation and outer selection](https://github.com/gildas-lormeau/SingleFile/blob/cd4010111071ac6d34a96839c6f3b9074d181dda/src/ui/content/content-ui-editor-web.js#L874-L936). Its outer tool considers kept elements and their geometry; do not implement “remove all ancestors” or claim exact parity from a simple sibling loop.
 
-**Exit:** extraction and provenance tests precede any write. Any approved
-metadata write requires no-op identity, safe insertion and a live stock
-SingleFile/Zotero round trip; clearly report fields that did not survive.
+- **Extend Phase 13's `element-target.ts` and add `element-cut-patches.ts`.** Add cleanup hover/keyboard targeting (Tab for the parent element, red Remove and green Keep labels) to the shared targeting module rather than creating a second one, and put pure source edits in the cut-patch module. Extract only the needed located-parse, uniqueness and source-patch helpers from `annotation-patches.ts`. Preserve ancestors needed to render kept content, the document shell, head/styles and required resources. Start with one contiguous unambiguous element; enable outer/multi-range removal only after preview matches exactly what the patch removes.
+- **Reuse `saveNativeEditor`, `writeAnnotationPatch`, `AnnotationHistory`.** One confirmed operation is one history entry, even for multiple ranges. Revalidate source and annotation impact at commit time. Reject ambiguous/transformed nodes and refuse a cut involving unresolved note text, split highlights or separated hosts/anchors rather than guessing. For supported annotated cuts, preview affected IDs, notes and backlinks, obtain confirmation, and test orphan reporting and full undo. For this destructive tool, decline cuts that cannot be undone rather than silently saving without undo.
+- **Implement infobar edit as a separate patch and overflow action.** Inspect the stock infobar representation; enable only on recognized editable input, escape content, and route through the same history. Do not treat general page metadata as the infobar or add one silently to an unsupported snapshot. [SingleFile infobar message handling](https://github.com/gildas-lormeau/SingleFile/blob/cd4010111071ac6d34a96839c6f3b9074d181dda/src/ui/content/content-ui-editor-web.js#L232-L246)
+- **Keep Undo/Redo; defer Revert all.** The current queue is bounded by 10 entries and a shared 16 MiB budget. Undoing all retained entries does not guarantee restoration to file-open state. Only offer a true Revert if a later phase defines a file checkpoint, stale-write policy and recovery test. View controls, clipboard changes and edits to another Markdown file are not snapshot history. [History implementation](https://github.com/notuntoward/obsidian-html-plus-plus/blob/cc6b77e/src/view/annotation-history.ts#L1-L41)
 
-#### Phase 18 — UI consolidation
+**Exit:** remove header, ad and sidebar in sequence, keep a nested article, undo and redo a mixed cut/highlight/note sequence byte-exactly, and refuse a stale or unsafe cut. Verify unchanged bytes outside patches and a stock SingleFile open/edit/save plus Zotero open on disposable files before calling the destructive operation compatible.
 
-Review commands, settings, toolbar, popovers and notices for duplication,
-accessibility and consistency with Obsidian. Simplify during earlier phases too,
-not only at the end. Propose material removals and changed workflows to the
-user before implementing them. Update the README, instructions, plan and
-accepted screenshots to match the final behavior; remove the ineffective debug
-setting only as an explicitly reviewed cleanup. Run the relevant disposable
-Obsidian and full validation suites and record remaining manual checks.
+#### Phase 15: Second-pass linking, copy presets and keyboard preview
 
-**Exit:** the user accepts the consolidated UI and documentation. Formal
-release preparation remains separate.
+**Clipboard contract.** Destination is a payload (address only); **Copy destination** is the command. Format selection, copy, focus and paste are separate actions.
 
-#### Dependencies and deferred work
+| Trigger | System clipboard | Other effects |
+|---|---|---|
+| Select Destination via chevron | Unchanged | Sets preset, copies nothing, writes no HTML. |
+| Copy destination on saved mark | Exact destination for that mark | No new highlight or HTML write; no paste. No meaningful target: explain and leave clipboard unchanged. |
+| Finish a highlight with Auto-copy off | Unchanged | One saved mark, same tool, no note focus. |
+| Finish a highlight with Auto-copy on; Destination selected | Address of the newly saved mark | Copy only after confirmed save. With Auto-focus and Auto-paste off, stay in the snapshot; paste nothing. With another preset, copy that preset's rendered payload. |
+| Refused or canceled save; clipboard denied after successful save | No replacement by HTML++ | On refusal: no new mark. On clipboard denial after save: preserve the mark; say “Highlight saved; copy failed” and offer Retry copy, not Retry highlight. |
 
-Phase 10's safety and interaction contract precedes the toolbar and new
-highlighting workflow; Phase 11 precedes toolbar-dependent tools; Phase 12
-follows both. Phase 13 follows the relevant selection and toolbar work.
-Phase 14 requires its own feasibility and selector/navigation contracts,
-not merely the Phase 13 format menu. Phase 15 requires proven undo and
-annotation-impact handling. Phase 16's bug investigation and Phase 17's
-read-only metadata work may be scheduled independently; they are not blocked
-by the Phase 9 live check. Phase 18 follows the accepted features.
+Test those five rows using a sentinel clipboard value, a disposable target note and controlled clipboard permission. Confirm the user's Steady Links workflow wraps existing prose without showing the raw address in reading view. For vault-internal and external snapshots, verify the destination actually opens the same saved ID; the clipboard format itself is not a new annotation storage format.
 
-The Phase 7/7b limitations remain open: iframe capture and rendering, animation,
-secure cross-origin resources, offline rendering, mobile capture, and the
-new-capture stock SingleFile editor and Zotero linked-attachment round trips.
-These extensions do not resolve or certify them. Commons pinning and AGPL
-release-source/artifact verification remain formal release prerequisites.
+Replace the formatting decisions in `renderAnnotationLink` with a tested preset renderer. Keep link resolution, `externalAnnotationUrl`, owner-window clipboard and existing escaping entry points; strengthen escaping tests for Markdown and wikilinks separately. Connect toolbar, review popover, sidebar, context menu and commands to one target-aware copy dispatcher. The current top control copies a **quote selection**; the context-menu path copies a **saved highlight**. Retain those distinct targets and label them accurately. In particular, do not silently turn a selected saved mark into a new quote selector. [Top selection-copy path](https://github.com/notuntoward/obsidian-html-plus-plus/blob/cc6b77e/src/view/html-view.ts#L1527-L1540) · [saved-mark path](https://github.com/notuntoward/obsidian-html-plus-plus/blob/cc6b77e/src/view/html-view.ts#L1440-L1455) · [existing formatter](https://github.com/notuntoward/obsidian-html-plus-plus/blob/cc6b77e/src/view/html-view.ts#L2014-L2047)
+
+- **Prioritize Copy destination.** Give it a dedicated bindable command, one action from the focused mark, independent of the last quote preset. Verify the exact pasted destination with Steady Links on an ordinary vault file and an external linked file. Do not assume the external-file protocol URI is valid for both. Also ship a normal inline labeled link usable without Steady Links; optionally apply the destination to currently selected Markdown words while retaining those words exactly.
+- **Pair output and display text.** Each named preset stores a Markdown format and an independently editable display-text template. Supply Inline link, Destination only, Compact quote and Callout. One primary action repeats the active preset; secondary menu or hotkey changes it. Preserve `plain`, `quote`, `callout`, `custom`, their exact template text and command bindings on migration. Keep stock slot name separate from semantic label in template variables. Compare the supported variables and explicitly document PDF-only exceptions rather than promising template compatibility. [PDF++ palette state and menu setup](https://github.com/ryotaushio/obsidian-pdf-plus/blob/6a3218b9c506076b405438489e614bc9e22b833b/src/color-palette.ts#L9-L83)
+- **Make optional automation explicit.** Offer per-slot action overrides and separate auto-copy/focus/paste settings; default to no automation for the highlight-only profile. Show an active preset and visible automation status. Paste only into an explicitly chosen, still-valid Markdown editor/range; if closed, moved, or changed, leave the editor untouched and report it. Highlight remains saved even if later copy or paste fails.
+- **Support notes deliberately.** `navigation.ts:resolveSubpathRange` handles saved highlights and quotes. Define a distinct note target, including standalone notes; reuse native IDs, reject ambiguous/missing hosts, and extend `commons/links` additively if needed. Exercise link insertion, navigation, preview and external links; do not point every note link to its parent highlight. Investigate keyboard-triggered preview in `hover-preview.ts` using owner-window focus and Escape in a pop-out. Keep legacy `#q=` and `#hl=` navigation intact. [Navigation resolver](https://github.com/notuntoward/obsidian-html-plus-plus/blob/cc6b77e/src/view/navigation.ts#L33-L68)
+
+- **Deliver the rendered Copy control.** Replace Phase 13's interim copy control with the split **Copy destination ▾** button shown in [Clipboard and four color slots](design/clipboard-and-colors.png): the main button repeats the active preset; only the chevron opens the chooser (Destination, Inline link, Compact quote, Callout, custom entries; then Auto-copy, Auto-focus and Auto-paste below a divider). Register it through Phase 13's single action registry, keep it visible at 480–759 px and move it to More at 280–479 px, and expose preset and automation state in the status text.
+
+**Exit:** create many marks without links, then link just one using existing Markdown prose as its title. Verify the displayed result and destination, no raw address visible in reading view, no unsolicited newline, unchanged HTML on copy, readable compact quote, legacy templates, and independent note links. Test focus loss, stale selection and clipboard denial. Prove a whole-snapshot embed in actual Obsidian before offering it as a preset.
+
+#### Phase 16: Equation and graph capture
+
+Retain the old capture feasibility gate. Reuse Phase 14's read-only element targeting, not its deletion logic. Do not widen `annotation-embed.ts` from its text projection to arbitrary saved HTML, or repurpose the website-download webview as though it captured the reader iframe. [Original capture constraints](https://github.com/notuntoward/obsidian-html-plus-plus/blob/cc6b77e/docs/RECOVERY_PLAN.md#L664-L689)
+
+- **16a, prove separately:** (1) safe isolated rendering of an element; (2) accurate rectangle capture in the correct desktop window. Test both scroll axes, iframe offset, zoom, device scale, clipping and pop-out. Establish stable element navigation and missing-target behavior; no scripts or privileged network in the viewer.
+- **16b, ship proven outputs only:** element click or rectangle drag → preview → save an image using the vault's attachment rules, plus a link back. Prefer one compact embed for the equation or graph. If only image capture passes, ship that without claiming live element embeds. Image creation is not a snapshot byte edit; undoing a highlight must never delete a vault attachment.
+
+- **Deliver the rendered Capture control.** When an output passes 16b, add the dashed-rectangle Capture button after the palette in the wide toolbar, through Phase 13's action registry, and list it once under More below 760 px. Keep it distinct from Phase 14's crop-corners Keep only tool. If no capture output passes, record that the control is intentionally absent instead of adding a placeholder.
+
+**Exit:** capture a small equation after zoom/pan and a graph from a pop-out; paste into Markdown, reopen the note, follow back to the correct document/target. Document mobile restrictions and orphan behavior.
+
+#### Phase 17: Navigation and metadata, separately gated
+
+- **17a, carry forward old Phase 16.** Trace `main.ts` open/reveal actions, `external-link.ts`, `hover-preview.ts` and `commons/workspace` before changing tab reuse. Reproduce duplicate tabs for ordinary click, explicit new tab, split and pop-out. Fix only demonstrated failures. Optional side-pane and default-browser commands must respect user intent; opening raw HTML outside the sandbox requires a warning and verified platform behavior. No PDF page-number box. Consider a heading jump only if separately wanted.
+- **17b, carry forward old Phase 17.** Add a read-only metadata extractor separate from the editor/toolbar. Distinguish capture facts from page claims; report sources, conflicts, missing values and malformed/oversized data. Extend the existing companion-note writer in `main.ts` using frontmatter APIs and an explicit conflict policy. Treat writing namespaced metadata into HTML as a later opt-in with its own byte-identity and round-trip gate. [Original navigation and metadata requirements](https://github.com/notuntoward/obsidian-html-plus-plus/blob/cc6b77e/docs/RECOVERY_PLAN.md#L708-L748)
+
+**Exit:** tab regressions and explicit new-window behavior verified in disposable Obsidian; metadata extraction has provenance tests and makes zero writes by default. Neither workstream blocks annotation delivery.
+
+#### Phase 18: Consolidation, compatibility and handoff
+
+Audit commands, settings, menus, documentation and visual baselines against the delivered behavior. Reconcile the older “no write-free selection link” wording with the actual Phase 11 `copySelectionLink` path and the Phase 15 decision. Do not remove the existing HTML++ annotations/backlinks sidebar merely because the PDF sidebar switcher was omitted from the proposed toolbar. Keep formatting/read-only switches, MHT import, print, separate Save, page spreads and page navigation out of this scope.
+
+- **Toolbar completeness:** verify the delivered toolbar against every state in the [v2 design renders](design/highlighting.png) and the Phase 13 visual contract: control order, wide/480–759/280–479 px placement, More contents, tooltips, accessible names and status text. List every rendered control that is still absent and the gate that withheld it (for example, a failed Phase 16 capture gate). Do not sign off on an unexplained omission.
+- **Compatibility:** retain old selectors, hotkeys, draft recovery, per-file history, byte-identical no-ops, sandbox restrictions, and search coexistence. Use real stock-saved fixtures throughout. Require a fresh stock SingleFile and Zotero check for new persisted markup or destructive behavior, not for each icon change. Run targeted tests during development, full applicable checks at phase exit, and record the actual root bundle fingerprint and outstanding manual checks. Do not overwrite screenshot baselines before user approval.
+- **Future custom appearance is an experiment, not a release promise.** Use disposable files to test independent remapping of each stock slot for highlights and shadow-root notes. Open, alter an annotation, save in stock SingleFile, reopen in HTML++, and open in Zotero. Compare the rendered result and the stored classes/styles, including author CSS and dark theme. Until this passes, leave the one-option appearance picker unchanged; do not normalize or delete existing file-owned colors.
+- **Dependencies:** 12 gates 13; 13 supplies UI plumbing for 14–16. Destructive edits require verified history and mapping, not completion of the copy-preset UI. Phase 16 requires its own capture evidence. Preserve the recovery plan's deferred capture limitations, commons pinning and formal release checks; do not rerun unrelated Saver integration just to redesign the toolbar. [Recovery plan guardrails](https://github.com/notuntoward/obsidian-html-plus-plus/blob/cc6b77e/docs/RECOVERY_PLAN.md#L762-L792)
 
 ## Execution guardrails
 

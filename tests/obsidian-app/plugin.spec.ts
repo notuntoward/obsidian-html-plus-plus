@@ -1,6 +1,6 @@
 // EXPERIMENTAL real-Obsidian checks; run with `npm run test:obsidian`.
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import * as path from "node:path";
 import { chromium, expect, test } from "@playwright/test";
@@ -594,7 +594,9 @@ for (const inPopout of [false, true]) {
 	for (const action of ["highlight", "note", "collapse"] as const) {
 		test(`${action} mouse controls support immediate undo/redo in the ${inPopout ? "pop-out" : "main"} window`, async () => {
 			const filePath = `Mouse-history-${action}-${inPopout}.html`;
-			const original = '<html><body><p><span id="target">Alpha beta gamma delta epsilon</span></p></body></html>';
+			const original = action === "highlight"
+				? readFileSync(path.join(REPO, "tests", "fixtures", "declarative-shadow-root-highlight.html"), "utf8")
+				: '<html><body><p><span id="target">Alpha beta gamma delta epsilon</span></p></body></html>';
 			let page = run.page;
 			const readSource = () => run.page.evaluate(async (path) => {
 				const app = (window as any).app;
@@ -699,6 +701,119 @@ for (const inPopout of [false, true]) {
 			}
 		});
 	}
+}
+
+for (const gesture of ["popover", "sticky", "keyboard", "shadow-root", "shadow-root-sticky"] as const) {
+	test(`real ${gesture} highlight gesture persists a mark in a ${gesture.startsWith("shadow-root") ? "declarative shadow-root" : "stock SingleFile"} snapshot`, async () => {
+		const filePath = `Gesture-${gesture}.html`;
+		const isShadowRoot = gesture.startsWith("shadow-root");
+		const original = readFileSync(path.join(
+			REPO,
+			"tests",
+			"fixtures",
+			isShadowRoot ? "declarative-shadow-root-highlight.html" : path.join("stock-singlefile", "stock-resaved.html"),
+		), "utf8");
+		const diskPath = path.join(run.vault, filePath);
+		const readSource = () => readFileSync(diskPath, "utf8");
+		const markIds = (source: string) => [...source.matchAll(/data-singlefile-highlight-id=["']?([^"'\s>]+)/g)].map((match) => match[1]);
+		try {
+			writeFileSync(diskPath, original);
+			await run.page.evaluate(async (path) => {
+				const app = (window as any).app;
+				let file = app.vault.getAbstractFileByPath(path);
+				for (let tries = 0; !file && tries < 100; tries++) {
+					await new Promise((resolve) => setTimeout(resolve, 100));
+					file = app.vault.getAbstractFileByPath(path);
+				}
+				if (!file) throw new Error("The vault did not index the test snapshot.");
+				const leaf = app.workspace.getLeaf(true);
+				await leaf.openFile(file);
+				app.workspace.setActiveLeaf(leaf, { focus: true });
+			}, filePath);
+			await run.page.bringToFront();
+			const view = run.page.locator(".workspace-leaf.mod-active .hpp-view");
+			const frame = view.frameLocator(".hpp-frame");
+			const paragraph = frame.locator(isShadowRoot ? "article p" : "p[lang=fr]");
+			await expect(paragraph).toBeVisible();
+			const frameBox = await view.locator(".hpp-frame").boundingBox();
+			if (!frameBox) throw new Error("The snapshot frame is not visible.");
+			// "usage de ce domaine" on the paragraph's first line.
+			const points = await paragraph.evaluate((element) => {
+				const text = element.querySelector("span")?.firstChild ?? element.firstChild!;
+				const rectAt = (offset: number) => {
+					const range = element.ownerDocument.createRange();
+					range.setStart(text, offset);
+					range.setEnd(text, offset + 1);
+					return range.getBoundingClientRect();
+				};
+				const start = rectAt(2);
+				const end = rectAt(20);
+				return { x1: start.left + 1, x2: end.right - 1, y: (start.top + start.bottom) / 2, sameLine: start.top === end.top };
+			});
+			expect(points.sameLine).toBe(true);
+			const x1 = frameBox.x + points.x1;
+			const x2 = frameBox.x + points.x2;
+			const y = frameBox.y + points.y;
+			// Trusted CDP input: Playwright's drag interception never completes over Obsidian's CDP connection.
+			const cdp = await run.page.context().newCDPSession(run.page);
+			const mouse = async (type: "mouseMoved" | "mousePressed" | "mouseReleased", x: number, buttons: number) => {
+				await cdp.send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons, clickCount: type === "mouseMoved" ? 0 : 1 });
+			};
+			let expectedText = "usage de ce domaine";
+			const drag = async () => {
+				await mouse("mouseMoved", x1, 0);
+				await mouse("mousePressed", x1, 1);
+				for (let step = 1; step <= 8; step++) await mouse("mouseMoved", x1 + (x2 - x1) * step / 8, 1);
+				await mouse("mouseReleased", x2, 0);
+			};
+
+			if (gesture === "popover" || gesture === "shadow-root") {
+				await drag();
+				await view.getByRole("button", { name: "Highlight yellow", exact: true }).click({ timeout: 5000 });
+			} else if (gesture === "sticky" || gesture === "shadow-root-sticky") {
+				await view.getByRole("button", { name: "Toggle Highlighter", exact: true }).click();
+				await expect(view.getByRole("button", { name: "Toggle Highlighter", exact: true })).toHaveAttribute("aria-pressed", "true");
+				await drag();
+			} else {
+				await run.page.mouse.dblclick(x1 + 2, y);
+				for (let step = 0; step < 12; step++) await run.page.keyboard.press("Shift+ArrowRight");
+				await expect.poll(() => run.page.evaluate(() =>
+					(window as any).app.workspace.activeLeaf.view.selectedQuote?.exact ?? "")).toMatch(/^L’usage/);
+				expectedText = await run.page.evaluate(() => (window as any).app.workspace.activeLeaf.view.selectedQuote.exact as string);
+				await run.page.evaluate((id) => (window as any).app.commands.executeCommandById(`${id}:highlight-selection-yellow`), PLUGIN_ID);
+			}
+			await expect.poll(async () => markIds(readSource()).length, { timeout: 5000 }).toBe(markIds(original).length + 1);
+			const saved = await readSource();
+			const added = markIds(saved).filter((id) => !markIds(original).includes(id));
+			expect(new Set(added).size).toBe(1);
+			expect(saved).toMatch(/single-file-highlight-yellow/);
+			const mark = frame.locator(`[data-singlefile-highlight-id="${added[0]}"]`);
+			await expect(mark.first()).toBeVisible();
+			expect((await mark.allTextContents()).join("")).toContain(expectedText);
+			if (gesture === "shadow-root") {
+				await run.page.evaluate(async (path) => {
+					const app = (window as any).app;
+					const leaf = app.workspace.activeLeaf;
+					const file = app.vault.getAbstractFileByPath(path);
+					const snapshot = app.vault.getAbstractFileByPath("Snapshot.html");
+					if (!file || !snapshot) throw new Error("The test snapshot could not be reopened.");
+					await leaf.openFile(snapshot);
+					await leaf.openFile(file);
+				}, filePath);
+				await expect(mark.first()).toBeVisible();
+				expect((await mark.allTextContents()).join("")).toContain(expectedText);
+			}
+		} finally {
+			await run.page.evaluate(async (path) => {
+				const app = (window as any).app;
+				for (const leaf of app.workspace.getLeavesOfType("html-plus-plus")) {
+					if (leaf.view.file?.path === path) leaf.detach();
+				}
+				const file = app.vault.getAbstractFileByPath(path);
+				if (file) await app.vault.delete(file);
+			}, filePath);
+		}
+	});
 }
 
 test("recovers and saves an unsaved note draft in real Obsidian", async () => {
