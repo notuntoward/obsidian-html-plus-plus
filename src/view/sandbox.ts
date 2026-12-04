@@ -1,4 +1,4 @@
-import { removeObscuringImagePlaceholders } from "../capture-image-placeholders";
+import { hideObscuringImagePlaceholders } from "../capture-image-placeholders";
 import { makePlotlySnapshotsResponsive } from "../plotly-snapshot";
 
 export type ResourcePathResolver = (vaultPath: string) => string | null;
@@ -52,8 +52,9 @@ export function createSandboxedDocumentHtml(
 	resolveResourcePath: ResourcePathResolver,
 	noteStyle?: string,
 ): string | null {
-	const parsed = new Parser().parseFromString(removeObscuringImagePlaceholders(source), "text/html");
+	const parsed = new Parser().parseFromString(source, "text/html");
 	if (parsed.documentElement.hasAttribute("data-sfz")) return null;
+	hideObscuringImagePlaceholders(parsed);
 
 	if (noteStyle) {
 		// Style notes inside their declarative shadow roots so the first paint never shows SingleFile's look.
@@ -72,8 +73,14 @@ export function createSandboxedDocumentHtml(
 		const textOnly = fallback.cloneNode(true) as HTMLElement;
 		textOnly.querySelectorAll("style, script").forEach((element) => element.remove());
 		const text = textOnly.textContent?.replace(/\s+/g, " ").trim() ?? "";
-		if (JAVASCRIPT_WARNING.test(text)) fallback.remove();
+		if (JAVASCRIPT_WARNING.test(text)) fallback.setAttribute("data-hpp-sandbox-hidden", "");
 	});
+	if (parsed.querySelector("[data-hpp-sandbox-hidden]")) {
+		const style = parsed.createElement("style");
+		style.setAttribute("data-hpp-sandbox-hidden-style", "");
+		style.textContent = "[data-hpp-sandbox-hidden] { display: none !important; }";
+		parsed.head.append(style);
+	}
 	const baseUrl = getBaseUrl(filePath);
 	for (const attribute of RESOURCE_ATTRIBUTES) {
 		parsed.querySelectorAll(`[${attribute}]`).forEach((element) => {

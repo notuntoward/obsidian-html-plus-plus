@@ -306,6 +306,92 @@ describe("HTML++ quote navigation", () => {
 		expect(save).toHaveBeenCalledWith("blue");
 	});
 
+	it("shows the color picker for a valid snapshot selection", () => {
+		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
+			settings: { linkTemplate: "{{link}}", debugLogging: false },
+		});
+		const frame = document.createElement("iframe");
+		document.body.append(frame);
+		const doc = frame.contentDocument!;
+		const text = doc.createTextNode("selected phrase");
+		doc.body.append(text);
+		const range = doc.createRange();
+		range.selectNodeContents(text);
+		const selection = frame.contentWindow!.getSelection()!;
+		selection.removeAllRanges();
+		selection.addRange(range);
+		const picker = document.createElement("div");
+		picker.hide = vi.fn();
+		picker.show = vi.fn();
+		view.contentEl = document.createElement("div");
+		view["textIndex"] = createDocumentTextIndex(doc.body);
+		Reflect.set(view, "frame", frame);
+		Reflect.set(view, "selectionToolbar", picker);
+
+		try {
+			view["updateSelectionToolbar"](doc, frame.contentWindow!);
+			expect(picker.show).toHaveBeenCalledOnce();
+		} finally {
+			view["clearFrameListeners"]();
+			selection.removeAllRanges();
+			frame.remove();
+		}
+	});
+
+	it("applies the active color after a drag selection in highlight mode", async () => {
+		vi.useFakeTimers();
+		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
+			settings: { linkTemplate: "{{link}}", debugLogging: false },
+		});
+		const root = document.createElement("p");
+		root.textContent = "drag selection";
+		document.body.append(root);
+		const range = document.createRange();
+		range.selectNodeContents(root.firstChild!);
+		const selection = window.getSelection()!;
+		selection.removeAllRanges();
+		selection.addRange(range);
+		view["textIndex"] = createDocumentTextIndex(document.body);
+		Reflect.set(view, "highlightMode", true);
+		Reflect.set(view, "activeHighlightColor", "pink");
+		const workspace = view.app.workspace;
+		const activeViewDescriptor = Object.getOwnPropertyDescriptor(workspace, "getActiveViewOfType");
+		Object.defineProperty(workspace, "getActiveViewOfType", {
+			configurable: true,
+			value: () => view,
+		});
+		const highlight = vi.spyOn(view, "highlightSelection").mockResolvedValue();
+
+		try {
+			view["bindFrameEvents"](document, window);
+			const pointer = (type: string, x: number): void => {
+				document.body.dispatchEvent(new MouseEvent(type, {
+					bubbles: true, button: 0, buttons: 1, clientX: x, clientY: 0,
+				}));
+			};
+			pointer("pointerdown", 0);
+			document.dispatchEvent(new MouseEvent("mouseup", { button: 0 }));
+			await vi.runOnlyPendingTimersAsync();
+			expect(highlight).not.toHaveBeenCalled();
+
+			pointer("pointerdown", 0);
+			pointer("pointermove", 10);
+			document.dispatchEvent(new MouseEvent("mouseup", { button: 0 }));
+			await vi.runOnlyPendingTimersAsync();
+			expect(highlight).toHaveBeenCalledWith("pink");
+		} finally {
+			view["clearFrameListeners"]();
+			if (activeViewDescriptor) {
+				Object.defineProperty(workspace, "getActiveViewOfType", activeViewDescriptor);
+			} else {
+				Reflect.deleteProperty(workspace, "getActiveViewOfType");
+			}
+			selection.removeAllRanges();
+			root.remove();
+			vi.useRealTimers();
+		}
+	});
+
 	it("navigates active saved marks in document order and wraps without visiting orphans", () => {
 		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
 			settings: { linkTemplate: "{{link}}", debugLogging: false },
@@ -599,9 +685,6 @@ describe("HTML++ quote navigation", () => {
 		const toolbar = doc.createElement("div");
 		toolbar.hide = vi.fn();
 		view["annotationToolbar"] = toolbar;
-		const selectionToolbar = doc.createElement("div");
-		selectionToolbar.hide = vi.fn();
-		view["toolbar"] = selectionToolbar;
 		const cancelSelection = vi.fn();
 		view["cancelSelectionTimer"] = cancelSelection;
 		view["updateSelectionToolbar"] = vi.fn();
@@ -613,7 +696,6 @@ describe("HTML++ quote navigation", () => {
 		expect(toolbar.hide).toHaveBeenCalledTimes(1);
 		expect(cancelSelection).toHaveBeenCalledOnce();
 		expect(view["updateSelectionToolbar"]).toHaveBeenCalledWith(doc, window);
-		expect(selectionToolbar.hide).toHaveBeenCalledOnce();
 		expect(open).toHaveBeenCalledWith(first);
 		view["hoverHighlights"] = [first, second];
 		MockMenu.last = null;

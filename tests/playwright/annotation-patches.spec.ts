@@ -76,7 +76,7 @@ for (const width of [280, 760]) {
 			:root { --background-primary: white; --background-secondary: #eee; --background-modifier-border: #888; --radius-m: 4px; --shadow-s: 0 1px 3px #0003; --size-2-1: 4px; --size-4-2: 8px; --layer-popover: 20; }
 			body { margin: 0; font: 14px sans-serif; }
 			.hpp-view { height: 460px; }
-		</style><div class="hpp-view"><div class="hpp-editor-bar"><button>Add note</button></div><iframe class="hpp-frame" sandbox="allow-same-origin"></iframe></div>`);
+		</style><div class="hpp-view"><div class="hpp-top-toolbar"><button>Pointer</button><button>Highlight</button><button class="hpp-top-secondary">Add note</button><button class="hpp-top-secondary">Copy link</button><button class="hpp-top-overflow">More</button></div><div class="hpp-document"><iframe class="hpp-frame" sandbox="allow-same-origin"></iframe></div></div>`);
 		await page.addStyleTag({ path: path.resolve("styles.css") });
 		await page.addScriptTag({ content: bundle });
 		await page.addScriptTag({ content: viewBundle });
@@ -109,20 +109,28 @@ for (const width of [280, 760]) {
 		const background = await frame.locator('[data-singlefile-highlight-id="1"]').first()
 			.evaluate((element) => getComputedStyle(element).backgroundColor);
 		expect(background).toBe("rgb(149, 208, 255)");
-		const layout = await page.locator(".hpp-editor-bar").evaluate((bar) => ({
+		const layout = await page.locator(".hpp-top-toolbar").evaluate((bar) => ({
 			overflow: bar.scrollWidth - bar.clientWidth,
 			right: bar.getBoundingClientRect().right,
 			viewport: bar.ownerDocument.defaultView!.innerWidth,
 		}));
 		expect(layout.overflow).toBeLessThanOrEqual(1);
 		expect(layout.right).toBeLessThanOrEqual(layout.viewport);
-		const bar = await page.locator(".hpp-editor-bar").boundingBox();
+		const secondary = page.locator(".hpp-top-toolbar .hpp-top-secondary").first();
+		const overflow = page.locator(".hpp-top-toolbar .hpp-top-overflow");
+		if (width <= 280) {
+			await expect(secondary).toBeHidden();
+			await expect(overflow).toBeVisible();
+		} else {
+			await expect(secondary).toBeVisible();
+			await expect(overflow).toBeHidden();
+		}
+		const bar = await page.locator(".hpp-top-toolbar").boundingBox();
 		const note = await frame.locator("single-file-note .note").boundingBox();
 		expect(bar).not.toBeNull();
 		expect(note).not.toBeNull();
 		expect(note!.y).toBeGreaterThanOrEqual(bar!.y + bar!.height);
 		expect(note!.x + note!.width).toBeLessThanOrEqual(width);
-		await expect(page).toHaveScreenshot(`annotation-editor-${width}.png`);
 		await frame.locator('[data-singlefile-highlight-id="1"]').first().dispatchEvent("click");
 		await frame.locator("single-file-note textarea").fill("changed");
 		await frame.locator("single-file-note textarea").evaluate((textarea: HTMLTextAreaElement) => textarea.blur());

@@ -2,6 +2,24 @@
 
 ## Next session — Phase 11: minimal top bar
 
+Phase 11 has an interim toolbar implementation. The accepted pass adds a
+persistent top bar with Pointer, Highlight, Add note, Copy link and narrow-width
+More overflow. Selection-dependent controls remain visually active and provide
+existing selection feedback. The user accepted this interim design on
+2026-12-03 and said a larger redesign is needed later. Keep it for now and
+leave visual baselines unchanged until that redesign.
+
+The selection color picker is restored, and Highlight toggles drag-to-highlight
+with the current color (yellow by default); Escape or Pointer exits the mode.
+Highlighting now requires a left-button drag of at least three pixels over
+snapshot content, so an ordinary click cannot apply a stale selection; note/UI
+targets and cancelled pointers are ignored. A later failure showed that the
+earlier interaction tests used minimal raw `srcdoc` and missed sandbox DOM
+changes that broke selection-to-source mapping. The sandbox now hides warning
+and image-overlay nodes without removing them, preserving that mapping; browser
+coverage exercises the save through the sandboxed document. A real pointer
+drag in Obsidian still needs manual confirmation.
+
 Phase 10c is accepted: the user confirmed the actual saved map, approved the
 testing procedure, and requested publication and preparation for the next
 phase on 2026-12-03. Phase 11 is ready to start in a new session; no Phase 11

@@ -44,6 +44,7 @@ const bundle = buildSync({
 					view.containerEl = frame.parentElement;
 					view.file = { path: external ? "file:C:/Examples/example.html" : "example.html", basename: "example" };
 					view.toolbar = toolbar;
+					view.topCopyLinkButton = toolbar.querySelector(".copy-link");
 					view.textIndex = createDocumentTextIndex(frame.contentDocument.body);
 					view.installFrameStyles(frame.contentDocument);
 					view.bindFrameEvents(frame.contentDocument, frame.contentWindow);
@@ -194,9 +195,11 @@ test("hides standalone no-JavaScript warnings while preserving scriptless animat
 	expect(rendered).not.toBeNull();
 	await page.locator("iframe").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html!; }, rendered);
 	const frame = page.frameLocator("iframe");
-	await expect(frame.locator("#nojs-banner")).toHaveCount(0);
-	await expect(frame.locator("noscript")).toHaveCount(1);
-	expect(await frame.locator("noscript").evaluate((element) => element.innerHTML)).toContain("Article fallback content.");
+	await expect(frame.locator("#nojs-banner")).toHaveCount(1);
+	await expect(frame.locator("#nojs-banner")).toBeHidden();
+	await expect(frame.locator("noscript")).toHaveCount(2);
+	expect(await frame.locator("noscript").nth(1).evaluate((element) => element.innerHTML))
+		.toContain("Article fallback content.");
 	const graph = frame.locator("#graph");
 	await expect.poll(() => graph.evaluate((element) => {
 		const animation = element.getAnimations()[0];
@@ -251,8 +254,8 @@ test("preserves SingleFile's hidden removed-content styling in the read-only sna
 	await expect(removed).toHaveCSS("display", "none");
 });
 
-test("backlink double-click keeps the selection palette hidden without losing the selected word", async ({ page }) => {
-	await page.setContent('<div id="view"><iframe sandbox="allow-same-origin"></iframe><div id="toolbar" style="display:none"><button>Green</button></div></div>');
+test("backlink double-click preserves the top toolbar selection state and selected word", async ({ page }) => {
+	await page.setContent('<div id="view"><iframe sandbox="allow-same-origin"></iframe><div id="toolbar"><button class="copy-link">Copy link</button></div></div>');
 	await page.evaluate(() => {
 		Reflect.set(HTMLElement.prototype, "hide", function (this: HTMLElement) { this.style.display = "none"; });
 		Reflect.set(HTMLElement.prototype, "show", function (this: HTMLElement) { this.style.display = ""; });
@@ -272,7 +275,7 @@ test("backlink double-click keeps the selection palette hidden without losing th
 	await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 50)));
 	expect(await page.evaluate(() => window.htmlSelectionTest.openedBacklinks())).toBe(1);
 	expect(await page.evaluate(() => window.htmlSelectionTest.selectedQuote()?.trim())).toBe("favored");
-	await expect(page.locator("#toolbar")).toBeHidden();
+	await expect(page.locator("#toolbar")).toBeVisible();
 
 	await page.frameLocator("iframe").locator("#unlinked").dblclick();
 	await expect(page.locator("#toolbar")).toBeVisible();
@@ -280,11 +283,11 @@ test("backlink double-click keeps the selection palette hidden without losing th
 });
 
 for (const external of [false, true]) {
-test(`selection in a script-disabled ${external ? "external" : "vault"} snapshot shows the palette and copies an annotation link`, async ({ page }) => {
+test(`selection in a script-disabled ${external ? "external" : "vault"} snapshot enables the top toolbar copy action`, async ({ page }) => {
 	await page.setContent(`
 		<div id="view" style="position:relative">
 			<iframe sandbox="allow-same-origin"></iframe>
-			<div id="toolbar" style="display:none;position:absolute"><button>Green</button></div>
+			<div id="toolbar"><button class="copy-link">Copy link</button></div>
 		</div>
 	`);
 	await page.evaluate(() => {
@@ -310,8 +313,8 @@ test(`selection in a script-disabled ${external ? "external" : "vault"} snapshot
 		doc.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
 	}, external);
 
-	await expect(page.locator("#toolbar")).toBeVisible({ timeout: 2000 });
-	await page.getByRole("button", { name: "Green" }).click();
+	await expect(page.locator(".copy-link")).not.toBeDisabled({ timeout: 2000 });
+	await page.getByRole("button", { name: "Copy link" }).click();
 	await expect.poll(() => page.evaluate(() => window.htmlSelectionTest.copied))
 		.toContain(external ? "obsidian://html-plus-plus?" : "[[example.html#hl=7");
 	if (external) {

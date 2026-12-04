@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createSandboxedDocumentHtml } from "../../src/view/sandbox";
 import { removeObscuringImagePlaceholders } from "../../src/capture-image-placeholders";
+import { patchNewHighlight } from "../../src/view/annotation-patches";
 
 describe("HTML++ sandbox document preparation", () => {
 	it("blocks scripts and remote resources while resolving local sibling assets", () => {
@@ -65,7 +66,7 @@ describe("HTML++ sandbox document preparation", () => {
 			.toContain("max-width: 100%");
 	});
 
-	it("suppresses standalone JavaScript warnings without removing fallback content", () => {
+	it("hides standalone JavaScript warnings without removing fallback content", () => {
 		const source = `<html><body>
 			<noscript><style>#nojs-banner { position: fixed }</style><div id="nojs-banner">This site requires JavaScript to run correctly. Please <a href="https://example.com">turn on JavaScript</a> or unblock scripts</div></noscript>
 			<noscript><p>Please enable JavaScript to view this page.</p></noscript>
@@ -76,25 +77,39 @@ describe("HTML++ sandbox document preparation", () => {
 		const html = createSandboxedDocumentHtml(source, "page.html", window.DOMParser, () => null);
 		const parsed = new DOMParser().parseFromString(html ?? "", "text/html");
 
-		expect(parsed.querySelector("#nojs-banner")).toBeNull();
-		expect(parsed.querySelectorAll("noscript")).toHaveLength(2);
+		expect(parsed.querySelectorAll("noscript")).toHaveLength(4);
+		expect(parsed.querySelector("noscript")?.hasAttribute("data-hpp-sandbox-hidden")).toBe(true);
 		expect(parsed.body.textContent).toContain("Article fallback content.");
 		expect(parsed.querySelector("noscript img")).not.toBeNull();
 		expect(parsed.body.textContent).toContain("Article content.");
+		expect(parsed.querySelector("style[data-hpp-sandbox-hidden-style]")?.textContent)
+			.toContain("[data-hpp-sandbox-hidden] { display: none !important; }");
 		expect(parsed.querySelector<HTMLMetaElement>('meta[http-equiv="Content-Security-Policy"]')?.content)
 			.toContain("script-src 'none'");
 	});
 
-	it("removes an unavailable-image overlay only when an embedded sibling exists", () => {
+	it("hides an unavailable-image overlay only when an embedded sibling exists", () => {
 		const html = createSandboxedDocumentHtml(`<html><body>
 			<div><img id="overlay" class="hide-when-no-script" aria-label="image unavailable"><img srcset="data:image/webp;base64,AAAA 1x"></div>
 			<div><img id="keep" class="hide-when-no-script" aria-label="image unavailable"><img src="https://example.com/image.jpg"></div>
 			<div><img id="keep-placeholder" class="hide-when-no-script" aria-label="image unavailable" src="data:image/svg+xml,placeholder"><img class="hide-when-no-script" aria-label="image unavailable" src="data:image/svg+xml,placeholder"></div>
 		</body></html>`, "page.html", window.DOMParser, () => null);
 		const parsed = new DOMParser().parseFromString(html ?? "", "text/html");
-		expect(parsed.querySelector("#overlay")).toBeNull();
+		expect(parsed.querySelector("#overlay")?.hasAttribute("data-hpp-sandbox-hidden")).toBe(true);
 		expect(parsed.querySelector("#keep")).not.toBeNull();
 		expect(parsed.querySelector("#keep-placeholder")).not.toBeNull();
+	});
+
+	it("maps a selection after the display copy suppresses warning and image nodes", () => {
+		const source = '<html><head></head><body><noscript>This site requires JavaScript to run.</noscript><div>' +
+			'<img class="hide-when-no-script" aria-label="image unavailable">' +
+			'<img src="data:image/png;base64,AAAA"><p>Highlight this text</p></div></body></html>';
+		const html = createSandboxedDocumentHtml(source, "page.html", window.DOMParser, () => null);
+		const display = new DOMParser().parseFromString(html ?? "", "text/html");
+		const range = display.createRange();
+		range.selectNodeContents(display.querySelector("p")!.firstChild!);
+
+		expect(() => patchNewHighlight(source, range, "blue")).not.toThrow();
 	});
 
 	it("removes only the overlay bytes from captured HTML", () => {

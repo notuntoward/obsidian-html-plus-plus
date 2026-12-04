@@ -61,6 +61,7 @@
 .hpp-view {
 	container-type: inline-size;
 	display: flex;
+	flex-direction: column;
 	height: 100%;
 	min-height: 0;
 	position: relative;
@@ -95,7 +96,7 @@
 .hpp-document {
 	display: flex;
 	flex: 1 1 auto;
-	height: 100%;
+	height: auto;
 	min-height: 0;
 	min-width: 0;
 	position: relative;
@@ -108,10 +109,6 @@
 
 .hpp-view > .incsearch-widget-obsidian {
 	margin-inline: 0;
-}
-
-.hpp-document:has(.incsearch-widget) .hpp-editor-bar {
-	display: none;
 }
 
 .hpp-annotation-sidebar {
@@ -206,7 +203,6 @@
 	white-space: normal;
 }
 
-.hpp-sidebar-open .hpp-editor-bar,
 .hpp-sidebar-open .hpp-find-bar {
 	right: calc(min(20rem, 45%) + var(--size-4-2));
 }
@@ -414,25 +410,42 @@
 	}
 }
 
-.hpp-editor-bar {
+.hpp-top-toolbar {
 	align-items: center;
 	background: var(--background-secondary);
 	border: 1px solid var(--background-modifier-border);
 	border-radius: var(--radius-m);
-	box-shadow: var(--shadow-s);
 	display: flex;
 	gap: var(--size-2-1);
+	margin: var(--size-4-1) var(--size-4-2) 0;
 	padding: var(--size-2-1);
-	position: absolute;
-	right: var(--size-4-2);
-	top: var(--size-4-2);
-	z-index: var(--layer-popover);
+	width: fit-content;
+	max-width: calc(100% - var(--size-4-4));
 }
 
-.hpp-editor-bar button {
+.hpp-top-toolbar button {
 	min-width: 0;
 	overflow-wrap: anywhere;
 	white-space: normal;
+}
+
+.hpp-top-overflow {
+	display: none;
+}
+
+@container (max-width: 22rem) {
+	.hpp-top-toolbar {
+		width: calc(100% - var(--size-4-4));
+	}
+
+	.hpp-top-toolbar .hpp-top-secondary {
+		display: none;
+	}
+
+	.hpp-top-overflow {
+		display: inline-flex;
+		margin-inline-start: auto;
+	}
 }
 
 .hpp-draft-recovery p {

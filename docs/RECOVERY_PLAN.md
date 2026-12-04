@@ -592,8 +592,10 @@ preparation for Phase 11 on 2026-12-03; Phase 10c is accepted.
 
 #### Phase 11 — Minimal top bar
 
-**Status:** next phase, ready for a new session. No toolbar implementation is
-included in the Phase 10c/procedure publication.
+**Status:** interim implementation accepted. The persistent top bar has been
+implemented with Pointer, Highlight, Add note, Copy link and narrow-width
+overflow. Selection-dependent controls stay visually active instead of appearing
+disabled. The user accepted the pass and deferred a larger redesign.
 
 Replace the floating in-document editor controls with a thin toolbar that
 does not cover page content. Verify PDF++ as a reference, and also look at

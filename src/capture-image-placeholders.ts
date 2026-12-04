@@ -14,6 +14,26 @@ function isEmbeddedImage(element: Element): boolean {
 	return /^data:image\//i.test(attribute(element, "src") || attribute(element, "srcset"));
 }
 
+function isEmbeddedDomImage(element: globalThis.Element): boolean {
+	if (element.localName !== "img") return false;
+	if (element.getAttribute("aria-label") === "image unavailable" &&
+		element.classList.contains("hide-when-no-script")) return false;
+	return /^data:image\//i.test(element.getAttribute("src") || element.getAttribute("srcset") || "");
+}
+
+export function hideObscuringImagePlaceholders(doc: Document): void {
+	for (const placeholder of Array.from(doc.querySelectorAll<HTMLImageElement>(
+		'img.hide-when-no-script[aria-label="image unavailable"]',
+	))) {
+		const siblings = Array.from(placeholder.parentElement?.children ?? []);
+		const hasEmbeddedImage = siblings.some((sibling) =>
+			sibling !== placeholder && (isEmbeddedDomImage(sibling) ||
+				(sibling.localName === "picture" && Array.from(sibling.children).some(isEmbeddedDomImage))),
+		);
+		if (hasEmbeddedImage) placeholder.setAttribute("data-hpp-sandbox-hidden", "");
+	}
+}
+
 export function removeObscuringImagePlaceholders(source: string): string {
 	if (!source.includes("hide-when-no-script")) return source;
 	const doc = parse(source, { sourceCodeLocationInfo: true });

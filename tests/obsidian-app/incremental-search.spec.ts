@@ -47,9 +47,9 @@ for (const mode of ["compact", "obsidian"] as const) {
 		if (mode === "obsidian") {
 			const bar = await page.locator(".incsearch-widget").boundingBox();
 			expect(box!.y).toBeGreaterThanOrEqual(bar!.y + bar!.height);
-			const editor = await page.locator(".hpp-editor-bar").boundingBox();
-			expect(editor!.y).toBeGreaterThanOrEqual(bar!.y + bar!.height);
-		} else await expect(page.locator(".hpp-editor-bar")).toBeHidden();
+			const toolbar = await page.locator(".hpp-top-toolbar").boundingBox();
+			expect(toolbar!.y).toBeGreaterThanOrEqual(bar!.y + bar!.height);
+		} else await expect(page.locator(".hpp-top-toolbar")).toBeVisible();
 		const anchors: number[] = [];
 		const scroll: number[] = [];
 		for (const text of ["p", "pr", "prog", "progress"]) {
@@ -80,8 +80,8 @@ for (const mode of ["compact", "obsidian"] as const) {
 			expect(narrowFrame!.y + narrowFrame!.height).toBeLessThanOrEqual(narrow!.y + narrow!.height);
 			if (mode === "obsidian") {
 				const bar = await page.locator(".incsearch-widget").boundingBox();
-				const editor = await page.locator(".hpp-editor-bar").boundingBox();
-				expect(editor!.y).toBeGreaterThanOrEqual(bar!.y + bar!.height);
+				const toolbar = await page.locator(".hpp-top-toolbar").boundingBox();
+				expect(toolbar!.y).toBeGreaterThanOrEqual(bar!.y + bar!.height);
 			}
 			await view.screenshot({ path: testInfo.outputPath(`${mode}-html-search-narrow.png`) });
 		} finally {

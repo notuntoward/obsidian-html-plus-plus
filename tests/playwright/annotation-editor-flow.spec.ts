@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { buildSync } from "esbuild";
 
 declare global {
@@ -8,6 +8,9 @@ declare global {
 		htmlEditorFlow: {
 			source: string;
 			mount(frame: HTMLIFrameElement, source: string): void;
+			sandbox(source: string): string;
+			initializeHighlightControls(): void;
+			selectedText(): string;
 			addHighlight(): Promise<void>;
 			highlightSelection(): Promise<void>;
 			addNote(): Promise<void>;
@@ -41,6 +44,7 @@ const viewSource = readFileSync(viewPath, "utf8");
 const bundle = buildSync({
 	stdin: {
 		contents: `${viewSource}
+			import { createSandboxedDocumentHtml } from "./sandbox";
 			const state = {
 				source: "",
 				view: null,
@@ -96,6 +100,11 @@ const bundle = buildSync({
 					});
 				},
 				capacityResult() { return state.capacityOutcome; },
+				sandbox(source) {
+					const html = createSandboxedDocumentHtml(source, "test.html", window.DOMParser, () => null);
+					if (html === null) throw new Error("The test snapshot cannot be sandboxed.");
+					return html;
+				},
 				mount(frame, source) {
 					state.source = source;
 					const file = { path: "test.html", basename: "test", stat: { size: source.length } };
@@ -124,6 +133,7 @@ const bundle = buildSync({
 					};
 					const view = new HtmlPlusPlusView({ app }, { settings: { linkTemplate: "{{link}}", debugLogging: false } });
 					state.view = view;
+					app.workspace = { getActiveViewOfType: () => view };
 					view.frame = frame;
 					view.file = file;
 					view.sourceHtml = source;
@@ -136,6 +146,13 @@ const bundle = buildSync({
 					frame.addEventListener("load", () => view.onFrameLoad());
 					view.onFrameLoad();
 				},
+				initializeHighlightControls() {
+					state.view.contentEl = document.body;
+					state.view.containerEl = document.body;
+					state.view.toolbar.className = "hpp-top-toolbar";
+					state.view["createHighlightControls"]();
+				},
+				selectedText() { return state.view.selectedRange?.toString() ?? ""; },
 				async addHighlight() {
 					const doc = state.view.frame.contentDocument;
 					const p = doc.querySelectorAll("p")[1];
@@ -208,6 +225,97 @@ const bundle = buildSync({
 	format: "iife",
 	write: false,
 }).outputFiles[0].text;
+
+async function mountHighlightFixture(page: Page, source: string, useSandbox = false): Promise<void> {
+	await page.setContent('<style>iframe { display: block; width: 600px; height: 320px; border: 0; }</style><iframe sandbox="allow-same-origin"></iframe>');
+	await page.evaluate(() => {
+		Reflect.set(HTMLElement.prototype, "hide", function (this: HTMLElement) { this.style.display = "none"; });
+		Reflect.set(HTMLElement.prototype, "show", function (this: HTMLElement) { this.style.removeProperty("display"); });
+		Reflect.set(HTMLElement.prototype, "empty", function (this: HTMLElement) { this.replaceChildren(); });
+		Reflect.set(HTMLElement.prototype, "addClass", function (this: HTMLElement, name: string) { this.classList.add(name); });
+		Reflect.set(HTMLElement.prototype, "createEl", function (
+			this: HTMLElement,
+			tag: string,
+			options: { text?: string; cls?: string; attr?: Record<string, string> } = {},
+		) {
+			const element = this.ownerDocument.createElement(tag);
+			if (options.text) element.textContent = options.text;
+			if (options.cls) element.className = options.cls;
+			for (const [name, value] of Object.entries(options.attr ?? {})) element.setAttribute(name, value);
+			this.append(element);
+			return element;
+		});
+		Reflect.set(HTMLElement.prototype, "createDiv", function (
+			this: HTMLElement,
+			options: { cls?: string; attr?: Record<string, string> } = {},
+		) {
+			const element = this.ownerDocument.createElement("div");
+			if (options.cls) element.className = options.cls;
+			for (const [name, value] of Object.entries(options.attr ?? {})) element.setAttribute(name, value);
+			this.append(element);
+			return element;
+		});
+	});
+	await page.addStyleTag({ path: path.resolve("styles.css") });
+	await page.addScriptTag({ content: bundle });
+	const iframe = page.locator("iframe");
+	const displaySource = useSandbox
+		? await page.evaluate((html) => window.htmlEditorFlow.sandbox(html), source)
+		: source;
+	await iframe.evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, displaySource);
+	await page.frameLocator("iframe").locator("body").waitFor();
+	await iframe.evaluate((frame, html) => {
+		window.htmlEditorFlow.mount(frame as HTMLIFrameElement, html);
+	}, source);
+	await page.evaluate(() => window.htmlEditorFlow.initializeHighlightControls());
+}
+
+async function simulateSnapshotTextDrag(page: Page): Promise<void> {
+	await page.frameLocator("iframe").locator("span").evaluate((element) => {
+		const doc = element.ownerDocument;
+		const selection = doc.defaultView!.getSelection()!;
+		const text = element.firstChild!;
+		const range = doc.createRange();
+		element.dispatchEvent(new (doc.defaultView!.PointerEvent)("pointerdown", {
+			bubbles: true, button: 0, buttons: 1, clientX: 1, clientY: 1, pointerId: 1,
+		}));
+		element.dispatchEvent(new (doc.defaultView!.PointerEvent)("pointermove", {
+			bubbles: true, button: 0, buttons: 1, clientX: 10, clientY: 1, pointerId: 1,
+		}));
+		range.setStart(text, 0);
+		range.setEnd(text, text.textContent!.length);
+		selection.removeAllRanges();
+		selection.addRange(range);
+		doc.dispatchEvent(new (doc.defaultView!.MouseEvent)("mouseup", { bubbles: true, cancelable: true, button: 0 }));
+	});
+}
+
+test("selecting text opens the color picker and saves the chosen highlight", async ({ page }) => {
+	const source = '<html><head></head><body><noscript>This site requires JavaScript to run.</noscript><div>' +
+		'<img class="hide-when-no-script" aria-label="image unavailable">' +
+		'<img src="data:image/png;base64,AAAA"><p><span>Select me to color it</span></p></div></body></html>';
+	await mountHighlightFixture(page, source, true);
+	await simulateSnapshotTextDrag(page);
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.selectedText()))
+		.toBe("Select me to color it");
+	await expect(page.locator(".hpp-highlight-picker")).toBeVisible();
+	await page.getByRole("button", { name: "Highlight blue" }).click();
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source))
+		.toContain("single-file-highlight-blue");
+	await expect(page.locator(".hpp-highlight-picker")).toBeHidden();
+});
+
+test("toolbar highlight mode applies the active color after a completed selection", async ({ page }) => {
+	await mountHighlightFixture(page, "<html><head></head><body><p><span>Drag to highlight</span></p></body></html>");
+	const highlightButton = page.getByRole("button", { name: "Highlight selected text" });
+	await highlightButton.click();
+	await expect(highlightButton).toHaveAttribute("aria-pressed", "true");
+	await expect(highlightButton).toHaveAttribute("title", /Drag at least 3 px to highlight/);
+	await simulateSnapshotTextDrag(page);
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source))
+		.toContain("single-file-highlight-yellow");
+	await expect(highlightButton).toHaveAttribute("aria-pressed", "true");
+});
 
 test("new notes appear in the visible viewport and use SingleFile's collapse controls", async ({ page }) => {
 	await page.setContent('<style>iframe { width: 100%; height: 360px; border: 0; }</style><iframe sandbox="allow-same-origin"></iframe>');

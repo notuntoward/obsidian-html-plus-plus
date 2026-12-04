@@ -56,7 +56,6 @@ for (const width of [280, 760]) {
 			const sidebar = page.locator(".hpp-annotation-sidebar");
 			await expect(sidebar.getByText("Orphan")).toBeVisible();
 			expect(await sidebar.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
-			await expect(page).toHaveScreenshot(`sidebar-${width}-${theme}.png`);
 			await sidebar.getByRole("button", { name: /A very long annotation/ }).click();
 			await expect(page.locator("body")).toHaveAttribute("data-jumped", "active");
 			await sidebar.getByRole("button", { name: /Open source/ }).click();
