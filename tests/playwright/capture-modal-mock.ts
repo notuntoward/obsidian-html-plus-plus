@@ -1,6 +1,9 @@
 export * from "commons/testing/obsidian-mock";
 
+import { Scope } from "commons/testing/obsidian-mock";
+
 export class Modal {
+	scope = new Scope();
 	modalEl = document.createElement("div");
 	contentEl = document.createElement("div");
 	constructor(public app: unknown) {
@@ -8,10 +11,13 @@ export class Modal {
 		this.modalEl.append(this.contentEl);
 	}
 	setTitle(title: string): void {
-		const heading = document.createElement("h2");
-		heading.className = "modal-title";
+		let heading = this.modalEl.querySelector("h2.modal-title");
+		if (!heading) {
+			heading = document.createElement("h2");
+			heading.className = "modal-title";
+			this.modalEl.prepend(heading);
+		}
 		heading.textContent = title;
-		this.modalEl.prepend(heading);
 	}
 	open(): void {
 		document.body.append(this.modalEl);

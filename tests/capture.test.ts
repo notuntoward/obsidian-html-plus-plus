@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { filenameFromTitle, getAvailableCapturePath, parseCaptureUrl, prepareCapture, type CaptureWindow } from "../src/capture";
+import { filenameFromTitle, getAvailableCapturePath, parseCaptureUrl, prepareCapture, revealInFileManager, type CaptureWindow } from "../src/capture";
+import { win32 } from "node:path";
 import { App } from "obsidian";
 import { waitForRenderedPage } from "../src/capture-ready";
 import { readCaptureTitle } from "../src/capture-title";
@@ -77,6 +78,52 @@ describe("rendered capture readiness", () => {
 });
 
 describe("capture inputs", () => {
+	it("passes a native absolute Windows path to the system file manager", async () => {
+		const showItemInFolder = vi.fn();
+		const require = vi.fn((name: string) => {
+			if (name === "electron") return { shell: { showItemInFolder } };
+			if (name === "path") return win32;
+			throw new Error(`Unexpected module: ${name}`);
+		});
+		const win = Object.assign(window, { require });
+		try {
+			await revealInFileManager(win, "C:/Vault/HTML++ Captures/An article.html");
+			expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith("C:\\Vault\\HTML++ Captures\\An article.html");
+		} finally {
+			Reflect.deleteProperty(window, "require");
+		}
+	});
+
+	it("reveals through the main-process shell like Obsidian's own file explorer", async () => {
+		const rendererReveal = vi.fn();
+		const mainReveal = vi.fn();
+		const win = Object.assign(window, {
+			require: (name: string) => name === "path" ? win32
+				: { shell: { showItemInFolder: rendererReveal }, remote: { shell: { showItemInFolder: mainReveal } } },
+		});
+		try {
+			await revealInFileManager(win, "C:\\Vault\\HTML++ Captures\\An article.html");
+			expect(mainReveal).toHaveBeenCalledExactlyOnceWith("C:\\Vault\\HTML++ Captures\\An article.html");
+			expect(rendererReveal).not.toHaveBeenCalled();
+		} finally {
+			Reflect.deleteProperty(window, "require");
+		}
+	});
+
+	it("refuses a relative file-manager path instead of silently doing nothing", async () => {
+		const showItemInFolder = vi.fn();
+		const win = Object.assign(window, {
+			require: (name: string) => name === "path" ? win32 : { shell: { showItemInFolder } },
+		});
+		try {
+			await expect(revealInFileManager(win, "HTML++ Captures/An article.html"))
+				.rejects.toThrow("no absolute filesystem path");
+			expect(showItemInFolder).not.toHaveBeenCalled();
+		} finally {
+			Reflect.deleteProperty(window, "require");
+		}
+	});
+
 	it("accepts only whole HTTP or HTTPS URLs, not clipboard text", () => {
 		expect(parseCaptureUrl(" https://example.com/page ")?.href).toBe("https://example.com/page");
 		expect(parseCaptureUrl("www.nytimes.com")?.href).toBe("https://www.nytimes.com/");

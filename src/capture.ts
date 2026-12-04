@@ -1,5 +1,5 @@
-import { ButtonComponent, Modal, normalizePath, setIcon, type App } from "obsidian";
-import { applyModalAppearance, renderKeyHints } from "commons/modal";
+import { ButtonComponent, Modal, Notice, normalizePath, setIcon, type App } from "obsidian";
+import { applyModalAppearance, registerModalTabNavigation, renderKeyHints } from "commons/modal";
 import { ValuePicker } from "commons/properties";
 import { normalizeUrl } from "commons/links";
 import { CAPTURE_DIAGNOSTIC_PREFIX, recordCaptureDiagnostic } from "./capture-diagnostics";
@@ -25,6 +25,13 @@ export interface CaptureRequest {
 	folder: string;
 	filename: string;
 	content: string;
+}
+
+export interface SavedCapture {
+	filename: string;
+	folder: string;
+	open: () => Promise<void>;
+	reveal: () => Promise<void>;
 }
 
 declare const __HPP_CAPTURE_BUNDLE__: string;
@@ -70,7 +77,8 @@ export function getFullCapturePath(app: App, vaultPath: string): string {
 	const adapter = app.vault.adapter as unknown as {
 		getFullPath?: (normalizedPath: string) => string;
 	};
-	return adapter.getFullPath?.(vaultPath) ?? vaultPath;
+	if (!adapter.getFullPath) throw new Error("The vault does not expose a local filesystem path.");
+	return adapter.getFullPath(vaultPath);
 }
 
 export function getActiveWebviewUrl(win: Window): string {
@@ -127,6 +135,7 @@ export class CaptureUrlModal extends Modal {
 	private preparing = false;
 	private acceptWhenReady = false;
 	private saveButton: ButtonComponent | null = null;
+	private saving = false;
 
 	constructor(
 		app: App,
@@ -135,7 +144,7 @@ export class CaptureUrlModal extends Modal {
 		private defaultFolder: string,
 		private autoPrepare: boolean,
 		private startCapture: (url: string) => CaptureSession,
-		private resolve: (request: CaptureRequest | null) => void,
+		private saveCapture: (request: CaptureRequest) => Promise<SavedCapture>,
 	) {
 		super(app);
 		this.setTitle("Save web page as HTML");
@@ -144,6 +153,7 @@ export class CaptureUrlModal extends Modal {
 
 	onOpen(): void {
 		applyModalAppearance(this, { size: "standard" });
+		registerModalTabNavigation(this);
 		const field = (label: string): HTMLElement => {
 			const row = this.contentEl.createDiv({ cls: "commons-modal-field" });
 			row.createEl("label", { text: label });
@@ -187,7 +197,7 @@ export class CaptureUrlModal extends Modal {
 			if (event.target !== this.urlInput && event.target !== this.filenameInput &&
 				event.target !== this.folderPicker?.inputEl) return;
 			event.preventDefault();
-			this.submit();
+			void this.submit();
 		});
 		this.errorEl = this.contentEl.createDiv({ cls: "commons-modal-error" });
 		this.errorEl.setAttribute("role", "alert");
@@ -203,7 +213,9 @@ export class CaptureUrlModal extends Modal {
 				this.scheduleTitle(true);
 			});
 		}
-		this.saveButton = new ButtonComponent(actions).setCta().setButtonText("Save").onClick(() => this.submit());
+		this.saveButton = new ButtonComponent(actions).setCta().setButtonText("Save").onClick(() => {
+			void this.submit();
+		});
 		renderKeyHints(this.contentEl.createDiv(), [[
 			{ key: "Tab", action: "next control" },
 			{ key: "Enter", action: "save or select folder" },
@@ -235,6 +247,7 @@ export class CaptureUrlModal extends Modal {
 	private scheduleTitle(explicit = false): void {
 		const win = this.contentEl.ownerDocument.defaultView;
 		if (!win) return;
+		const cancelledPendingSave = this.acceptWhenReady;
 		if (this.titleTimer !== null) win.clearTimeout(this.titleTimer);
 		this.titleTimer = null;
 		if (this.session) void this.session.cancel();
@@ -246,24 +259,38 @@ export class CaptureUrlModal extends Modal {
 		const request = ++this.titleRequest;
 		const url = parseCaptureUrl(this.urlInput?.value ?? "");
 		if (!this.filenameEdited && this.filenameInput) this.filenameInput.value = "";
-		this.setStatus("idle");
-		if (!url || (!this.autoPrepare && !explicit)) return;
-		this.setStatus("loading", "Preparing page for capture...");
+		if (!url) {
+			this.setStatus(cancelledPendingSave ? "error" : "idle", cancelledPendingSave
+				? "URL changed. Enter a valid URL, then prepare and save again."
+				: "");
+			return;
+		}
+		if (!this.autoPrepare && !explicit) {
+			this.setStatus(cancelledPendingSave ? "error" : "idle", cancelledPendingSave
+				? "URL changed. Press Prepare, then Save again."
+				: "");
+			return;
+		}
+		this.setStatus("loading", cancelledPendingSave
+			? "URL changed. Preparing the new page..."
+			: "Preparing page for capture...");
 		if (explicit) {
-			void this.loadTitle(url.href, request);
+			void this.loadTitle(url.href, request, cancelledPendingSave);
 			return;
 		}
 		this.titleTimer = win.setTimeout(() => {
 			this.titleTimer = null;
-			void this.loadTitle(url.href, request);
+			void this.loadTitle(url.href, request, cancelledPendingSave);
 		}, 500);
 	}
 
-	private async loadTitle(url: string, request: number): Promise<void> {
+	private async loadTitle(url: string, request: number, cancelledPendingSave = false): Promise<void> {
 		this.preparing = true;
 		this.setStatus("loading", this.acceptWhenReady
 			? "Preparing page for capture... Will save when ready."
-			: "Preparing page for capture...");
+			: cancelledPendingSave
+				? "URL changed. Preparing the new page..."
+				: "Preparing page for capture...");
 		try {
 			const session = this.startCapture(url);
 			this.session = session;
@@ -274,10 +301,14 @@ export class CaptureUrlModal extends Modal {
 			this.prepared = prepared;
 			const filename = filenameFromTitle(prepared.title) || filenameFromTitle(new URL(url).hostname);
 			if (!this.filenameEdited && this.filenameInput) this.filenameInput.value = filename;
-			this.setStatus("ready", prepared.title ? "Page ready to save." : "No page title found; review the suggested filename.");
+			this.setStatus("ready", cancelledPendingSave
+				? "Page ready. Press Save again to capture the changed URL."
+				: prepared.title
+					? "Page ready to save."
+					: "No page title found; review the suggested filename.");
 			if (this.acceptWhenReady) {
 				this.acceptWhenReady = false;
-				this.submit();
+				void this.submit();
 			}
 		} catch (error) {
 			if (this.closed || request !== this.titleRequest) return;
@@ -296,10 +327,11 @@ export class CaptureUrlModal extends Modal {
 		if (this.session) void this.session.cancel();
 		this.prepared = null;
 		this.folderPicker?.destroy();
-		this.resolve(null);
+		this.folderPicker = null;
 	}
 
-	private submit(): void {
+	private async submit(): Promise<void> {
+		if (this.saving) return;
 		const url = parseCaptureUrl(this.urlInput?.value ?? "");
 		const folderInput = (this.folderPicker?.inputEl.value ?? "").trim().replace(/\\/g, "/");
 		const filenameInput = (this.filenameInput?.value ?? "").trim();
@@ -324,14 +356,78 @@ export class CaptureUrlModal extends Modal {
 			return;
 		}
 		const folder = folderInput.replace(/^\/+|\/+$/g, "");
-		this.resolve({
+		const request = {
 			url: url.href,
 			folder: folder ? normalizePath(folder) : "",
 			filename: /\.html$/i.test(filenameInput) ? filenameInput : `${filenameInput}.html`,
 			content: this.prepared.content,
+		};
+		this.saving = true;
+		this.saveButton?.setButtonText("Saving...");
+		this.contentEl.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button")
+			.forEach((control) => { control.disabled = true; });
+		this.setStatus("loading", "Saving page to your vault...");
+		this.clearError();
+		try {
+			const saved = await this.saveCapture(request);
+			if (this.closed) {
+				new Notice(`Saved ${saved.filename}.`, 10_000);
+				return;
+			}
+			this.showSaved(saved);
+		} catch (error) {
+			if (this.closed) {
+				new Notice("HTML++ could not save the capture: " + String(error), 0);
+				return;
+			}
+			this.saving = false;
+			this.saveButton?.setButtonText("Save");
+			this.contentEl.querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button")
+				.forEach((control) => { control.disabled = false; });
+			this.setStatus("ready", "Page ready to save.");
+			if (this.errorEl) this.errorEl.textContent = "Could not save the page: " + String(error);
+		}
+	}
+
+	private showSaved(saved: SavedCapture): void {
+		this.folderPicker?.destroy();
+		this.folderPicker = null;
+		this.contentEl.replaceChildren();
+		this.setTitle("Page saved");
+		const summary = this.contentEl.createDiv({ cls: "hpp-capture-saved" });
+		const status = summary.createDiv({ cls: "hpp-capture-saved-status", text: "Saved to your vault" });
+		status.setAttribute("role", "status");
+		const details = summary.createEl("dl", { cls: "hpp-capture-saved-details" });
+		details.createEl("dt", { text: "Filename" });
+		details.createEl("dd", { cls: "hpp-capture-saved-value", text: saved.filename });
+		details.createEl("dt", { text: "Folder" });
+		details.createEl("dd", {
+			cls: "hpp-capture-saved-value",
+			text: saved.folder || "Vault root",
 		});
-		this.resolve = () => {};
-		this.close();
+		const actions = this.contentEl.createDiv({ cls: "commons-modal-actions" });
+		new ButtonComponent(actions).setButtonText("Done").onClick(() => this.close());
+		const reveal = new ButtonComponent(actions).setButtonText("Show in folder").onClick(() => {
+			void this.runSavedAction(saved.reveal, "HTML++ could not reveal the capture.");
+		});
+		reveal.buttonEl.title = "Show the saved file in your system file manager";
+		new ButtonComponent(actions).setCta().setButtonText("Open").onClick(() => {
+			void this.runSavedAction(saved.open, "HTML++ could not open the saved capture.", true);
+		});
+		this.contentEl.querySelector<HTMLButtonElement>("button.mod-cta")?.focus();
+	}
+
+	private async runSavedAction(
+		action: () => Promise<void>,
+		errorMessage: string,
+		closeOnSuccess = false,
+	): Promise<void> {
+		try {
+			await action();
+			if (closeOnSuccess) this.close();
+		} catch (error) {
+			new Notice(errorMessage + " " + String(error));
+		}
 	}
 }
 
@@ -353,6 +449,8 @@ export function prepareCapture(win: CaptureWindow, url: string): CaptureSession 
 		}>;
 	};
 	webview.classList.add("hpp-capture-webview");
+	webview.tabIndex = -1;
+	webview.setAttribute("aria-hidden", "true");
 	webview.setAttribute("partition", "inmemory:html-plus-plus-capture");
 	webview.setAttribute("webpreferences", "nodeIntegration=no,contextIsolation=yes,backgroundThrottling=no");
 	webview.addEventListener("console-message", (event) => {
@@ -473,17 +571,17 @@ export function prepareCapture(win: CaptureWindow, url: string): CaptureSession 
 }
 
 export async function revealInFileManager(win: CaptureWindow, fullPath: string): Promise<void> {
-	let shell: { showItemInFolder?: (path: string) => void } | undefined;
-	try {
-		const electron = win.require?.("electron") as {
-			shell?: { showItemInFolder?: (path: string) => void };
-		} | undefined;
-		shell = electron?.shell;
-	} catch {
-		shell = undefined;
-	}
+	type Shell = { showItemInFolder?: (path: string) => void };
+	const electron = win.require?.("electron") as { shell?: Shell; remote?: { shell?: Shell } } | undefined;
+	// Obsidian reveals files through the main-process shell; the renderer shell can silently do nothing on Windows.
+	const shell = electron?.remote?.shell?.showItemInFolder ? electron.remote.shell : electron?.shell;
 	if (!shell?.showItemInFolder) {
 		throw new Error("Electron file-manager integration is unavailable.");
 	}
-	shell.showItemInFolder(fullPath);
+	const nativePath = win.require?.("path") as Pick<typeof import("node:path"), "normalize" | "isAbsolute"> | undefined;
+	if (!nativePath?.normalize || !nativePath.isAbsolute) {
+		throw new Error("Native filesystem path handling is unavailable.");
+	}
+	if (!nativePath.isAbsolute(fullPath)) throw new Error("The saved capture has no absolute filesystem path.");
+	shell.showItemInFolder(nativePath.normalize(fullPath));
 }

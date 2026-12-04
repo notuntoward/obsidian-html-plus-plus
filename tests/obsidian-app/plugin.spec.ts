@@ -388,6 +388,49 @@ test("capture settings persist and configure preparation and the default folder"
 	}, PLUGIN_ID);
 });
 
+test("capture preparation keeps Tab focus on visible modal controls", async () => {
+	await run.page.evaluate((id) => {
+		const app = (window as any).app;
+		app.plugins.plugins[id].settings.autoPrepareCapture = false;
+		Object.defineProperty(navigator.clipboard, "readText", { configurable: true, value: async () => "" });
+		app.commands.executeCommandById(`${id}:save-web-page-as-html`);
+	}, PLUGIN_ID);
+	let modalPage = run.page;
+	await expect.poll(async () => {
+		for (const page of run.page.context().pages()) {
+			if (await page.getByLabel("Page URL").count()) {
+				modalPage = page;
+				return true;
+			}
+		}
+		return false;
+	}).toBe(true);
+	await modalPage.getByLabel("Page URL").fill(`${captureOrigin}/slow`);
+	await modalPage.getByRole("button", { name: "Prepare" }).click();
+	await expect.poll(() => modalPage.locator("webview.hpp-capture-webview").count()).toBe(1);
+	for (const key of ["Tab", "Shift+Tab"]) {
+		await modalPage.getByRole("button", { name: "Save", exact: true }).focus();
+		for (let index = 0; index < 8; index++) {
+			await modalPage.keyboard.press(key);
+			const focus = await modalPage.evaluate(() => {
+				const active = document.activeElement;
+				const captureModal = document.querySelector('[aria-label="Page URL"]')?.closest(".modal");
+				return {
+					tag: active?.tagName,
+					label: active?.getAttribute("aria-label") ?? active?.textContent?.slice(0, 40),
+					inModal: !!active && !!captureModal?.contains(active),
+					visibleControl: !!active?.matches("button, input, [tabindex='0']") &&
+						!!active.getClientRects().length,
+				};
+			});
+			expect(focus.inModal, `Tab must remain on a visible modal control during capture (${key} ${index}): ${JSON.stringify(focus)}`).toBe(true);
+			expect(focus.visibleControl, `Focused control must be visible: ${JSON.stringify(focus)}`).toBe(true);
+		}
+	}
+	await modalPage.getByRole("button", { name: "Cancel", exact: true }).click();
+	await run.page.evaluate(() => Reflect.deleteProperty(navigator.clipboard, "readText"));
+});
+
 test("capture command separates source, suggested destination, and editable filename", async () => {
 	test.setTimeout(90_000);
 	await run.page.evaluate(async (id) => {
@@ -473,15 +516,31 @@ test("capture command separates source, suggested destination, and editable file
 		() => run.page.evaluate((id) => (window as any).app.plugins.plugins[id].lastCapturedFile?.path ?? null, PLUGIN_ID),
 		{ message: "Capture must register the saved file with Obsidian", timeout: 5000 },
 	).toBe("Articles/Example Domain-2.html");
+	await expect(modalPage.getByRole("status")).toHaveText("Saved to your vault");
+	await expect(modalPage.getByText("Example Domain-2.html", { exact: true })).toBeVisible();
+	await expect(modalPage.getByText("Articles", { exact: true })).toBeVisible();
+	await modalPage.evaluate(() => {
+		const electron = (window as any).require("electron");
+		const shell = electron.remote?.shell ?? electron.shell;
+		const showItemInFolder = shell.showItemInFolder;
+		Reflect.set(window, "__hppRestoreReveal", () => { shell.showItemInFolder = showItemInFolder; });
+		shell.showItemInFolder = (target: string) => { Reflect.set(window, "__hppRevealedPath", target); };
+	});
+	try {
+		await modalPage.getByRole("button", { name: "Show in folder", exact: true }).click();
+		expect(await modalPage.evaluate(() => Reflect.get(window, "__hppRevealedPath")))
+			.toBe(path.join(run.vault, "Articles", "Example Domain-2.html"));
+	} finally {
+		await modalPage.evaluate(() => {
+			Reflect.get(window, "__hppRestoreReveal")();
+			Reflect.deleteProperty(window, "__hppRestoreReveal");
+			Reflect.deleteProperty(window, "__hppRevealedPath");
+		});
+	}
+	await modalPage.getByRole("button", { name: "Open" }).click();
 	await expect.poll(() => run.page.evaluate(() => (window as any).app.workspace.getActiveFile()?.path ?? null)).toBe("Articles/Example Domain-2.html");
 	await expect.poll(() => run.page.evaluate(() => (window as any).app.workspace.getLeavesOfType("html-plus-plus").length)).toBe(beforeTabs + 1);
 	await expect.poll(() => run.page.evaluate(async () => (window as any).app.vault.adapter.exists("Articles/Example Domain-2.md"))).toBe(true);
-	await expect.poll(async () => {
-		for (const page of run.page.context().pages()) {
-			if (await page.getByText("Captured page: Articles/Example Domain-2.html").count()) return true;
-		}
-		return false;
-	}).toBe(true);
 	expect(pageLoads).toBe(1);
 	await run.page.evaluate((id) => {
 		Reflect.deleteProperty(navigator.clipboard, "readText");
@@ -524,6 +583,61 @@ test("choosing a folder cancels an Enter-queued save", async () => {
 	expect(await run.page.evaluate(async () => (window as any).app.vault.adapter.exists("Articles/Slow page.html"))).toBe(false);
 	await modalPage.getByRole("button", { name: "Cancel" }).click();
 	await run.page.evaluate(() => { Reflect.deleteProperty(navigator.clipboard, "readText"); });
+});
+
+test("changing the URL while capture is preparing cancels its queued save", async () => {
+	const previousAutoPrepare = await run.page.evaluate(async (id) => {
+		const app = (window as any).app;
+		if (!app.vault.getAbstractFileByPath("Articles")) await app.vault.createFolder("Articles");
+		const previous = app.plugins.plugins[id].settings.autoPrepareCapture;
+		app.plugins.plugins[id].settings.autoPrepareCapture = true;
+		Object.defineProperty(navigator.clipboard, "readText", { configurable: true, value: async () => "" });
+		app.commands.executeCommandById(`${id}:save-web-page-as-html`);
+		return previous;
+	}, PLUGIN_ID);
+	let modalPage = run.page;
+	await expect.poll(async () => {
+		for (const page of run.page.context().pages()) {
+			if (await page.getByLabel("Page URL").count()) {
+				modalPage = page;
+				return true;
+			}
+		}
+		return false;
+	}).toBe(true);
+	const url = modalPage.getByLabel("Page URL");
+	const folder = modalPage.getByLabel("Destination folder");
+	await modalPage.getByLabel("Filename").fill("URL changed.html");
+	await folder.fill("Art");
+	await modalPage.locator(".suggestion-item").filter({ hasText: "Articles" }).click();
+	await url.fill(`${captureOrigin}/slow`);
+	await url.press("Enter");
+	await expect(modalPage.locator(".hpp-capture-status")).toContainText("Will save when ready");
+	await modalPage.getByRole("button", { name: "Save", exact: true }).focus();
+	await modalPage.keyboard.press("Tab");
+	await expect(url).toBeFocused();
+	await url.fill(`${captureOrigin}/page`);
+	await expect(modalPage.locator(".hpp-capture-status"))
+		.toHaveText("URL changed. Preparing the new page...");
+	await expect(modalPage.locator(".hpp-capture-status"))
+		.toHaveText("Page ready. Press Save again to capture the changed URL.", { timeout: 15_000 });
+	expect(await run.page.evaluate(async () => (window as any).app.vault.adapter.exists("Articles/URL changed.html"))).toBe(false);
+	await modalPage.getByRole("button", { name: "Save", exact: true }).click();
+	await expect(modalPage.locator(".hpp-capture-saved-status")).toHaveText("Saved to your vault");
+	const captured = await run.page.evaluate(async () => {
+		const app = (window as any).app;
+		const file = app.vault.getAbstractFileByPath("Articles/URL changed.html");
+		return file ? await app.vault.cachedRead(file) : "";
+	});
+	expect(captured).toContain("Example Domain");
+	expect(captured).toContain(`href="${captureOrigin}/page"`);
+	expect(captured).toContain("Capture fixture");
+	expect(await run.page.evaluate(async () => (window as any).app.vault.adapter.exists("Articles/Slow page.html"))).toBe(false);
+	await modalPage.getByRole("button", { name: "Done" }).click();
+	await run.page.evaluate(({ id, autoPrepare }) => {
+		(window as any).app.plugins.plugins[id].settings.autoPrepareCapture = autoPrepare;
+		Reflect.deleteProperty(navigator.clipboard, "readText");
+	}, { id: PLUGIN_ID, autoPrepare: previousAutoPrepare });
 });
 
 test("does not overwrite a file created after capture name selection", async () => {
@@ -600,14 +714,27 @@ test("opens a saved capture in a new tab from a pop-out", async () => {
 	if (!popout) throw new Error("The pop-out window did not open.");
 	await popout.bringToFront();
 	await popout.locator(".view-header-title-container").click();
-	await popout.evaluate(async (id) => {
-		await (window as any).app.plugins.plugins[id].captureUrl({
-			url: "https://example.com/", folder: "", filename: "Popout capture.html",
-			content: "<html><body>Popout capture</body></html>",
-		}, window);
-	}, PLUGIN_ID);
+	await popout.evaluate((id) => (window as any).app.commands.executeCommandById(`${id}:save-web-page-as-html`), PLUGIN_ID);
+	let modalPage = popout;
+	await expect.poll(async () => {
+		for (const page of run.page.context().pages()) {
+			if (await page.getByLabel("Page URL").count()) {
+				modalPage = page;
+				return true;
+			}
+		}
+		return false;
+	}).toBe(true);
+	await modalPage.getByLabel("Page URL").fill(`${captureOrigin}/popout`);
+	await modalPage.getByRole("button", { name: "Prepare" }).click();
+	await expect(modalPage.getByLabel("Filename")).toHaveValue("Example Domain.html", { timeout: 20_000 });
+	await modalPage.getByLabel("Filename").fill("Popout capture.html");
+	await modalPage.getByRole("button", { name: "Save" }).click();
+	await expect(modalPage.getByRole("status")).toHaveText("Saved to your vault");
+	await expect(modalPage.getByText("Popout capture.html", { exact: true })).toBeVisible();
+	await modalPage.getByRole("button", { name: "Open" }).click();
 	await expect(popout.frameLocator(".workspace-leaf.mod-active .hpp-view iframe.hpp-frame").locator("body"))
-		.toContainText("Popout capture");
+		.toContainText("Capture fixture");
 	await popout.evaluate(() => (window as any).close());
 });
 

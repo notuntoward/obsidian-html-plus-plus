@@ -1,31 +1,154 @@
 # HTML++ handoff
 
-## Next session: Phase 14 — page cleanup
+## Next stage: Phase 15 linking and copy presets
 
-Phase 13 is accepted. Continue in the original checkout on `commons-adoption`
-and use the [Phase 14 recovery plan](RECOVERY_PLAN.md#phase-14-clean-the-downloaded-page-before-reading)
-and [cleanup design](design/cleanup.png) for the controls and exit criteria.
-No cleanup runtime code is included in this handoff.
+The user confirmed the Phase 14 follow-up works in Obsidian, including the
+folder reveal, cross-row cleanup and toolbar swatches without checkmarks.
+This confirms the reported UX fixes, not interoperability with other apps.
+Before starting Phase 15, run the disposable stock SingleFile open/edit/save
+and Zotero-open round trip on a cleaned snapshot, and record the result.
+Then start with [Phase 15's Copy destination contract](RECOVERY_PLAN.md#phase-15-second-pass-linking-copy-presets-and-keyboard-preview):
+keep copying a saved mark's address distinct from selecting a preset or
+copying a live quote selection. Verify clipboard contents and navigation before
+expanding to presets or automation.
 
-1. Start with **Remove element** on one unambiguous element in a plain snapshot.
-   Extend [shared element targeting](../src/view/element-target.ts), mount the
-   action through the [toolbar registry](../src/view/annotation-toolbar.ts),
-   and put the pure byte patch in `src/view/element-cut-patches.ts`. Show a red
-   named target before clicking; the tool stays armed after a successful cut.
-   Prove unchanged bytes outside the patch, byte-exact undo/redo, and no write
-   on Escape or when the source has changed since preview.
-2. Then add **Keep only this content** with a green target and explicit
-   confirmation. Preview exactly what the edit will remove, including affected
-   annotations and backlinks. Preserve the document shell, needed ancestors,
-   styles and resources. Until an annotated or multi-range edit is proven
-   reversible, refuse it rather than guessing. Test both tools through the wide
-   toolbar and narrow **Clean** menu.
-3. Keep infobar editing separate and defer Revert all. Run the destructive
-   compatibility gate on disposable files: repeated cuts, nested Keep, mixed
-   annotation/cut history, and stock SingleFile open/edit/save plus Zotero open.
-   The Phase 13 green-note confirmation does not cover cleanup.
+## Cross-row cleanup regions and system-folder reveal (2026-12-04)
 
-Keep the Phase 12 Reddit retest below open for Phase 18 sign-off.
+- System-folder reveal now calls the main-process shell
+  (`electron.remote.shell.showItemInFolder`), as Obsidian's own "Show in
+  system explorer" does; the renderer shell call silently did nothing in the
+  user's Obsidian 1.15.1 / Electron 43. A read-only probe showed
+  `adapter.getFullPath` already returns backslash paths, so the earlier
+  separator normalization is defensive only, not the fix. Missing local-path
+  integration and relative paths report an error rather than silently passing
+  an unusable vault-relative path. The receipt tooltip clarifies that this
+  opens the system file manager, not Obsidian's sidebar.
+- Remove previews matching, aligned peripheral cells across nearby grid/flex
+  rows as one enclosing outline, even across content-container boundaries.
+  Selection uses `commons/geometry` directional neighbors; matching row
+  structure, narrow non-overlapping edge columns, alignment and bounded gaps
+  constrain grouping. Article/main cells are excluded. Ctrl+click retains
+  individual-target staging; keyboard refinement opts out of automatic grouping.
+  The existing source-mapped group planner preserves grid slots, annotation
+  checks, stale-source guards and one-step undo.
+- A read-only, offline, script-disabled probe of the originally supplied
+  Politico capture grouped five left-rail cells and five right-rail cells,
+  while leaving the article column as a single ungrouped target. The separately
+  supplied `-2.html` no longer existed at its original path; no folder scan or
+  user-file mutation was performed.
+- Regressions cover main-process shell preference and the missing
+  cross-row/cross-container grouping. Browser coverage checks the enclosing
+  outline, keyboard refinement, byte-exact undo, retained dissimilar regions,
+  and article geometry within 0.1 CSS px across pane scales. Light/760 px and
+  dark-host/348 px screenshots were inspected.
+- The disposable Obsidian receipt check intercepts the Electron boundary and
+  asserts the actual saved file's native absolute path. It deliberately does
+  not open a real Explorer window; the user's later confirmation covers the
+  personal-app check. The user's vault, settings and runtime links remain
+  untouched.
+
+Validation: `npm run build` passed (254 unit tests), `npm run test:browser`
+passed all 112 tests, and the targeted disposable-Obsidian capture/receipt test
+passed. Both changed bundle fingerprints and build freshness were verified at
+`C:\Users\scott\repos\obsidian-html-plus-plus\main.js`; SHA-256
+`bba08394053bc9f07a090e6aacc19ce562737ed3c185e6a3237799c813fd1f8d`
+after removing the swatch checkmarks. The selection outline and pressed state
+remain; the final build and browser run passed with that change.
+
+## Cleanup UX and capture keyboard follow-up (2026-12-04)
+
+- Replaced the filled cleanup target and technical instruction banner with a
+  thin, unfilled outline. In narrow panes, **Clean** becomes a visible **Done**
+  control that exits directly; wide action tooltips explain toggle-off.
+- Pointer targeting prefers whole sidebar/navigation regions, promotes tiny
+  on-screen targets to usable containers, and collapses same-sized wrappers.
+  Parent/child keyboard refinement still permits smaller cuts. Browser
+  regressions verify persisted sidebar removal at 348/760 px, byte-exact undo,
+  a smaller keyboard-selected cut, outline sizing, and restoration.
+- The off-screen capture webview is excluded from Tab navigation and the
+  accessibility tree. Capture dialogs use the shared opt-in
+  `commons/modal` `registerModalTabNavigation` helper so focus cannot escape
+  into an underlying Settings dialog. A real, disposable Obsidian regression
+  checks both traversal directions against the exact capture dialog.
+- The original stock-SingleFile/Zotero compatibility gate below remains open.
+  The user's live vault and plugin links were not changed.
+
+Validation: HTML++ build passed with 248 unit tests; the browser suite passed
+110 tests, and three disposable Obsidian checks passed (capture Tab/Shift+Tab,
+actual save/receipt, and pop-out Open). The shared commons check passed 600
+tests. Cleanup outline screenshots were inspected at 348/760 px in light/dark
+mock hosts. The verified root `main.js` is newer than its build start; SHA-256
+`a1be5ceaae4daa8f3e60941509c7f631197f031db935ec0e6e6c2475f1906d75`.
+Real-user cleanup interaction still needs a manual check after reload.
+All eight additional consumers required by the shared-modal impact report also
+passed their configured checks; no consumer source edits were needed.
+
+## Cleanup grid slots, multi-target cuts, and capture URL changes (2026-12-04)
+
+- Removing an auto-placed grid item no longer shifts later auto-placed grid
+  content: when required, HTML++ empties and marks the item as an inaccessible,
+  hidden layout slot. This retains the grid track without retaining visible
+  content. The new browser regression checks article-column geometry and undo.
+- Ctrl+click stages independent Remove targets; Enter commits the group as one
+  source-mapped, undoable edit. Parent/child overlap is rejected. Toolbar
+  tooltips describe the modifier and keyboard commit.
+- Changing the URL during a queued capture cancels the queued save, restarts
+  preparation for the new URL, and explicitly asks the user to Save again.
+  Added mock-browser and disposable real-Obsidian regressions that change URL
+  after Tab-cycling from Save back to the URL field.
+- `commons/geometry` navigates among existing rectangles, while
+  `commons/search/match-geometry` merges text-marker boxes; neither handles CSS
+  grid auto-placement or safe DOM deletion. The correction preserves grid
+  structure rather than expanding hitboxes.
+- Validation: `npm run build` passed (251 unit tests); `npm run test:browser`
+  passed 111 tests; three disposable Obsidian capture checks passed. The root
+  `main.js` was built and its Ctrl+click instruction fingerprint verified;
+  SHA-256 `b27094b6444ce10c0bd0d7825a838a36435f89d309b852934a205c453f236c98`.
+  The user's live vault remains untouched.
+
+## Phase 14: page cleanup — implemented; compatibility gate open
+
+The [Phase 14 recovery plan](RECOVERY_PLAN.md#phase-14-clean-the-downloaded-page-before-reading)
+and [cleanup design](design/cleanup.png) define the controls and exit criteria.
+The cleanup runtime is implemented on `commons-adoption`; do not recreate it.
+
+- Wide-toolbar **Remove element** stays armed for repeated cuts, shows the
+  outlined red target, and writes one source-mapped patch per cut. Compact **Clean**
+  exposes the same Remove and **Keep only this content** actions. Keep uses a
+  green target, previews removed elements, annotations and backlinks, and
+  requires explicit confirmation. Escape cancels without writing.
+- Keep preserves the document shell, head resources and the selected element's
+  ancestor path. Both operations reject ambiguous source mappings, refuse
+  affected saved annotations, revalidate the source at commit, and require a
+  bounded undo entry. Infobar editing remains separate and is exposed only for
+  a recognized SingleFile infobar.
+- **Use desktop-width preview during cleanup** is enabled by default. Remove
+  and Keep render at least 1440 px wide, scaled to the pane, so responsive
+  desktop columns can be targeted. Outlines stay visible at narrow
+  widths. Exiting cleanup restores the normal viewport; turning the setting
+  off also updates armed views. The preview itself never writes HTML.
+- Browser coverage verifies repeated Remove, nested Keep, stale-source
+  rejection, annotated-cut refusal, Escape, and byte-exact undo/redo mixed with
+  highlight and note writes. Recognized infobar editing is also verified
+  through the overflow action and the same undo history. Responsive ad-label
+  coverage checks the 1440 px preview, usable outlines after resizing to
+  348 px, persisted removal, restoration and undo. Settings tests cover the
+  default-on migration and saved opt-out; browser tests cover live toggling
+  without a write. Wide and narrow preview screenshots were inspected; no
+  screenshot baselines were changed.
+
+Initial implementation validation passed: `npm run build` (248 unit tests, lint, community-review
+lint, typecheck, README check, and bundle), `npm run test:browser` (106 tests),
+and `npm run verify -- 'Desktop preview'`. The final [main.js](../main.js)
+is newer than the build start and contains that fingerprint; SHA-256
+`6950a7ec4fb64005d3525333a30836b0cbbba614a367c7f166d27c62a000af23`.
+The final impact report requires HTML++ checks only; no shared contracts changed.
+
+Still required before calling cleanup compatible: run the disposable
+stock-SingleFile open/edit/save and Zotero-open gate. The user confirmed the
+follow-up UX in Obsidian; the browser suite covers both toolbar widths with a
+mock host. Do not advance to Phase 15 until the interoperability gate is
+recorded. Keep the Phase 12 Reddit retest below open for Phase 18 sign-off.
 
 ## Phase 12: declarative shadow-root highlight fix
 
@@ -813,13 +936,15 @@ requirement or enable untrusted scripts.
   capture dialog share the same folder suggester.
 - The capture dialog shows a loading indicator and a ready/error symbol, and
   Enter accepts the form, waiting for preparation if necessary. Folder
-  suggestions receive Enter/Escape first. Successful captures open in a new
-  tab; opening and companion-note errors are reported separately from saving.
+  suggestions receive Enter/Escape first. After a successful vault write, the
+  dialog stays open with the actual filename and folder and offers Open, Show
+  in folder, and Done. Opening and companion-note errors are reported
+  separately from saving.
 - Capture saving now uses Obsidian's `vault.create` and its returned `TFile`,
   rather than writing outside the vault API and immediately looking up a file
   that the vault watcher might not yet have registered. A disposable Obsidian
-  regression checks the success notice, companion note, delayed lookup and
-  collision preservation.
+  regression checks the saved receipt, actual collision-adjusted filename,
+  companion note, delayed lookup and collision preservation.
 - The capture dialog now prepares the SingleFile HTML in memory before saving,
   derives an editable filename from page metadata/title (hostname fallback),
   and discards it on cancellation or URL changes. HTTP errors are reported

@@ -52,15 +52,29 @@ import {
 	patchNoteText,
 } from "./annotation-patches";
 import type { BytePatch } from "./byte-patches";
+import { confirmElementCleanup } from "./element-cleanup";
+import {
+	planKeepOnlyElement,
+	planRemoveElement,
+	planRemoveElements,
+	type ElementCleanupPlan,
+} from "./element-cut-patches";
+import { editInfobarMessage } from "./infobar-edit";
+import { patchInfobarContent, readInfobarContentFromDocument } from "./infobar-patch";
 import { init as initSingleFileNotes } from "single-file-core/core/notes.js";
 import { AnnotationWriteCancelledError, writeAnnotationPatch } from "./annotation-write";
 import { createDocumentTextIndex, type DocumentTextIndex } from "./document-text";
 import { externalAnnotationUrl } from "./external-link";
 import {
 	firstVisibleNoteAnchor,
+	cleanupElementForPoint,
+	cleanupNodesRemovedByKeep,
+	cleanupRegionForElement,
+	getCleanupCandidates,
 	getNoteAnchorCandidates,
 	noteAnchorForPoint,
 	noteAnchorForRange,
+	relatedCleanupElement,
 	relatedNoteAnchor,
 	spatialNoteAnchor,
 } from "./element-target";
@@ -104,6 +118,7 @@ interface HtmlViewSettings extends Partial<Record<HighlightSlotLabelSettingKey, 
 	defaultHighlightColor?: HighlightColorName;
 	autoCopyHighlightLink?: boolean;
 	tintOpenNoteAnchor?: boolean;
+	cleanupDesktopPreview?: boolean;
 }
 
 interface HtmlViewPlugin {
@@ -132,8 +147,19 @@ interface NotePlacement {
 	movingNoteId: string | null;
 }
 
+interface CleanupTargeting {
+	doc: Document;
+	candidates: HTMLElement[];
+	target: HTMLElement | null;
+	region: HTMLElement[];
+	regionOutline: HTMLDivElement;
+	selectedTargets: HTMLElement[];
+	style: HTMLStyleElement;
+}
+
 interface HtmlParserWindow extends Window {
 	DOMParser: typeof DOMParser;
+	ResizeObserver: typeof ResizeObserver;
 }
 
 function isColorName(value: string | undefined): value is HighlightColorName {
@@ -199,6 +225,17 @@ function clamp(value: number, min: number, max: number): number {
 	return Math.min(Math.max(value, min), max);
 }
 
+function sameBytePatches(first: readonly BytePatch[], second: readonly BytePatch[]): boolean {
+	return first.length === second.length && first.every((patch, index) => {
+		const other = second[index];
+		return !!other && patch.start === other.start &&
+			patch.expected.length === other.expected.length &&
+			patch.replacement.length === other.replacement.length &&
+			patch.expected.every((byte, byteIndex) => byte === other.expected[byteIndex]) &&
+			patch.replacement.every((byte, byteIndex) => byte === other.replacement[byteIndex]);
+	});
+}
+
 /** Allowed drag offsets that keep a note's top control row inside the page. */
 export function noteMoveBounds(panel: HTMLElement, win: Window): { minX: number; maxX: number; minY: number; maxY: number } {
 	const rect = panel.getBoundingClientRect();
@@ -253,12 +290,21 @@ export class HtmlPlusPlusView extends FileView {
 		annotationsVisible: true,
 		zoomPercent: 100,
 		selectedHighlight: null,
+		cleanupMode: null,
+		infobarEditable: false,
 	};
 	readonly annotationActions: AnnotationActions = {
 		undo: () => void this.undoLastAnnotationWrite(),
 		redo: () => void this.redoLastAnnotationWrite(),
-		pointer: () => this.clearSelection(),
+		pointer: () => {
+			this.stopCleanupMode(false);
+			this.clearSelection();
+		},
 		highlighter: () => {
+			if (this.toolbarState.cleanupMode) {
+				this.stopCleanupMode(true);
+				return;
+			}
 			if (this.notePlacement) this.clearNotePlacement(true);
 			const { highlightMode, activeHighlightColor } = this.toolbarState;
 			if (!highlightMode && this.selectedRange && this.selectedQuote) {
@@ -272,7 +318,10 @@ export class HtmlPlusPlusView extends FileView {
 			this.updateTopToolbarState();
 		},
 		highlight: (color) => this.highlightSelection(color),
-		note: () => void this.addEditorNote(),
+		note: () => {
+			if (this.toolbarState.cleanupMode) this.stopCleanupMode(false);
+			void this.addEditorNote();
+		},
 		copy: () => void this.copyCurrentTarget(),
 		zoomOut: () => this.setSnapshotZoom(this.toolbarState.zoomPercent - 10),
 		fit: () => this.fitSnapshotWidth(),
@@ -284,7 +333,14 @@ export class HtmlPlusPlusView extends FileView {
 		copyDestination: ({ element, id }) => void this.copyNativeHighlightDestination(element, id),
 		attachedNote: ({ element, id }) => void this.addOrEditNativeNote(element, id),
 		deleteHighlight: ({ id }) => void this.removeNativeHighlight(id),
+		removeElement: () => this.setCleanupMode("remove"),
+		keepContent: () => this.setCleanupMode("keep"),
+		editInfobar: () => void this.editSnapshotInfobar(),
 	};
+	private cleanupTargeting: CleanupTargeting | null = null;
+	private cleanupPreviewFrame: HTMLIFrameElement | null = null;
+	private cleanupPreviewObserver: ResizeObserver | null = null;
+	private cleanupPreviousHighlightMode = false;
 	private notePlacement: NotePlacement | null = null;
 	private notePlacementStatus: HTMLDivElement | null = null;
 	private noteMargin: HTMLDivElement | null = null;
@@ -412,6 +468,7 @@ export class HtmlPlusPlusView extends FileView {
 	}
 
 	override async onLoadFile(file: TFile): Promise<void> {
+		this.stopCleanupMode(false);
 		this.closingDrafts = null;
 		this.releaseHistoryFile();
 		this.file = file;
@@ -447,6 +504,7 @@ export class HtmlPlusPlusView extends FileView {
 
 	override async onUnloadFile(file: TFile): Promise<void> {
 		if (this.file?.path !== file.path) return;
+		this.stopCleanupMode(false);
 		try {
 			await this.flushNoteDrafts();
 		} catch (error) {
@@ -507,6 +565,7 @@ export class HtmlPlusPlusView extends FileView {
 	}
 
 	protected override async onClose(): Promise<void> {
+		this.stopCleanupMode(false);
 		this.clearNotePlacement(false);
 		this.hostKeydownCleanup?.();
 		this.hostKeydownCleanup = null;
@@ -1538,6 +1597,7 @@ export class HtmlPlusPlusView extends FileView {
 			after: string,
 			patches?: BytePatch[],
 		) => Promise<PreparedHistoryWrite | null>,
+		requireUndo = false,
 	): Promise<boolean> {
 		const file = this.file;
 		if (!file) {
@@ -1573,7 +1633,8 @@ export class HtmlPlusPlusView extends FileView {
 					mutator,
 					canRetry,
 					prepareHistoryChange ?? (recordUndo
-						? (before, after, patches) => this.annotationHistory.prepareNewWrite(file, before, after, patches)
+						? (before, after, patches) =>
+							this.annotationHistory.prepareNewWrite(file, before, after, patches, requireUndo)
 						: undefined),
 				));
 			if (generation === this.loadGeneration && this.file === file) {
@@ -2058,6 +2119,335 @@ export class HtmlPlusPlusView extends FileView {
 
 	private updateTopToolbarState(): void {
 		this.toolbar?.update(!!this.notePlacement);
+	}
+
+	private setCleanupMode(mode: "remove" | "keep"): void {
+		if (this.toolbarState.cleanupMode === mode) {
+			this.stopCleanupMode(true);
+			return;
+		}
+		if (this.notePlacement) this.clearNotePlacement(true);
+		if (!this.toolbarState.cleanupMode) {
+			this.cleanupPreviousHighlightMode = this.toolbarState.highlightMode;
+		}
+		this.toolbarState.cleanupMode = mode;
+		this.setHighlightMode(false);
+		this.clearSelectedHighlight();
+		this.setSelectionToolbarVisible(false);
+		this.applyCleanupPreview();
+		const doc = this.frame?.contentDocument;
+		if (doc) this.startCleanupTargeting(doc);
+		this.updateTopToolbarState();
+	}
+
+	public refreshCleanupPreview(): void {
+		this.applyCleanupPreview();
+		const doc = this.frame?.contentDocument;
+		if (doc && this.toolbarState.cleanupMode) this.startCleanupTargeting(doc);
+	}
+
+	private applyCleanupPreview(): void {
+		this.clearCleanupPreview();
+		const frame = this.frame;
+		if (!frame?.parentElement || !this.toolbarState.cleanupMode ||
+			this.plugin.settings.cleanupDesktopPreview === false) return;
+		const win = ownerWindow(frame) as HtmlParserWindow | null;
+		if (!win?.ResizeObserver) {
+			new Notice("HTML++ could not create the desktop cleanup preview.");
+			return;
+		}
+		const resize = (): void => {
+			frame.classList.remove("hpp-cleanup-desktop-preview");
+			frame.style.removeProperty("--hpp-cleanup-preview-scale");
+			const width = frame.getBoundingClientRect().width;
+			if (width > 0 && width < 1440) {
+				frame.setCssProps({ "--hpp-cleanup-preview-scale": String(width / 1440) });
+				frame.classList.add("hpp-cleanup-desktop-preview");
+			}
+			const cleanup = this.cleanupTargeting;
+			if (cleanup?.doc === frame.contentDocument) {
+				cleanup.candidates = getCleanupCandidates(cleanup.doc);
+				this.updateCleanupTarget(
+					cleanup.target && cleanup.candidates.includes(cleanup.target)
+						? cleanup.target : null,
+					false,
+				);
+			}
+		};
+		this.cleanupPreviewFrame = frame;
+		this.cleanupPreviewObserver = new win.ResizeObserver(resize);
+		this.cleanupPreviewObserver.observe(frame.parentElement);
+		if (this.sidebar) this.cleanupPreviewObserver.observe(this.sidebar.element);
+		resize();
+	}
+
+	private clearCleanupPreview(): void {
+		this.cleanupPreviewObserver?.disconnect();
+		this.cleanupPreviewObserver = null;
+		this.cleanupPreviewFrame?.classList.remove("hpp-cleanup-desktop-preview");
+		this.cleanupPreviewFrame?.style.removeProperty("--hpp-cleanup-preview-scale");
+		this.cleanupPreviewFrame = null;
+	}
+
+	private startCleanupTargeting(doc: Document): void {
+		this.clearCleanupTargeting();
+		if (!doc.body || !doc.head || !this.toolbarState.cleanupMode) return;
+		const candidates = getCleanupCandidates(doc);
+		if (!candidates.length) {
+			new Notice("No visible content element can be cleaned safely.");
+			this.stopCleanupMode(true);
+			return;
+		}
+		const mode = this.toolbarState.cleanupMode;
+		const style = doc.createElement("style");
+		style.dataset.hppCleanupTargeting = "";
+		style.textContent = [
+			"html.hpp-cleanup-active, html.hpp-cleanup-active * { cursor: crosshair !important; }",
+			`html.hpp-cleanup-active .hpp-cleanup-target-active, html.hpp-cleanup-active .hpp-cleanup-target-selected { outline: calc(2px / var(--hpp-cleanup-display-scale, 1)) solid ${mode === "remove" ? "#b42318" : "#218739"} !important; outline-offset: calc(-2px / var(--hpp-cleanup-display-scale, 1)) !important; }`,
+			"html.hpp-cleanup-region-active .hpp-cleanup-target-active:not(.hpp-cleanup-target-selected) { outline: none !important; }",
+			"[data-hpp-cleanup-region] { all: initial !important; position: absolute !important; pointer-events: none !important; z-index: 2147483647 !important; box-sizing: border-box !important; border: calc(2px / var(--hpp-cleanup-display-scale, 1)) solid #b42318 !important; }",
+			"[data-hpp-cleanup-region][hidden] { display: none !important; }",
+		].join("\n");
+		doc.head.append(style);
+		const regionOutline = doc.createElement("div");
+		regionOutline.dataset.hppCleanupRegion = "";
+		regionOutline.dataset.hppUi = "";
+		regionOutline.setAttribute("aria-hidden", "true");
+		regionOutline.hidden = true;
+		doc.documentElement.append(regionOutline);
+		doc.documentElement.classList.add("hpp-cleanup-active");
+		this.cleanupTargeting = { doc, candidates, target: null, region: [], regionOutline, selectedTargets: [], style };
+		this.notePlacementStatus && (this.notePlacementStatus.textContent = mode === "remove"
+			? "Remove element: move over a target; Ctrl+click to add targets, Enter to remove the current or selected targets, or Escape to cancel."
+			: "Keep only this content: move over an element; press Tab for its parent, Shift+Tab for a child, Enter to choose, or Escape to cancel.");
+		this.updateCleanupTarget(null, false);
+	}
+
+	private updateCleanupSelectionStatus(): void {
+		const cleanup = this.cleanupTargeting;
+		if (!cleanup || !this.notePlacementStatus) return;
+		this.notePlacementStatus.textContent = cleanup.selectedTargets.length
+			? `${cleanup.selectedTargets.length} targets selected. Press Enter to remove them, Ctrl+click to adjust, or Escape to cancel.`
+			: "Remove element: move over a target; Ctrl+click to add targets, Enter to remove the current or selected targets, or Escape to cancel.";
+	}
+
+	private toggleCleanupSelection(target: HTMLElement): void {
+		const cleanup = this.cleanupTargeting;
+		if (!cleanup) return;
+		const selectedIndex = cleanup.selectedTargets.indexOf(target);
+		if (selectedIndex >= 0) {
+			cleanup.selectedTargets.splice(selectedIndex, 1);
+			target.classList.remove("hpp-cleanup-target-selected");
+		} else if (cleanup.selectedTargets.some((selected) => selected.contains(target) || target.contains(selected))) {
+			if (this.notePlacementStatus) {
+				this.notePlacementStatus.textContent = "Choose either a parent or its child, not both.";
+			}
+			return;
+		} else {
+			cleanup.selectedTargets.push(target);
+			target.classList.add("hpp-cleanup-target-selected");
+		}
+		this.updateCleanupSelectionStatus();
+	}
+
+	private updateCleanupTarget(target: HTMLElement | null, announce: boolean, expandRegion = true): void {
+		const cleanup = this.cleanupTargeting;
+		if (!cleanup) return;
+		if (target && !cleanup.candidates.includes(target)) target = null;
+		cleanup.region.forEach((element) => element.classList.remove("hpp-cleanup-target-active"));
+		cleanup.target = target;
+		cleanup.region = target
+			? expandRegion && this.toolbarState.cleanupMode === "remove"
+				? cleanupRegionForElement(cleanup.candidates, target) : [target]
+			: [];
+		cleanup.regionOutline.hidden = cleanup.region.length < 2;
+		cleanup.doc.documentElement.classList.toggle("hpp-cleanup-region-active", cleanup.region.length > 1);
+		if (!target) return;
+		cleanup.region.forEach((element) => element.classList.add("hpp-cleanup-target-active"));
+		const mode = this.toolbarState.cleanupMode;
+		const label = mode === "remove" ? "Remove" : "Keep";
+		const win = cleanup.doc.defaultView;
+		if (win) {
+			const scale = this.frame?.getBoundingClientRect().width
+				? this.frame.getBoundingClientRect().width / win.innerWidth : 1;
+			cleanup.doc.documentElement.style.setProperty("--hpp-cleanup-display-scale", String(scale));
+			if (cleanup.region.length > 1) {
+				const boxes = cleanup.region.map((element) => element.getBoundingClientRect());
+				const left = Math.min(...boxes.map((box) => box.left));
+				const top = Math.min(...boxes.map((box) => box.top));
+				for (const [property, value] of Object.entries({
+					left: left + win.scrollX, top: top + win.scrollY,
+					width: Math.max(...boxes.map((box) => box.right)) - left,
+					height: Math.max(...boxes.map((box) => box.bottom)) - top,
+				})) cleanup.regionOutline.style.setProperty(property, `${value}px`, "important");
+			}
+		}
+		if (announce && this.notePlacementStatus) {
+			if (cleanup.selectedTargets.length) this.updateCleanupSelectionStatus();
+			else this.notePlacementStatus.textContent =
+				cleanup.region.length > 1
+					? `Remove ${cleanup.region.length} aligned side-column regions. Press Down to refine, Enter to remove, or Escape to cancel.`
+					: `${label} <${target.localName}>${target.id ? ` #${target.id}` : ""}. Press Enter to choose or Escape to cancel.`;
+		}
+	}
+
+	private clearCleanupTargeting(): void {
+		const cleanup = this.cleanupTargeting;
+		if (!cleanup) return;
+		cleanup.region.forEach((element) => element.classList.remove("hpp-cleanup-target-active"));
+		cleanup.selectedTargets.forEach((target) => target.classList.remove("hpp-cleanup-target-selected"));
+		cleanup.doc.documentElement.classList.remove("hpp-cleanup-active");
+		cleanup.doc.documentElement.classList.remove("hpp-cleanup-region-active");
+		cleanup.doc.documentElement.style.removeProperty("--hpp-cleanup-display-scale");
+		cleanup.style.remove();
+		cleanup.regionOutline.remove();
+		this.cleanupTargeting = null;
+	}
+
+	private stopCleanupMode(restoreHighlightMode: boolean): void {
+		this.clearCleanupTargeting();
+		if (!this.toolbarState.cleanupMode) return;
+		this.toolbarState.cleanupMode = null;
+		this.clearCleanupPreview();
+		const previousHighlightMode = this.cleanupPreviousHighlightMode;
+		this.cleanupPreviousHighlightMode = false;
+		if (this.notePlacementStatus) this.notePlacementStatus.textContent = "";
+		this.setHighlightMode(restoreHighlightMode && previousHighlightMode);
+	}
+
+	private handleCleanupKeydown(event: KeyboardEvent, doc: Document): boolean {
+		const cleanup = this.cleanupTargeting;
+		if (!cleanup || cleanup.doc !== doc || event.isComposing) return false;
+		if (event.key === "Escape") {
+			event.preventDefault();
+			this.stopCleanupMode(true);
+			new Notice("Cleanup canceled; the snapshot was not changed.");
+			return true;
+		}
+		if (event.key === "Tab" || event.key === "ArrowUp" || event.key === "ArrowDown") {
+			event.preventDefault();
+			const direction = event.key === "ArrowDown" || (event.key === "Tab" && event.shiftKey) ? 1 : -1;
+			const target = relatedCleanupElement(cleanup.candidates, cleanup.target, direction);
+			target?.scrollIntoView({ block: "nearest", inline: "nearest" });
+			this.updateCleanupTarget(target, true, false);
+			return true;
+		}
+		if ((event.key === "Enter" || event.key === " ") && cleanup.selectedTargets.length) {
+			event.preventDefault();
+			void this.applyCleanupTargets([...cleanup.selectedTargets]);
+			return true;
+		}
+		if ((event.key === "Enter" || event.key === " ") && cleanup.target) {
+			event.preventDefault();
+			void this.applyCleanupTargets([...cleanup.region]);
+			return true;
+		}
+		return false;
+	}
+
+	private cleanupBacklinks(targets: HTMLElement[], mode: "remove" | "keep"): string[] {
+		const body = targets[0]?.ownerDocument.body;
+		if (!body) throw new Error("The snapshot body is unavailable.");
+		const nodes: Node[] = mode === "remove" ? targets : cleanupNodesRemovedByKeep(body, targets[0]);
+		return Array.from(new Set(this.hoverHighlights
+			.filter(({ range }) => nodes.some((node) => range.intersectsNode(node)))
+			.map(({ sourcePath }) => sourcePath)));
+	}
+
+	private async applyCleanupTargets(targets: HTMLElement[]): Promise<void> {
+		const mode = this.toolbarState.cleanupMode;
+		const file = this.file;
+		const generation = this.loadGeneration;
+		if (!mode || !file || !targets.length) return;
+		let plan: ElementCleanupPlan;
+		let affectedBacklinks: string[];
+		try {
+			plan = mode === "remove" && targets.length > 1
+				? planRemoveElements(this.sourceHtml, targets)
+				: mode === "remove"
+					? planRemoveElement(this.sourceHtml, targets[0])
+					: planKeepOnlyElement(this.sourceHtml, targets[0]);
+			affectedBacklinks = this.cleanupBacklinks(targets, mode);
+		} catch (error) {
+			new Notice(`HTML++ could not prepare this cleanup: ${String(error)}`);
+			return;
+		}
+		const blockedReason = plan.affectedAnnotations.length
+			? "This edit affects saved annotations that HTML++ cannot safely reconcile yet, so it will not be applied."
+			: undefined;
+		if (mode === "keep" || blockedReason) {
+			const confirmed = await confirmElementCleanup(this.app, {
+				mode,
+				plan,
+				affectedBacklinks,
+				blockedReason,
+			});
+			if (!confirmed || blockedReason) return;
+		}
+		await this.commitCleanup(mode, targets, plan, file, generation);
+	}
+
+	private async commitCleanup(
+		mode: "remove" | "keep",
+		targets: HTMLElement[],
+		preview: ElementCleanupPlan,
+		file: TFile,
+		generation: number,
+	): Promise<void> {
+		const saved = await this.saveNativeEditor((source, recordPatches) => {
+			if (generation !== this.loadGeneration || this.file !== file ||
+				targets.some((target) => this.frame?.contentDocument !== target.ownerDocument || !target.isConnected)) {
+				throw new Error("The snapshot changed after cleanup preview; no edit was made.");
+			}
+			const current = mode === "remove" && targets.length > 1
+				? planRemoveElements(source, targets)
+				: mode === "remove"
+					? planRemoveElement(source, targets[0])
+					: planKeepOnlyElement(source, targets[0]);
+			if (!sameBytePatches(preview.patches, current.patches)) {
+				throw new Error("The cleanup target changed after preview; no edit was made.");
+			}
+			recordPatches?.(current.patches);
+			return current.after;
+		}, undefined, true, undefined, false, undefined, true);
+		if (!saved) return;
+		if (mode === "keep") this.stopCleanupMode(true);
+		new Notice(mode === "keep"
+			? "Kept the selected content; cleanup can be undone."
+			: `Removed ${targets.length > 1 ? `${targets.length} selected elements` : "the selected element"}; cleanup can be undone.`);
+	}
+
+	private async editSnapshotInfobar(): Promise<void> {
+		if (this.toolbarState.cleanupMode) this.stopCleanupMode(true);
+		const file = this.file;
+		const generation = this.loadGeneration;
+		const doc = this.frame?.contentDocument;
+		const Parser = doc?.defaultView?.DOMParser;
+		if (!file || !doc || !Parser) {
+			new Notice("HTML++ could not access the snapshot infobar.");
+			return;
+		}
+		let initial: string | null;
+		try {
+			initial = readInfobarContentFromDocument(doc);
+		} catch (error) {
+			new Notice("HTML++ could not read the SingleFile infobar: " + String(error));
+			return;
+		}
+		if (initial === null) {
+			new Notice("This snapshot has no recognized editable SingleFile infobar.");
+			return;
+		}
+		const value = await editInfobarMessage(this.app, initial);
+		if (value === null) return;
+		if (generation !== this.loadGeneration || this.file !== file || this.frame?.contentDocument !== doc) {
+			new Notice("The snapshot changed before the infobar edit could be saved.");
+			return;
+		}
+		const saved = await this.saveNativeEditor(
+			(source, recordPatches) => patchInfobarContent(source, value, Parser, recordPatches),
+		);
+		if (saved) new Notice("SingleFile infobar updated; this edit can be undone.");
 	}
 
 	public refreshHighlightSlotLabels(): void {
@@ -2559,9 +2949,9 @@ export class HtmlPlusPlusView extends FileView {
 		const hadFocus = !!old && old.ownerDocument.activeElement === old;
 		this.pendingFrame = null;
 		this.frame = pending;
-		this.onFrameLoad();
 		pending.className = "hpp-frame";
 		old?.remove();
+		this.onFrameLoad();
 		if (hadFocus) pending.focus();
 	}
 
@@ -2569,6 +2959,7 @@ export class HtmlPlusPlusView extends FileView {
 		this.snapshotFind?.clear();
 		this.snapshotFind = null;
 		this.clearSelectedHighlight();
+		this.clearCleanupTargeting();
 		this.clearNotePlacement(true);
 		this.clearFrameListeners();
 		this.noteEditors.clear();
@@ -2583,6 +2974,7 @@ export class HtmlPlusPlusView extends FileView {
 			new Notice("HTML++ could not access the snapshot frame.");
 			return;
 		}
+		this.applyCleanupPreview();
 		this.frameReady = true;
 		doc.documentElement.classList.toggle("hpp-annotations-hidden", !this.toolbarState.annotationsVisible);
 		this.applySnapshotZoom(doc);
@@ -2598,6 +2990,12 @@ export class HtmlPlusPlusView extends FileView {
 			new Notice("HTML++ could not reconcile local annotation selectors: " + String(error), 0);
 		}
 		this.installFrameStyles(doc);
+		try {
+			this.toolbarState.infobarEditable = readInfobarContentFromDocument(doc) !== null;
+		} catch (error) {
+			this.toolbarState.infobarEditable = false;
+			new Notice("HTML++ could not inspect the SingleFile infobar: " + String(error));
+		}
 		this.installFrameDomHelpers(doc);
 		this.bindFrameEvents(doc, win);
 		this.updateNoteStyles();
@@ -2608,6 +3006,7 @@ export class HtmlPlusPlusView extends FileView {
 			new Notice(`SingleFile notes without matching anchors: ${listed}${remaining}. Their content remains in the snapshot.`);
 		}
 		this.installEditorControls(doc);
+		if (this.toolbarState.cleanupMode) this.startCleanupTargeting(doc);
 		this.refreshBacklinks();
 		const scroll = this.pendingScrollRestore;
 		this.pendingScrollRestore = null;
@@ -2760,6 +3159,7 @@ export class HtmlPlusPlusView extends FileView {
 		let highlightDragStart: { pointerId: number; x: number; y: number } | null = null;
 		let highlightDragDetected = false;
 		const onKeydown = (event: KeyboardEvent): void => {
+			if (this.handleCleanupKeydown(event, doc)) return;
 			if (this.handleNotePlacementKeydown(event, doc)) return;
 			if (this.handleHighlightShortcut(event)) return;
 			if (this.handleAnnotationHistoryKeydown(event)) return;
@@ -2807,15 +3207,42 @@ export class HtmlPlusPlusView extends FileView {
 					false,
 				);
 			}
-			this.handleHover(event);
+			if (this.cleanupTargeting?.doc === doc && this.toolbarState.cleanupMode) {
+				this.updateCleanupTarget(
+					cleanupElementForPoint(doc, this.cleanupTargeting.candidates,
+						event.target, event.clientX, event.clientY, this.toolbarState.cleanupMode),
+					false,
+					!event.ctrlKey,
+				);
+			}
+			if (!this.toolbarState.cleanupMode) this.handleHover(event);
 		};
 		const onPointerCancel = (event: PointerEvent): void => {
 			if (highlightDragStart?.pointerId !== event.pointerId) return;
 			highlightDragStart = null;
 			highlightDragDetected = false;
 		};
-		const onDoubleClick = (event: MouseEvent): void => this.handleBacklinkDoubleClick(event, doc, win);
+		const onDoubleClick = (event: MouseEvent): void => {
+			if (!this.toolbarState.cleanupMode) this.handleBacklinkDoubleClick(event, doc, win);
+		};
 		const onClick = (event: MouseEvent): void => {
+			if (this.cleanupTargeting?.doc === doc && this.toolbarState.cleanupMode) {
+				event.preventDefault();
+				event.stopPropagation();
+				const target = cleanupElementForPoint(doc, this.cleanupTargeting.candidates,
+					event.target, event.clientX, event.clientY, this.toolbarState.cleanupMode);
+				this.updateCleanupTarget(target, true, !event.ctrlKey);
+				if (target && this.toolbarState.cleanupMode === "remove" && event.ctrlKey) {
+					this.toggleCleanupSelection(target);
+					return;
+				}
+				if (this.cleanupTargeting.selectedTargets.length) {
+					this.updateCleanupSelectionStatus();
+					return;
+				}
+				if (target) void this.applyCleanupTargets([...this.cleanupTargeting.region]);
+				return;
+			}
 			if (this.notePlacement?.doc === doc) {
 				const target = noteAnchorForPoint(doc, this.notePlacement.candidates, event.target, event.clientX, event.clientY);
 				event.preventDefault();
@@ -2884,6 +3311,11 @@ export class HtmlPlusPlusView extends FileView {
 		const onPointerLeave = (): void => {
 			this.lastHoveredSubpath = "";
 			if (this.notePlacement?.doc === doc) this.updateNotePlacementTarget(null, false);
+			if (this.cleanupTargeting?.doc === doc) this.updateCleanupTarget(null, false);
+		};
+		const onCleanupScroll = (): void => {
+			const cleanup = this.cleanupTargeting;
+			if (cleanup?.doc === doc && cleanup.region.length > 1) this.updateCleanupTarget(cleanup.target, false);
 		};
 		doc.addEventListener("keydown", onKeydown);
 		doc.addEventListener("pointerdown", onPointerDown, true);
@@ -2894,6 +3326,7 @@ export class HtmlPlusPlusView extends FileView {
 		doc.addEventListener("dblclick", onDoubleClick);
 		doc.addEventListener("click", onClick);
 		doc.addEventListener("pointerleave", onPointerLeave);
+		doc.addEventListener("scroll", onCleanupScroll, true);
 		doc.addEventListener("dragover", onDragOver);
 		doc.addEventListener("drop", onDrop);
 		this.frameCleanups.push(
@@ -2906,6 +3339,7 @@ export class HtmlPlusPlusView extends FileView {
 			() => doc.removeEventListener("dblclick", onDoubleClick),
 			() => doc.removeEventListener("click", onClick),
 			() => doc.removeEventListener("pointerleave", onPointerLeave),
+			() => doc.removeEventListener("scroll", onCleanupScroll, true),
 			() => doc.removeEventListener("dragover", onDragOver),
 			() => doc.removeEventListener("drop", onDrop),
 		);
@@ -3292,6 +3726,7 @@ export class HtmlPlusPlusView extends FileView {
 	}
 
 	private clearFrame(): void {
+		this.clearCleanupPreview();
 		this.closeFindBar(false);
 		if (this.nativeFindBar) {
 			this.nativeFindBar.input.value = "";

@@ -9,6 +9,17 @@ declare module "single-file-core/core/notes.js" {
 	};
 }
 
+declare module "single-file-core/core/infobar.js" {
+	export interface SingleFileInfobarData {
+		saveUrl: string;
+		infobarContent?: string;
+		saveDate?: string;
+	}
+
+	export function extractInfobarData(doc: Document): SingleFileInfobarData | undefined;
+	export function updateInfobarContent(doc: Document, content: string): boolean;
+}
+
 declare module "single-file-core/single-file.js" {
 	export interface SingleFilePageData {
 		content: string;

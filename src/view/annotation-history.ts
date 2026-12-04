@@ -40,7 +40,11 @@ export interface PreparedHistoryWrite {
 	commit(): boolean;
 }
 
-type CapacityDecision = (summary: HistoryCapacitySummary, oversized: boolean) => Promise<HistoryCapacityChoice>;
+type CapacityDecision = (
+	summary: HistoryCapacitySummary,
+	oversized: boolean,
+	requireUndo?: boolean,
+) => Promise<HistoryCapacityChoice>;
 
 const managers = new WeakMap<object, AnnotationHistory>();
 
@@ -83,6 +87,7 @@ class HistoryCapacityModal extends Modal {
 		app: App,
 		private readonly summary: HistoryCapacitySummary,
 		private readonly oversized: boolean,
+		private readonly requireUndo: boolean,
 		private readonly finish: (choice: HistoryCapacityChoice) => void,
 	) {
 		super(app);
@@ -98,9 +103,11 @@ class HistoryCapacityModal extends Modal {
 				text: "This edit alone exceeds the history limit, so it cannot be undone. Clearing existing history will not make this edit undoable.",
 			});
 			this.contentEl.createEl("p", {
-				text: this.summary.clearAllSteps
-					? `Clear all ${this.summary.clearAllSteps} existing undo/redo step(s), releasing ${formatBytes(this.summary.clearAllBytes)}, then save this edit without an undo entry?`
-					: "There is no existing history to clear. Save this edit without an undo entry?",
+				text: this.requireUndo
+					? "This destructive edit requires undo history, so it will not be applied."
+					: this.summary.clearAllSteps
+						? `Clear all ${this.summary.clearAllSteps} existing undo/redo step(s), releasing ${formatBytes(this.summary.clearAllBytes)}, then save this edit without an undo entry?`
+						: "There is no existing history to clear. Save this edit without an undo entry?",
 			});
 		} else {
 			const redoNotice = this.summary.branchRedoSteps
@@ -114,9 +121,9 @@ class HistoryCapacityModal extends Modal {
 			});
 		}
 		this.buttons = this.contentEl.createDiv({ cls: "modal-button-container" });
-		if (this.oversized) {
+		if (this.oversized && !this.requireUndo) {
 			this.addChoice("Clear history and save without undo", "save-without-undo");
-		} else {
+		} else if (!this.oversized) {
 			this.addChoice("Delete just enough", "make-room");
 			this.addChoice("Clear all history", "clear-all");
 		}
@@ -149,9 +156,14 @@ class HistoryCapacityModal extends Modal {
 	}
 }
 
-function askForCapacityChoice(app: App, summary: HistoryCapacitySummary, oversized: boolean): Promise<HistoryCapacityChoice> {
+function askForCapacityChoice(
+	app: App,
+	summary: HistoryCapacitySummary,
+	oversized: boolean,
+	requireUndo = false,
+): Promise<HistoryCapacityChoice> {
 	return new Promise((resolve) => {
-		new HistoryCapacityModal(app, summary, oversized, resolve).open();
+		new HistoryCapacityModal(app, summary, oversized, requireUndo, resolve).open();
 	});
 }
 
@@ -162,8 +174,8 @@ export class AnnotationHistory {
 
 	constructor(
 		app: App,
-		private readonly chooseCapacity: CapacityDecision = (summary, oversized) =>
-			askForCapacityChoice(app, summary, oversized),
+		private readonly chooseCapacity: CapacityDecision = (summary, oversized, requireUndo) =>
+			askForCapacityChoice(app, summary, oversized, requireUndo),
 		private readonly maxDepth = MAX_ANNOTATION_HISTORY_DEPTH,
 		private readonly maxBytes = MAX_ANNOTATION_HISTORY_BYTES,
 	) {}
@@ -239,6 +251,7 @@ export class AnnotationHistory {
 		before: string,
 		after: string,
 		patches: BytePatch[] | undefined,
+		requireUndo = false,
 	): Promise<PreparedHistoryWrite | null> {
 		if (before === after) return { commit: () => true };
 		if (!patches?.length || applyHistoryPatches(before, patches, "redo") !== after) {
@@ -263,14 +276,15 @@ export class AnnotationHistory {
 		if (needsCapacityChoice) {
 			if (bytes > this.maxBytes) {
 				const summary = this.makeSummary(baseEntries, bytes, [], autoRedo);
-				decision = await this.chooseCapacity(summary, true);
-				if (decision !== "save-without-undo") return null;
+				decision = await this.chooseCapacity(summary, true, requireUndo);
+				if (requireUndo || decision !== "save-without-undo") return null;
 			} else {
 				const planned = this.planEvictions(baseEntries, state, fileUndo, autoRedo, bytes);
 				evicted = planned.evicted;
 				decision = await this.chooseCapacity(
 					this.makeSummary(baseEntries, bytes, Array.from(evicted), autoRedo, planned.remainingUndoSteps),
 					false,
+					requireUndo,
 				);
 				if (decision !== "make-room" && decision !== "clear-all") return null;
 			}

@@ -23,7 +23,22 @@ const bundle = buildSync({
 			window.openCapture = (active, clipboard, autoPrepare = true) => {
 				window.captureResult = undefined;
 				new CaptureUrlModal(app, active, clipboard, "Articles", autoPrepare, startCapture,
-					result => { window.captureResult = result; }).open();
+					async request => {
+						window.captureSaveAttempts = (window.captureSaveAttempts || 0) + 1;
+						if (window.failNextSave) {
+							window.failNextSave = false;
+							throw new Error("Vault is read-only");
+						}
+						window.captureResult = request;
+						const fullPath = request.folder
+							? request.folder + "/" + request.filename : request.filename;
+						return {
+							filename: request.filename,
+							folder: request.folder,
+							open: async () => { window.captureOpened = fullPath; },
+							reveal: async () => { window.captureRevealed = fullPath; },
+						};
+					}).open();
 			};
 		`,
 		resolveDir: process.cwd(),
@@ -82,7 +97,7 @@ for (const width of [320, 760]) {
 			expect(await page.evaluate(() => (window as any).captureStarts ?? 0)).toBe(0);
 			await page.screenshot({ path: testInfo.outputPath(`capture-manual-${width}-${theme}.png`) });
 			await page.getByRole("button", { name: "Prepare" }).click();
-			await expect(page.getByRole("status")).toContainText("Preparing page");
+			await expect(page.locator(".hpp-capture-status")).toContainText("Preparing page");
 			expect(await page.evaluate(() => (window as any).captureUrls[0])).toBe("https://www.example.com/slow");
 			await expect(page.getByLabel("Filename")).toHaveValue("Example Page A title.html");
 			expect(await page.evaluate(() => (window as any).captureResult)).toBeUndefined();
@@ -96,7 +111,7 @@ for (const width of [320, 760]) {
 				expect(await page.evaluate(() => (window as any).captureResult)).toBeUndefined();
 				await page.getByLabel("Page URL").fill("www.example.com/typed");
 				await page.getByRole("button", { name: "Prepare" }).click();
-				await expect(page.getByRole("status")).toHaveText("Page ready to save.");
+				await expect(page.locator(".hpp-capture-status")).toHaveText("Page ready to save.");
 				expect(await page.evaluate(() => (window as any).captureUrls.at(-1))).toBe("https://www.example.com/typed");
 				expect(await page.evaluate(() => (window as any).captureResult)).toBeUndefined();
 			}
@@ -107,11 +122,13 @@ for (const width of [320, 760]) {
 			await page.getByLabel("Page URL").press("Enter");
 			await expect.poll(() => page.evaluate(() => (window as any).captureResult?.url))
 				.toBe("https://www.example.com/new");
+			await expect(page.locator(".hpp-capture-saved-status")).toHaveText("Saved to your vault");
+			await page.getByRole("button", { name: "Done" }).click();
 			await page.evaluate(() => (window as any).openCapture("", "> quoted note"));
 			await expect(page.getByLabel("Page URL")).toHaveValue("");
 			await expect(page.getByLabel("Destination folder")).toHaveValue("Articles");
 			await page.getByLabel("Page URL").fill("https://example.com/slow");
-			const status = page.getByRole("status");
+			const status = page.locator(".hpp-capture-status");
 			await expect(status).toContainText("Preparing page");
 			await expect(status).toHaveAttribute("data-state", "loading");
 			const loadingIcon = status.locator('[data-icon="loader-circle"]');
@@ -134,21 +151,21 @@ for (const width of [320, 760]) {
 			await expect(page.getByLabel("Filename")).toHaveValue("Example Page A title.html");
 			if (width === 760 && theme === "light") {
 				await page.getByLabel("Page URL").fill("https://example.com/failure");
-				await expect(page.getByRole("status")).toContainText("HTTP 403");
+				await expect(page.locator(".hpp-capture-status")).toContainText("HTTP 403");
 				await expect(status.locator('[data-icon="circle-alert"]')).toBeVisible();
 				await page.getByRole("button", { name: "Retry" }).click();
-				await expect(page.getByRole("status")).toContainText("HTTP 403");
+				await expect(page.locator(".hpp-capture-status")).toContainText("HTTP 403");
 				await page.getByLabel("Page URL").fill("https://example.com/untitled");
 				await expect(page.getByLabel("Filename")).toHaveValue("example.com.html");
-				await expect(page.getByRole("status")).toContainText("No page title found");
+				await expect(page.locator(".hpp-capture-status")).toContainText("No page title found");
 				const starts = await page.evaluate(() => (window as any).captureStarts);
 				await page.getByLabel("Page URL").fill("https://example.com/slow");
-				await expect(page.getByRole("status")).toContainText("Preparing page");
+				await expect(page.locator(".hpp-capture-status")).toContainText("Preparing page");
 				await expect.poll(() => page.evaluate(() => (window as any).captureStarts)).toBe(starts + 1);
 				await page.getByLabel("Filename").fill("User choice.html");
-				await expect(page.getByRole("status")).toContainText("Preparing page");
+				await expect(page.locator(".hpp-capture-status")).toContainText("Preparing page");
 				await page.getByLabel("Page URL").fill("https://example.com/new");
-				await expect(page.getByRole("status")).toHaveText("Page ready to save.");
+				await expect(page.locator(".hpp-capture-status")).toHaveText("Page ready to save.");
 				await page.waitForTimeout(1400);
 				await expect(page.getByLabel("Filename")).toHaveValue("User choice.html");
 				expect(await page.evaluate(() => (window as any).captureCancels)).toBeGreaterThan(0);
@@ -158,47 +175,89 @@ for (const width of [320, 760]) {
 			await page.screenshot({ path: testInfo.outputPath(`capture-${width}-${theme}.png`) });
 			await page.getByLabel("Filename").fill("My filename.html");
 			await page.getByLabel("Page URL").fill("https://example.com/other");
-			await expect(page.getByRole("status")).toHaveText("Page ready to save.");
+			await expect(page.locator(".hpp-capture-status")).toHaveText("Page ready to save.");
 			await expect(page.getByLabel("Filename")).toHaveValue("My filename.html");
 			await page.getByLabel("Destination folder").fill("Research/Papers");
 			await page.getByLabel("Destination folder").fill("../outside");
 			await page.getByRole("button", { name: "Save" }).click();
 			await expect(page.getByRole("alert")).toContainText("vault-relative");
-			await page.getByLabel("Destination folder").fill("Research/Papers");
+			const savedFilename = width === 320 ? `${"LongCaptureName".repeat(8)}.html` : "My filename.html";
+			const savedFolder = width === 320 ? `Research/${"LongFolder".repeat(8)}` : "Research/Papers";
+			await page.getByLabel("Filename").fill(savedFilename);
+			await page.getByLabel("Destination folder").fill(savedFolder);
+			await page.evaluate(() => { (window as any).failNextSave = true; });
+			await page.getByRole("button", { name: "Save" }).click();
+			await expect(page.getByRole("alert")).toContainText("Vault is read-only");
+			await expect(page.locator(".hpp-capture-status")).toHaveText("Page ready to save.");
+			await expect(page.getByLabel("Filename")).toHaveValue(savedFilename);
 			await page.getByRole("button", { name: "Save" }).click();
 			expect(await page.evaluate(() => (window as any).captureResult)).toEqual({
 				url: "https://example.com/other",
-				folder: "Research/Papers",
-				filename: "My filename.html",
+				folder: savedFolder,
+				filename: savedFilename,
 				content: "<html>captured</html>",
 			});
+			await expect(page.locator(".hpp-capture-saved-status")).toHaveText("Saved to your vault");
+			await expect(page.locator(".hpp-capture-saved-details dt")).toHaveText(["Filename", "Folder"]);
+			await expect(page.locator(".hpp-capture-saved-details dd").nth(0)).toHaveText(savedFilename);
+			await expect(page.locator(".hpp-capture-saved-details dd").nth(1)).toHaveText(savedFolder);
+			expect(await page.locator(".hpp-capture-saved").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+			expect(await modal.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+			await page.getByRole("button", { name: "Show in folder" }).click();
+			await expect.poll(() => page.evaluate(() => (window as any).captureRevealed))
+				.toBe(`${savedFolder}/${savedFilename}`);
+			await expect(page.locator(".hpp-capture-saved-status")).toHaveText("Saved to your vault");
+			await page.getByRole("button", { name: "Done" }).click();
+			await expect(page.locator(".modal")).toHaveCount(0);
 			if (width === 760 && theme === "light") {
 				await page.evaluate(() => (window as any).openCapture("", ""));
 				const queuedStarts = await page.evaluate(() => (window as any).captureStarts);
 				await page.getByLabel("Page URL").fill("https://example.com/slow");
 				await page.getByLabel("Page URL").press("Enter");
-				await expect(page.getByRole("status")).toContainText("Will save when ready");
+				await expect(page.locator(".hpp-capture-status")).toContainText("Will save when ready");
 				expect(await page.evaluate(() => (window as any).captureResult)).toBeUndefined();
 				await expect.poll(() => page.evaluate(() => (window as any).captureStarts)).toBe(queuedStarts + 1);
-				await expect(page.getByRole("status")).toContainText("Will save when ready");
+				await expect(page.locator(".hpp-capture-status")).toContainText("Will save when ready");
 				await expect.poll(() => page.evaluate(() => (window as any).captureResult?.filename)).toBe("Example Page A title.html");
+				await expect(page.locator(".hpp-capture-saved-status")).toHaveText("Saved to your vault");
+				await page.getByRole("button", { name: "Open" }).click();
+				await expect(page.locator(".modal")).toHaveCount(0);
+				expect(await page.evaluate(() => (window as any).captureOpened)).toBe("Articles/Example Page A title.html");
 				await page.evaluate(() => (window as any).openCapture("", ""));
 				await page.getByLabel("Page URL").fill("https://example.com/slow");
 				await page.getByLabel("Page URL").press("Enter");
 				await page.getByLabel("Filename").fill("Edited.html");
-				await expect(page.getByRole("status")).toHaveText("Page ready to save.");
+				await expect(page.locator(".hpp-capture-status")).toHaveText("Page ready to save.");
 				expect(await page.evaluate(() => (window as any).captureResult)).toBeUndefined();
 				await page.getByLabel("Filename").press("Enter");
 				expect(await page.evaluate(() => (window as any).captureResult?.filename)).toBe("Edited.html");
+				await expect(page.locator(".hpp-capture-saved-status")).toHaveText("Saved to your vault");
+				await page.getByRole("button", { name: "Done" }).click();
 				const cancels = await page.evaluate(() => (window as any).captureCancels);
 				const starts = await page.evaluate(() => (window as any).captureStarts);
 				await page.evaluate(() => (window as any).openCapture("", ""));
 				await page.getByLabel("Page URL").fill("https://example.com/slow");
-				await expect(page.getByRole("status")).toContainText("Preparing page");
+				await expect(page.locator(".hpp-capture-status")).toContainText("Preparing page");
 				await expect.poll(() => page.evaluate(() => (window as any).captureStarts)).toBe(starts + 1);
 				await page.getByRole("button", { name: "Cancel" }).click();
 				expect(await page.evaluate(() => (window as any).captureCancels)).toBe(cancels + 1);
-				expect(await page.evaluate(() => (window as any).captureResult)).toBeNull();
+				expect(await page.evaluate(() => (window as any).captureResult)).toBeUndefined();
+				await page.evaluate(() => (window as any).openCapture("", ""));
+				await page.getByLabel("Page URL").fill("https://example.com/slow");
+				await page.getByLabel("Page URL").press("Enter");
+				await expect(page.locator(".hpp-capture-status")).toContainText("Will save when ready");
+				await page.getByLabel("Page URL").fill("https://example.com/new");
+				await expect(page.locator(".hpp-capture-status"))
+					.toHaveText("URL changed. Preparing the new page...");
+				await expect(page.locator(".hpp-capture-status"))
+					.toHaveText("Page ready. Press Save again to capture the changed URL.");
+				expect(await page.evaluate(() => (window as any).captureResult)).toBeUndefined();
+				expect(await page.evaluate(() => (window as any).captureUrls.at(-1)))
+					.toBe("https://example.com/new");
+				await page.getByRole("button", { name: "Save", exact: true }).click();
+				await expect.poll(() => page.evaluate(() => (window as any).captureResult?.url))
+					.toBe("https://example.com/new");
+				await page.getByRole("button", { name: "Done" }).click();
 			}
 		});
 	}

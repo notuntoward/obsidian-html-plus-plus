@@ -50,6 +50,7 @@ export interface HtmlPlusPlusSettings
 	defaultHighlightColor: HighlightColorName;
 	autoCopyHighlightLink: boolean;
 	tintOpenNoteAnchor: boolean;
+	cleanupDesktopPreview: boolean;
 	debugLogging: boolean;
 	captureFolder: string;
 	autoPrepareCapture: boolean;
@@ -71,6 +72,7 @@ export const DEFAULT_SETTINGS: HtmlPlusPlusSettings = {
 	highlightAppearanceGreen: DEFAULT_HIGHLIGHT_SLOT_APPEARANCES.green,
 	autoCopyHighlightLink: false,
 	tintOpenNoteAnchor: true,
+	cleanupDesktopPreview: true,
 	debugLogging: false,
 	captureFolder: "HTML++ Captures",
 	autoPrepareCapture: false,
@@ -242,6 +244,11 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			new Notice("HTML++ reset an invalid automatic highlight-link setting.");
 			shouldSave = true;
 		}
+		if (typeof this.settings.cleanupDesktopPreview !== "boolean") {
+			this.settings.cleanupDesktopPreview = DEFAULT_SETTINGS.cleanupDesktopPreview;
+			new Notice("HTML++ reset an invalid desktop cleanup preview setting.");
+			shouldSave = true;
+		}
 		let resetSlotSettings = false;
 		for (const { name } of HIGHLIGHT_PALETTE) {
 			const labelKey = HIGHLIGHT_SLOT_LABEL_KEYS[name];
@@ -287,8 +294,13 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			clipboardUrl = "";
 		}
 
-		const request = await new Promise<CaptureRequest | null>((resolve) => {
-			new CaptureUrlModal(this.app, activeUrl, clipboardUrl, this.settings.captureFolder, this.settings.autoPrepareCapture, (url) => {
+		const modal = new CaptureUrlModal(
+			this.app,
+			activeUrl,
+			clipboardUrl,
+			this.settings.captureFolder,
+			this.settings.autoPrepareCapture,
+			(url) => {
 				if (this.captureSession) void this.captureSession.cancel();
 				const session = prepareCapture(win, url);
 				this.captureSession = session;
@@ -297,25 +309,37 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 					() => { if (this.captureSession === session) this.captureSession = null; },
 				);
 				return session;
-			}, resolve).open();
-		});
-		if (!request) return;
-
-		await this.captureUrl(request, win);
+			},
+			async (request) => {
+				const file = await this.captureUrl(request);
+				return {
+					filename: file.name,
+					folder: file.parent?.path ?? "",
+					open: async () => {
+						await openFileInLeaf(this.app, file, {
+							newLeaf: "tab", reuseExisting: false, preferredWindow: win,
+						});
+					},
+					reveal: async () => {
+						const fullPath = getFullCapturePath(this.app, file.path);
+						await revealInFileManager(win, fullPath);
+					},
+				};
+			},
+		);
+		modal.open();
 	}
 
-	private async captureUrl(request: CaptureRequest, preferredWindow?: Window): Promise<void> {
+	private async captureUrl(request: CaptureRequest): Promise<TFile> {
 		let parsedUrl: URL;
 		let file: TFile;
 		try {
 			parsedUrl = new URL(request.url);
 		} catch {
-			new Notice("Enter a valid http:// or https:// page URL.");
-			return;
+			throw new Error("Enter a valid http:// or https:// page URL.");
 		}
 		if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
-			new Notice("HTML++ can capture http:// and https:// pages only.");
-			return;
+			throw new Error("HTML++ can capture http:// and https:// pages only.");
 		}
 
 		try {
@@ -326,23 +350,15 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			const capturePath = await getAvailableCapturePath(this.app, folder, request.filename);
 			file = await this.app.vault.create(capturePath, request.content);
 		} catch (error) {
-			new Notice("HTML++ could not capture the page: " + String(error));
-			return;
+			throw new Error("HTML++ could not capture the page: " + String(error));
 		}
 		this.lastCapturedFile = file;
-		new Notice(`Captured page: ${file.path}`);
 		if (this.settings.companionNote) {
-			try {
-				await this.createCompanionNote(file, parsedUrl);
-			} catch (error) {
+			void this.createCompanionNote(file, parsedUrl).catch((error: unknown) => {
 				new Notice("Page saved, but HTML++ could not create the companion note: " + String(error));
-			}
+			});
 		}
-		try {
-			await openFileInLeaf(this.app, file, { newLeaf: "tab", reuseExisting: false, preferredWindow });
-		} catch (error) {
-			new Notice("Page saved, but HTML++ could not open it: " + String(error));
-		}
+		return file;
 	}
 
 	private async createCompanionNote(file: TFile, url: URL): Promise<void> {
@@ -427,8 +443,8 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 
 	private async revealLastCapture(): Promise<void> {
 		if (!this.lastCapturedFile) return;
-		const fullPath = getFullCapturePath(this.app, this.lastCapturedFile.path);
 		try {
+			const fullPath = getFullCapturePath(this.app, this.lastCapturedFile.path);
 			const win = activeWindow as CaptureWindow;
 			await revealInFileManager(win, fullPath);
 		} catch (error) {
@@ -513,6 +529,11 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 						name: "Tint an open note's anchor",
 						desc: "Show a faint tint in the note's color on its attached region while the note is open.",
 						control: { type: "toggle", key: "tintOpenNoteAnchor" },
+					},
+					{
+						name: "Use desktop-width preview during cleanup",
+						desc: "Render at least 1440 px wide and scale to fit while Remove or Keep is active, revealing desktop-only content. Exiting cleanup restores the pane view; the preview does not change saved HTML.",
+						control: { type: "toggle", key: "cleanupDesktopPreview" },
 					},
 				],
 			},
@@ -601,6 +622,11 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 		if (key === "tintOpenNoteAnchor") {
 			for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
 				if (leaf.view instanceof HtmlPlusPlusView) leaf.view.refreshNoteAnchorTint();
+			}
+		}
+		if (key === "cleanupDesktopPreview") {
+			for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
+				if (leaf.view instanceof HtmlPlusPlusView) leaf.view.refreshCleanupPreview();
 			}
 		}
 		if (

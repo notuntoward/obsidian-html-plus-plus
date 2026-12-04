@@ -14,12 +14,11 @@ function setEmptyViewRegistry(app: App): void {
 }
 
 describe("HTML++ plugin", () => {
-	it("reports opening and companion-note failures without losing the saved capture", async () => {
+	it("reports companion-note failures without losing the saved capture", async () => {
 		const app = new App();
 		const captured = { path: "page.html", basename: "page" } as TFile;
 		const create = vi.fn().mockResolvedValueOnce(captured).mockRejectedValueOnce(new Error("note failed"));
 		Object.defineProperty(app, "vault", { value: { adapter: { exists: async () => false }, create } });
-		const getLeaf = vi.spyOn(app.workspace, "getLeaf").mockImplementation(() => { throw new Error("tab failed"); });
 		MockNotice.notices.length = 0;
 		const plugin = new HtmlPlusPlusPlugin(app, {
 			id: "html-plus-plus", name: "HTML++", author: "test", version: "1.0.0",
@@ -27,15 +26,13 @@ describe("HTML++ plugin", () => {
 		});
 		plugin.settings.companionNote = true;
 
-		await plugin["captureUrl"]({ url: "https://example.com/", folder: "", filename: "page.html", content: "<html></html>" });
+		await expect(plugin["captureUrl"]({
+			url: "https://example.com/", folder: "", filename: "page.html", content: "<html></html>",
+		})).resolves.toBe(captured);
 
 		expect(plugin["lastCapturedFile"]).toBe(captured);
-		expect(getLeaf).toHaveBeenCalledWith("tab");
-		expect(MockNotice.notices.map((notice: { message: string }) => notice.message)).toEqual([
-			"Captured page: page.html",
-			"Page saved, but HTML++ could not create the companion note: Error: note failed",
-			"Page saved, but HTML++ could not open it: Error: tab failed",
-		]);
+		await vi.waitFor(() => expect(MockNotice.notices.map((notice: { message: string }) => notice.message))
+			.toEqual(["Page saved, but HTML++ could not create the companion note: Error: note failed"]));
 	});
 
 	it("creates companion content before writing frontmatter, without overwriting it", async () => {
@@ -110,6 +107,19 @@ describe("HTML++ plugin", () => {
 		expect(plugin.settings.autoCopyHighlightLink).toBe(false);
 		expect(persist).not.toHaveBeenCalled();
 	});
+
+	it.each([null, { autoCopyHighlightLink: false }, { autoCopyHighlightLink: false, cleanupDesktopPreview: false }])(
+		"defaults desktop cleanup on without overwriting a saved opt-out (%j)",
+		async (saved) => {
+			const plugin = new HtmlPlusPlusPlugin(new App(), {
+				id: "html-plus-plus", name: "HTML++", author: "test", version: "1.0.0",
+				minAppVersion: "1.14.0", description: "Test plugin",
+			});
+			vi.spyOn(plugin, "loadData").mockResolvedValue(saved);
+			await plugin.loadSettings();
+			expect(plugin.settings.cleanupDesktopPreview).toBe(saved?.cleanupDesktopPreview !== false);
+		},
+	);
 
 	it("restores saved note drafts into their already open HTML++ views", async () => {
 		const app = new App();
@@ -399,6 +409,10 @@ describe("HTML++ plugin", () => {
 		await tab.setControlValue("tintOpenNoteAnchor", false);
 		expect(plugin.settings.tintOpenNoteAnchor).toBe(false);
 		expect(refreshTint).toHaveBeenCalledOnce();
+		const refreshCleanup = vi.spyOn(view, "refreshCleanupPreview").mockImplementation(() => {});
+		await tab.setControlValue("cleanupDesktopPreview", false);
+		expect(plugin.settings.cleanupDesktopPreview).toBe(false);
+		expect(refreshCleanup).toHaveBeenCalledOnce();
 		const update = vi.fn();
 		Object.defineProperty(tab, "update", { value: update });
 		await tab.setControlValue("linkTemplatePreset", "callout");

@@ -299,4 +299,17 @@ describe("shared annotation undo history", () => {
 		expect(choose.mock.calls[0][1]).toBe(true);
 		expect(history.peek(file, "undo")).toBeUndefined();
 	});
+
+	it("refuses an oversized destructive edit even when the capacity choice would save without undo", async () => {
+		const choose = vi.fn(async () => "save-without-undo" as const);
+		const history = createHistory(choose, 10, 100);
+		const file = { path: "snapshot.html" } as TFile;
+		const before = "a";
+		const after = "a much larger cleanup";
+		const prepared = await history.prepareNewWrite(file, before, after, createPatch(before, after), true);
+
+		expect(prepared).toBeNull();
+		expect(choose).toHaveBeenCalledWith(expect.anything(), true, true);
+		expect(history.peek(file, "undo")).toBeUndefined();
+	});
 });

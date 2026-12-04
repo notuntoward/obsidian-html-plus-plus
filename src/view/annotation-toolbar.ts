@@ -19,9 +19,13 @@ export interface AnnotationToolbarState {
 	annotationsVisible: boolean;
 	zoomPercent: number;
 	selectedHighlight: SelectedHighlight | null;
+	cleanupMode: "remove" | "keep" | null;
+	infobarEditable: boolean;
 }
 
 const toolbarActions = {
+	removeElement: { label: "Remove element", menuLabel: "Remove element", icon: "scissors" },
+	keepContent: { label: "Keep only this content", menuLabel: "Keep only this content", icon: "crop" },
 	undo: { label: "Undo annotation edit", menuLabel: "Undo", icon: "undo-2" },
 	redo: { label: "Redo annotation edit", menuLabel: "Redo", icon: "redo-2" },
 	pointer: { label: "Clear text selection", menuLabel: "Pointer", icon: "mouse-pointer-2" },
@@ -33,6 +37,7 @@ const toolbarActions = {
 	zoomIn: { label: "Zoom in", menuLabel: "Zoom in", icon: "plus" },
 	visibility: { label: "Hide annotations", menuLabel: "Hide annotations", icon: "eye" },
 	sidebar: { label: "Toggle annotations and backlinks", menuLabel: "Toggle annotations and backlinks", icon: "panel-right" },
+	editInfobar: { label: "Edit SingleFile infobar", menuLabel: "Edit infobar", icon: "info" },
 } satisfies Record<string, { label: string; menuLabel: string; icon: IconName }>;
 
 type ToolbarActionId = keyof typeof toolbarActions;
@@ -44,6 +49,7 @@ export type AnnotationActions = Record<ToolbarActionId, () => void> & {
 	copyDestination(target: SelectedHighlight): void;
 	attachedNote(target: SelectedHighlight): void;
 	deleteHighlight(target: SelectedHighlight): void;
+	editInfobar(): void;
 };
 
 export function mountAnnotationToolbar(
@@ -64,12 +70,39 @@ export function mountAnnotationToolbar(
 		});
 		if (id !== "fit") setIcon(control, icon);
 		if (text) control.createSpan({ text });
-		control.addEventListener("click", actions[id]);
+		control.addEventListener("click", () => actions[id]());
 		return control;
 	};
 	const divider = (cls: string): void => {
 		element.createSpan({ cls: `hpp-toolbar-divider ${cls}`, attr: { "aria-hidden": "true" } });
 	};
+	const removeElement = button(element, "removeElement", "hpp-cleanup-wide");
+	const keepContent = button(element, "keepContent", "hpp-cleanup-wide");
+	const clean = element.createEl("button", {
+		cls: "hpp-toolbar-button hpp-cleanup-compact",
+		attr: { type: "button", "aria-label": "Clean snapshot", title: "Clean", "data-action": "clean" },
+	});
+	const cleanIcon = clean.createSpan();
+	const cleanLabel = clean.createSpan({ text: "Clean" });
+	setIcon(cleanIcon, "chevron-down");
+	clean.addEventListener("click", () => {
+		const activeMode = state.cleanupMode;
+		if (activeMode) {
+			if (activeMode === "remove") actions.removeElement();
+			else actions.keepContent();
+			return;
+		}
+		const menu = new Menu();
+		for (const id of ["removeElement", "keepContent"] as const) {
+			const { menuLabel, icon } = toolbarActions[id];
+			menu.addItem((item) => item
+				.setTitle(menuLabel)
+				.setIcon(icon)
+				.onClick(actions[id]));
+		}
+		const rect = clean.getBoundingClientRect();
+		menu.showAtPosition({ x: rect.left, y: rect.bottom }, host.ownerDocument);
+	});
 	button(element, "undo", "hpp-top-secondary hpp-top-history");
 	button(element, "redo", "hpp-top-secondary hpp-top-history");
 	divider("hpp-top-secondary");
@@ -103,14 +136,19 @@ export function mountAnnotationToolbar(
 	setIcon(more, "ellipsis");
 	more.addEventListener("click", () => {
 		const menu = new Menu();
-		for (const id of ["undo", "redo", "note", "copy", "zoomOut", "fit", "zoomIn", "visibility", "sidebar"] as const) {
+		for (const id of [
+			"removeElement", "keepContent", "undo", "redo", "note", "copy", "zoomOut", "fit",
+			"zoomIn", "visibility", "sidebar", "editInfobar",
+		] as const) {
 			const control = element.querySelector<HTMLElement>(`[data-action="${id}"]`);
 			if (control?.getClientRects().length) continue;
+			if ((id === "removeElement" || id === "keepContent") && clean.getClientRects().length) continue;
+			if (id === "editInfobar" && !state.infobarEditable) continue;
 			const { menuLabel, icon } = toolbarActions[id];
 			menu.addItem((item) => item
 				.setTitle(id === "visibility" && !state.annotationsVisible ? "Show annotations" : menuLabel)
 				.setIcon(id === "visibility" && !state.annotationsVisible ? "eye-off" : icon)
-				.onClick(actions[id]));
+				.onClick(() => actions[id]()));
 		}
 		const rect = more.getBoundingClientRect();
 		menu.showAtPosition({ x: rect.left, y: rect.bottom }, host.ownerDocument);
@@ -119,6 +157,22 @@ export function mountAnnotationToolbar(
 		element,
 		note,
 		update(placingNote: boolean): void {
+			removeElement.setAttribute("aria-pressed", String(state.cleanupMode === "remove"));
+			keepContent.setAttribute("aria-pressed", String(state.cleanupMode === "keep"));
+			clean.setAttribute("aria-pressed", String(state.cleanupMode !== null));
+			cleanLabel.textContent = state.cleanupMode ? "Done" : "Clean";
+			clean.setAttribute("aria-label", state.cleanupMode ? "Finish cleanup" : "Clean snapshot");
+			clean.title = state.cleanupMode === "remove"
+				? "Ctrl+click to stage targets, then press Enter to remove them together; click Done to finish"
+				: state.cleanupMode === "keep"
+					? "Finish cleanup and restore reading view (Esc)"
+					: "Clean; Ctrl+click stages multiple targets, then press Enter to remove them together";
+			setIcon(cleanIcon, state.cleanupMode ? "check" : "chevron-down");
+			removeElement.title = state.cleanupMode === "remove"
+				? "Ctrl+click to stage targets, then press Enter to remove them together; click again to finish"
+				: "Remove element; Ctrl+click stages multiple targets, then press Enter to remove them together";
+			keepContent.title = state.cleanupMode === "keep"
+				? "Finish keeping content and restore reading view (Esc)" : "Keep only this content";
 			pointer.setAttribute("aria-pressed", String(!state.highlightMode && !placingNote));
 			highlighter.setAttribute("aria-pressed", String(state.highlightMode && !placingNote));
 			highlighter.title = state.highlightMode
@@ -127,7 +181,6 @@ export function mountAnnotationToolbar(
 			for (const swatch of swatches) {
 				const active = swatch.dataset.highlightColor === state.activeHighlightColor;
 				swatch.setAttribute("aria-pressed", String(active));
-				swatch.textContent = active ? "✓" : "";
 			}
 			note.setAttribute("aria-pressed", String(placingNote));
 			readout.textContent = `${state.zoomPercent}%`;
