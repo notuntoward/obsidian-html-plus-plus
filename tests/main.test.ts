@@ -362,7 +362,7 @@ describe("HTML++ plugin", () => {
 	it("uses declarative settings and persists link-template updates", async () => {
 		const app = new App();
 		setEmptyViewRegistry(app);
-		Object.defineProperty(app.workspace, "getLeavesOfType", { value: () => [] });
+		Object.defineProperty(app.workspace, "getLeavesOfType", { configurable: true, value: () => [] });
 		const plugin = new HtmlPlusPlusPlugin(app, { id: "html-plus-plus", name: "HTML++" } as any);
 		await plugin.onload();
 
@@ -391,6 +391,14 @@ describe("HTML++ plugin", () => {
 		expect(plugin.settings.highlightLabelGreen).toBe("Definition");
 		await tab.setControlValue("autoCopyHighlightLink", true);
 		expect(plugin.settings.autoCopyHighlightLink).toBe(true);
+		const leaf = app.workspace.getLeaf("tab");
+		const view = new HtmlPlusPlusView(leaf, plugin);
+		leaf.view = view;
+		const refreshTint = vi.spyOn(view, "refreshNoteAnchorTint").mockImplementation(() => {});
+		vi.spyOn(app.workspace, "getLeavesOfType").mockReturnValue([leaf]);
+		await tab.setControlValue("tintOpenNoteAnchor", false);
+		expect(plugin.settings.tintOpenNoteAnchor).toBe(false);
+		expect(refreshTint).toHaveBeenCalledOnce();
 		const update = vi.fn();
 		Object.defineProperty(tab, "update", { value: update });
 		await tab.setControlValue("linkTemplatePreset", "callout");

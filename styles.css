@@ -156,6 +156,7 @@
 	border: 0;
 	box-shadow: none;
 	color: inherit;
+	display: block;
 	grid-column: 2;
 	grid-row: 1;
 	height: auto;
@@ -163,6 +164,7 @@
 	overflow-wrap: anywhere;
 	text-align: left;
 	white-space: normal;
+	width: 100%;
 }
 
 .hpp-annotation-jump:disabled {
@@ -198,7 +200,9 @@
 	grid-column: 2;
 	grid-row: 2;
 	height: auto;
+	justify-self: start;
 	max-width: 100%;
+	min-width: 0;
 	overflow-wrap: anywhere;
 	white-space: normal;
 }
@@ -485,36 +489,73 @@
 
 .hpp-top-toolbar {
 	align-items: center;
-	background: var(--background-secondary);
-	border: 1px solid var(--background-modifier-border);
-	border-radius: var(--radius-m);
+	background: var(--background-primary);
+	border-bottom: 1px solid var(--background-modifier-border);
+	box-sizing: border-box;
 	display: flex;
-	flex-wrap: wrap;
-	gap: var(--size-2-1);
-	margin: var(--size-4-1) var(--size-4-2) 0;
-	padding: var(--size-2-1);
-	width: fit-content;
-	max-width: calc(100% - var(--size-4-4));
+	flex: 0 0 38px;
+	font-family: var(--font-interface);
+	gap: 2px;
+	height: 38px;
+	padding-inline: 4px;
+	width: 100%;
 }
 
-.hpp-top-toolbar button {
-	min-width: 0;
-	overflow-wrap: anywhere;
-	white-space: normal;
+.hpp-top-toolbar .hpp-toolbar-button {
+	align-items: center;
+	background: transparent;
+	border-radius: 4px;
+	box-shadow: none;
+	color: var(--text-normal);
+	display: inline-flex;
+	flex: 0 0 auto;
+	gap: 4px;
+	height: 26px;
+	justify-content: center;
+	min-width: 26px;
+	padding: 0 4px;
+	white-space: nowrap;
+}
+
+.hpp-top-toolbar .hpp-toolbar-button .svg-icon {
+	height: 16px;
+	width: 16px;
+}
+
+.hpp-top-toolbar .hpp-toolbar-button:hover {
+	background: var(--interactive-hover);
+}
+
+.hpp-top-toolbar .hpp-toolbar-button:focus-visible {
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: 1px;
+}
+
+.hpp-toolbar-divider {
+	align-self: center;
+	background: var(--background-modifier-border);
+	flex: 0 0 1px;
+	height: 20px;
+	margin-inline: 4px;
+}
+
+.hpp-toolbar-spacer {
+	flex: 1 1 auto;
 }
 
 .hpp-top-toolbar .hpp-highlight-slot {
 	align-items: center;
 	background: var(--background-modifier-form-field);
 	border: 1px solid var(--background-modifier-border);
-	border-radius: 50%;
+	border-radius: 4px;
 	box-sizing: border-box;
 	color: var(--hpp-highlight-slot-text-color);
 	display: inline-flex;
 	flex: 0 0 24px;
 	height: 26px;
+	isolation: isolate;
 	justify-content: center;
-	margin-inline: 3px;
+	margin-inline: 2px;
 	padding: 0;
 	position: relative;
 }
@@ -532,8 +573,10 @@
 	background: var(--hpp-highlight-slot-color);
 	border-radius: 50%;
 	content: "";
-	inset: 0.22rem;
+	height: 14px;
 	position: absolute;
+	width: 14px;
+	z-index: -1;
 }
 
 .hpp-top-toolbar .hpp-highlight-slot[aria-pressed="true"] {
@@ -571,29 +614,24 @@
 	width: 1px;
 }
 
-.hpp-top-overflow {
-	display: inline-flex;
+.hpp-note-drag-preview {
+	pointer-events: none;
+	position: fixed;
+	z-index: var(--layer-popover);
+	color: var(--text-normal);
 }
 
-@container (max-width: 759px) {
-	.hpp-top-toolbar {
-		width: calc(100% - var(--size-4-4));
-	}
+.hpp-top-toolbar [data-action="note"] {
+	touch-action: none;
+}
 
-	.hpp-top-toolbar .hpp-annotation-visibility {
+@container (width < 760px) {
+	.hpp-top-toolbar .hpp-top-wide {
 		display: none;
-	}
-
-	.hpp-top-toolbar .hpp-zoom-controls {
-		display: none;
-	}
-
-	.hpp-top-overflow {
-		margin-inline-start: auto;
 	}
 }
 
-@container (max-width: 479px) {
+@container (width < 480px) {
 	.hpp-top-toolbar .hpp-top-secondary {
 		display: none;
 	}

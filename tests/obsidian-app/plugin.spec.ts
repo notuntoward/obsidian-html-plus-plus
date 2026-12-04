@@ -5,6 +5,7 @@ import { createServer, type Server } from "node:http";
 import * as path from "node:path";
 import { chromium, expect, test } from "@playwright/test";
 import { launchObsidian, PLUGIN_ID, type ObsidianRun } from "./harness";
+import type { App } from "obsidian";
 
 const REPO = path.resolve(__dirname, "..", "..");
 const COMMANDS = [
@@ -156,6 +157,77 @@ test("opens a stock SingleFile snapshot in the HTML++ view", async () => {
 	await expect(view).toBeVisible();
 	await expect(view.frameLocator(".hpp-frame").locator(".single-file-highlight").first()).toBeVisible();
 });
+
+for (const popout of [false, true]) {
+	test(`toolbar pointer note drag tracks its anchor and tints the open note in the ${popout ? "pop-out" : "main"} window`, async () => {
+		const filePath = `Pointer-note-${popout}.html`;
+		let page = run.page;
+		try {
+			await run.page.evaluate(async ({ filePath, popout }) => {
+				const app = (globalThis as typeof globalThis & { app: App }).app;
+				const file = await app.vault.create(filePath, "<html><body><p id='first'>First paragraph</p><p id='second'>Second paragraph</p></body></html>");
+				const leaf = app.workspace.getLeaf(popout ? "window" : false);
+				await leaf.openFile(file);
+				app.workspace.setActiveLeaf(leaf, { focus: true });
+			}, { filePath, popout });
+			if (popout) {
+				await expect.poll(async () => {
+					for (const candidate of run.page.context().pages()) {
+						if (candidate !== run.page && await candidate.locator(".hpp-view .hpp-frame").count()) {
+							page = candidate;
+							return true;
+						}
+					}
+					return false;
+				}).toBe(true);
+			}
+			const view = page.locator(".workspace-leaf.mod-active .hpp-view");
+			const frame = view.frameLocator(".hpp-frame:not(.hpp-frame-pending)");
+			await expect(frame.locator("#second")).toBeVisible();
+			await view.getByRole("button", { name: /Next highlight color Green/ }).click();
+			const note = (await view.getByRole("button", { name: "Place a note" }).boundingBox())!;
+			const first = (await frame.locator("#first").boundingBox())!;
+			const second = (await frame.locator("#second").boundingBox())!;
+			await page.mouse.move(note.x + 10, note.y + 10);
+			await page.mouse.down();
+			await page.mouse.move(first.x + 10, first.y + 5);
+			await expect(frame.locator("#first")).toHaveClass(/hpp-note-anchor-active/);
+			await page.mouse.move(second.x + 10, second.y + 5);
+			await expect(frame.locator("#second")).toHaveClass(/hpp-note-anchor-active/);
+			await page.mouse.up();
+			await expect(frame.locator("single-file-note textarea")).toBeFocused();
+			await expect(frame.locator("single-file-note .note-green")).toBeVisible();
+			const tint = await frame.locator("#second").evaluate((element) => getComputedStyle(element).backgroundColor);
+			expect(tint).not.toBe("rgba(0, 0, 0, 0)");
+			await view.screenshot({ path: test.info().outputPath("open-note-tint.png") });
+			await frame.locator("single-file-note textarea").press("Escape");
+			await expect(frame.locator("#second")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+			await view.getByRole("button", { name: "Open note 1", exact: true }).press("Enter");
+			await expect(frame.locator("#second")).toHaveCSS("background-color", tint);
+			const saved = await run.page.evaluate(async (filePath) => {
+				const app = (globalThis as typeof globalThis & { app: App }).app;
+				const file = app.vault.getFileByPath(filePath);
+				if (!file) throw new Error("The pointer-note fixture is unavailable.");
+				return app.vault.cachedRead(file);
+			}, filePath);
+			expect(saved).toContain('data-single-file-note-refs="1"');
+			expect(saved).not.toContain("hpp-note-anchor-tint");
+		} finally {
+			await run.page.evaluate(async (filePath) => {
+				const app = (globalThis as typeof globalThis & { app: App }).app;
+				const snapshot = app.vault.getFileByPath("Snapshot.html");
+				const mainLeaf = app.workspace.getLeavesOfType("html-plus-plus")
+					.find((leaf) => leaf.view.containerEl.ownerDocument === document);
+				if (!mainLeaf) throw new Error("The main-window fixture leaf is unavailable.");
+				app.workspace.setActiveLeaf(mainLeaf, { focus: true });
+				if (snapshot) await mainLeaf.openFile(snapshot);
+				const file = app.vault.getFileByPath(filePath);
+				if (file) await app.vault.delete(file);
+			}, filePath);
+			if (popout && page !== run.page) await page.close();
+		}
+	});
+}
 
 test("keeps section links in the snapshot in real Obsidian", async () => {
 	await run.page.evaluate(async () => {
@@ -622,24 +694,25 @@ for (const inPopout of [false, true]) {
 					}).toBe(true);
 				}
 				const view = page.locator(".workspace-leaf.mod-active .hpp-view");
-				const frame = view.frameLocator(".hpp-frame");
+				const frame = view.frameLocator(".hpp-frame:not(.hpp-frame-pending)");
+				const placeNote = async () => {
+					await view.getByRole("button", { name: "Place a note", exact: true }).click({ timeout: 5000 });
+					await frame.locator("#target").click({ timeout: 5000 });
+					await expect(frame.locator("single-file-note textarea")).toBeFocused();
+				};
 				await expect(frame.locator("#target")).toBeVisible();
 				if (action === "highlight") {
 					await frame.locator("#target").dblclick({ position: { x: 10, y: 8 } });
-					await view.getByRole("button", { name: "Highlight yellow", exact: true }).click({ timeout: 5000 });
+					await view.getByRole("button", { name: /^Highlight Yellow · 2$/ }).click({ timeout: 5000 });
 				} else {
-					await view.getByRole("button", { name: "Add SingleFile note" }).click();
+					await placeNote();
 					if (action === "collapse") {
 						const note = frame.locator("single-file-note");
 						const header = note.getByRole("button", { name: "Move or collapse note" });
-						const box = await header.boundingBox();
-						if (!box) throw new Error("Note header is not visible.");
-						const x = box.x + box.width / 2;
-						const y = box.y + box.height / 2;
-						await page.mouse.click(x, y);
-						await expect(header).toHaveAttribute("aria-expanded", "false");
-						// Reuse the same screen position: collapsing must not move Delete under the pointer.
-						await page.mouse.click(x, y);
+						await header.click();
+						const pin = view.locator(".hpp-note-pin");
+						await expect(pin).toBeVisible();
+						await pin.click();
 						await expect(note).toHaveCount(1);
 						await expect(header).toHaveAttribute("aria-expanded", "true");
 						await expect(note.locator("textarea")).toBeVisible();
@@ -650,6 +723,7 @@ for (const inPopout of [false, true]) {
 						await expect(note).toHaveCount(1);
 						return;
 					}
+					await view.getByRole("button", { name: "Clear text selection", exact: true }).click({ timeout: 5000 });
 				}
 				await page.keyboard.press("Control+z");
 				await expect.poll(readSource).toBe(original);
@@ -662,15 +736,15 @@ for (const inPopout of [false, true]) {
 				await expect.poll(readSource).toBe(original);
 				await page.keyboard.press("Control+y");
 				await expect.poll(readSource).toBe(edited);
-				const leaf = page.locator(".workspace-leaf.mod-active");
-				await leaf.getByRole("button", { name: "Undo annotation edit", exact: true }).press("Enter");
+				await view.getByRole("button", { name: "Undo annotation edit", exact: true }).press("Enter", { timeout: 5000 });
 				await expect.poll(readSource).toBe(original);
-				await leaf.getByRole("button", { name: "Redo annotation edit", exact: true }).press("Enter");
+				await view.getByRole("button", { name: "Redo annotation edit", exact: true }).press("Enter", { timeout: 5000 });
 				await expect.poll(readSource).toBe(edited);
 				// A new annotation after undo must discard the redo branch.
 				await page.keyboard.press("Control+z");
 				await expect.poll(readSource).toBe(original);
-				await view.getByRole("button", { name: "Add SingleFile note" }).click();
+				await placeNote();
+				await view.getByRole("button", { name: "Clear text selection", exact: true }).click({ timeout: 5000 });
 				await expect(frame.locator("single-file-note")).toHaveCount(1);
 				const branch = await readSource();
 				const redoNotices = async () => {
@@ -769,7 +843,7 @@ for (const gesture of ["popover", "sticky", "keyboard", "shadow-root", "shadow-r
 
 			if (gesture === "popover" || gesture === "shadow-root") {
 				await drag();
-				await view.getByRole("button", { name: "Highlight yellow", exact: true }).click({ timeout: 5000 });
+				await view.getByRole("button", { name: /^Highlight Yellow · 2$/ }).click({ timeout: 5000 });
 			} else if (gesture === "sticky" || gesture === "shadow-root-sticky") {
 				await view.getByRole("button", { name: "Toggle Highlighter", exact: true }).click();
 				await expect(view.getByRole("button", { name: "Toggle Highlighter", exact: true })).toHaveAttribute("aria-pressed", "true");
@@ -1444,7 +1518,7 @@ test("opens, searches, and closes standalone Find in the main window", async () 
 	const input = run.page.getByRole("searchbox", { name: "Find in HTML snapshot" });
 	await expect(input).toBeVisible();
 	await input.fill("This domain");
-	await expect(run.page.getByRole("status")).toHaveText(/\d+ of \d+ match(?:es)?/);
+	await expect(run.page.locator(".hpp-find-bar").getByRole("status")).toHaveText(/\d+ of \d+ match(?:es)?/);
 	const layout = await run.page.locator("[data-hpp-test-snapshot] .hpp-find-bar").evaluate((bar) => {
 		const status = bar.querySelector(".hpp-find-status")!;
 		const close = bar.querySelector(".hpp-find-close")!;
@@ -1470,7 +1544,7 @@ test("opens, searches, and closes standalone Find in the main window", async () 
 		return marker ? html.ownerDocument.defaultView!.getComputedStyle(marker).backgroundColor : null;
 	})).toBe("color(srgb 0.0627451 0.431373 0.588235 / 0.22)");
 	await input.press("Enter");
-	await expect(run.page.getByRole("status")).toHaveText(/\d+ of \d+ match(?:es)?/);
+	await expect(run.page.locator(".hpp-find-bar").getByRole("status")).toHaveText(/\d+ of \d+ match(?:es)?/);
 	await input.press("Escape");
 	await expect(input).not.toBeVisible();
 	await expect(run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame").locator("[data-hpp-find-overlay]")).toHaveCount(0);
@@ -1593,7 +1667,7 @@ test("the core search command opens Find in a pop-out", async () => {
 	const input = popout.getByRole("searchbox", { name: "Find in HTML snapshot" });
 	await expect(input).toBeVisible();
 	await input.fill("This domain");
-	await expect(popout.getByRole("status")).toHaveText(/\d+ of \d+ match(?:es)?/);
+	await expect(popout.locator(".hpp-find-bar").getByRole("status")).toHaveText(/\d+ of \d+ match(?:es)?/);
 	await expect(popout.frameLocator(".hpp-view iframe.hpp-frame").locator("[data-hpp-find-overlay]")).toHaveCount(1);
 	await input.press("Escape");
 	await expect(input).not.toBeVisible();

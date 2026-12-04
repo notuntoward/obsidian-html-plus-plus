@@ -35,6 +35,7 @@ import {
 	DEFAULT_HIGHLIGHT_SLOT_LABELS,
 	HIGHLIGHT_SLOT_APPEARANCE_KEYS,
 	HIGHLIGHT_SLOT_LABEL_KEYS,
+	HIGHLIGHT_SLOT_ORDER,
 	type HighlightSlotAppearanceSettingKey,
 	type HighlightSlotLabelSettingKey,
 } from "./view/annotation-toolbar";
@@ -48,6 +49,7 @@ export interface HtmlPlusPlusSettings
 	linkTemplatePreset: LinkTemplatePreset;
 	defaultHighlightColor: HighlightColorName;
 	autoCopyHighlightLink: boolean;
+	tintOpenNoteAnchor: boolean;
 	debugLogging: boolean;
 	captureFolder: string;
 	autoPrepareCapture: boolean;
@@ -68,6 +70,7 @@ export const DEFAULT_SETTINGS: HtmlPlusPlusSettings = {
 	highlightAppearanceBlue: DEFAULT_HIGHLIGHT_SLOT_APPEARANCES.blue,
 	highlightAppearanceGreen: DEFAULT_HIGHLIGHT_SLOT_APPEARANCES.green,
 	autoCopyHighlightLink: false,
+	tintOpenNoteAnchor: true,
 	debugLogging: false,
 	captureFolder: "HTML++ Captures",
 	autoPrepareCapture: false,
@@ -135,7 +138,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			checkCallback: (checking) => {
 				const view = this.app.workspace.getActiveViewOfType(HtmlPlusPlusView);
 				if (!view) return false;
-				if (!checking) view.toggleAnnotationSidebar();
+				if (!checking) view.annotationActions.sidebar();
 				return true;
 			},
 		});
@@ -146,7 +149,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				checkCallback: (checking) => {
 					const view = this.app.workspace.getActiveViewOfType(HtmlPlusPlusView);
 					if (!view) return false;
-					if (!checking) void view.highlightSelection(color.name);
+					if (!checking) void view.annotationActions.highlight(color.name);
 					return true;
 				},
 			});
@@ -157,7 +160,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			checkCallback: (checking) => {
 				const view = this.app.workspace.getActiveViewOfType(HtmlPlusPlusView);
 				if (!view) return false;
-				if (!checking) void view.highlightSelection(this.settings.defaultHighlightColor);
+				if (!checking) void view.annotationActions.highlight(this.settings.defaultHighlightColor);
 				return true;
 			},
 		});
@@ -179,7 +182,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			checkCallback: (checking) => {
 				const view = this.app.workspace.getActiveViewOfType(HtmlPlusPlusView);
 				if (!view) return false;
-				if (!checking) void view.undoLastAnnotationWrite();
+				if (!checking) view.annotationActions.undo();
 				return true;
 			},
 		});
@@ -189,7 +192,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			checkCallback: (checking) => {
 				const view = this.app.workspace.getActiveViewOfType(HtmlPlusPlusView);
 				if (!view) return false;
-				if (!checking) void view.redoLastAnnotationWrite();
+				if (!checking) view.annotationActions.redo();
 				return true;
 			},
 		});
@@ -506,27 +509,33 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 						desc: "Enable additional HTML++ diagnostics.",
 						control: { type: "toggle", key: "debugLogging" },
 					},
+					{
+						name: "Tint an open note's anchor",
+						desc: "Show a faint tint in the note's color on its attached region while the note is open.",
+						control: { type: "toggle", key: "tintOpenNoteAnchor" },
+					},
 				],
 			},
 			{
 				type: "group",
 				heading: "Highlight palette",
-				items: HIGHLIGHT_PALETTE.flatMap((color, index) => {
-					const labelKey = HIGHLIGHT_SLOT_LABEL_KEYS[color.name];
-					const appearanceKey = HIGHLIGHT_SLOT_APPEARANCE_KEYS[color.name];
+				items: HIGHLIGHT_SLOT_ORDER.flatMap((color, index) => {
+					const labelKey = HIGHLIGHT_SLOT_LABEL_KEYS[color];
+					const appearanceKey = HIGHLIGHT_SLOT_APPEARANCE_KEYS[color];
+					const label = DEFAULT_HIGHLIGHT_SLOT_LABELS[color];
 					return [
 						{
-							name: `${color.label} · slot ${index + 1} meaning`,
+							name: `${label} · slot ${index + 1} meaning`,
 							desc: "Editable name for this fixed SingleFile color slot.",
 							control: { type: "text" as const, key: labelKey },
 						},
 						{
-							name: `${color.label} · slot ${index + 1} appearance`,
+							name: `${label} · slot ${index + 1} appearance`,
 							desc: "The stock appearance is fixed; existing snapshot colors are never rewritten.",
 							control: {
 								type: "dropdown" as const,
 								key: appearanceKey,
-								options: { "singlefile-default": `SingleFile default: ${color.label}` },
+								options: { "singlefile-default": `SingleFile default: ${label}` },
 							},
 						},
 					];
@@ -587,6 +596,11 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 		if (labelSetting) {
 			for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
 				if (leaf.view instanceof HtmlPlusPlusView) leaf.view.refreshHighlightSlotLabels();
+			}
+		}
+		if (key === "tintOpenNoteAnchor") {
+			for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
+				if (leaf.view instanceof HtmlPlusPlusView) leaf.view.refreshNoteAnchorTint();
 			}
 		}
 		if (

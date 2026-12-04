@@ -43,8 +43,6 @@ const bundle = buildSync({
 					view.frame = frame;
 					view.containerEl = frame.parentElement;
 					view.file = { path: external ? "file:C:/Examples/example.html" : "example.html", basename: "example" };
-					view.toolbar = toolbar;
-					view.topCopyLinkButton = toolbar.querySelector(".copy-link");
 					view.textIndex = createDocumentTextIndex(frame.contentDocument.body);
 					view.installFrameStyles(frame.contentDocument);
 					view.bindFrameEvents(frame.contentDocument, frame.contentWindow);

@@ -175,6 +175,21 @@ export function readAnnotationSelectorRecords(app: App, path: string): Annotatio
 	return readStore(app).files[path] ?? [];
 }
 
+export function dismissAnnotationOrphan(
+	app: App,
+	path: string,
+	orphan: Pick<AnnotationSelectorRecord, "kind" | "id">,
+): AnnotationSelectorRecord[] {
+	const store = readStore(app);
+	const records = store.files[path] ?? [];
+	const key = recordKey(orphan);
+	const next = records.filter((record) => record.status !== "orphan" || recordKey(record) !== key);
+	if (next.length !== records.length) {
+		app.saveLocalStorage(STORAGE_KEY, { ...store, files: { ...store.files, [path]: next } });
+	}
+	return next;
+}
+
 export function reconcileAnnotationSelectors(
 	app: App,
 	path: string,

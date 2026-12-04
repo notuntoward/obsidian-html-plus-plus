@@ -1,5 +1,32 @@
 # HTML++ handoff
 
+## Next session: Phase 14 — page cleanup
+
+Phase 13 is accepted. Continue in the original checkout on `commons-adoption`
+and use the [Phase 14 recovery plan](RECOVERY_PLAN.md#phase-14-clean-the-downloaded-page-before-reading)
+and [cleanup design](design/cleanup.png) for the controls and exit criteria.
+No cleanup runtime code is included in this handoff.
+
+1. Start with **Remove element** on one unambiguous element in a plain snapshot.
+   Extend [shared element targeting](../src/view/element-target.ts), mount the
+   action through the [toolbar registry](../src/view/annotation-toolbar.ts),
+   and put the pure byte patch in `src/view/element-cut-patches.ts`. Show a red
+   named target before clicking; the tool stays armed after a successful cut.
+   Prove unchanged bytes outside the patch, byte-exact undo/redo, and no write
+   on Escape or when the source has changed since preview.
+2. Then add **Keep only this content** with a green target and explicit
+   confirmation. Preview exactly what the edit will remove, including affected
+   annotations and backlinks. Preserve the document shell, needed ancestors,
+   styles and resources. Until an annotated or multi-range edit is proven
+   reversible, refuse it rather than guessing. Test both tools through the wide
+   toolbar and narrow **Clean** menu.
+3. Keep infobar editing separate and defer Revert all. Run the destructive
+   compatibility gate on disposable files: repeated cuts, nested Keep, mixed
+   annotation/cut history, and stock SingleFile open/edit/save plus Zotero open.
+   The Phase 13 green-note confirmation does not cover cleanup.
+
+Keep the Phase 12 Reddit retest below open for Phase 18 sign-off.
+
 ## Phase 12: declarative shadow-root highlight fix
 
 The reported 59.5 MB Reddit save appears to be a complete SingleFile capture; I found no truncation indicators. About 57 MB is embedded CSS, including one 253 KB style repeated 215 times. Its Nov 26 timestamp predates HTML++ annotation writes, so the file's size is explained by the captured page, not by HTML++ adding content.
@@ -10,9 +37,9 @@ Validation passed: `npm run build` (226 unit tests), `npm run test:browser` (74 
 
 **Open follow-up (revisit before Phase 18 sign-off):** the original Main file was accidentally deleted, and Reddit currently blocks a re-download ("blocked by network security"), so the real-file retest could not run. On 2026-12-03 the user authorized Phase 13 with Phase 12 provisionally closed on the synthetic evidence. When Reddit access returns, save a fresh Reddit thread with SingleFile, reload HTML++, highlight comment text, close and reopen, and confirm the mark persists. If it fails, capture the exact notice and keep the shadow-root mapping fix under suspicion.
 
-## Phase 13: toolbar rebuild — in progress
+## Phase 13: toolbar rebuild — accepted
 
-The current slice adds the four editable color-slot meanings, separate
+This phase adds the four editable color-slot meanings, separate
 highlight-only and saved-mark actions, annotation visibility and reader zoom,
 and click, keyboard, and drag note placement with shared anchor eligibility.
 Note placement previews valid targets and supports arrow-key navigation,
@@ -70,32 +97,56 @@ HTML++ was reloaded in Obsidian and the user accepted the live Highlighter,
 placement-color, spatial-arrow and orphan behavior. No screenshot baselines
 were updated.
 
-### Next session: remaining Phase 13 stages
+### Phase 13 continuation: toolbar and sidebar
 
-Phase 13 is **not complete**. Continue in small, separately validated stages:
+The [toolbar module](../src/view/annotation-toolbar.ts) now mounts the 38 px
+icon row. Toolbar buttons, More, commands, and saved-highlight actions use the
+same per-view dispatcher. The four slots use Pink, Yellow, Blue, Green order
+in the toolbar, keyboard shortcuts, and settings. Browser tests check the
+visible order and More menu at 280, 348, 479, 480, 759, and 760 px. Cleanup,
+Capture, and the full copy-preset/automation menu remain deferred to Phases
+14–16, which should extend this registry.
 
-1. Extract the shared action registry and per-view state object into
-   `src/view/annotation-toolbar.ts` (buttons, More menu, commands and context
-   actions dispatch from one registry; tool, active slot, selected annotation,
-   visibility and zoom stay out of file undo).
-2. Exact toolbar order, icon buttons and leaf container-query breakpoints, with
-   checks at 280, 348, 479, 480, 759 and 760 px. Render only delivered tools;
-   Cleanup, Capture and the full copy-preset/automation menu belong to Phases
-   14–16, which must add them to this registry.
-3. The exit interaction gate: ten alternating-color highlights without popup,
-   note switch or clipboard change; select, recolor, delete and undo a mark;
-   all four note colors; light/dark; shared history across views; native Find
-   and Incremental Search.
-4. Unchanged file-hash checks after renaming colors, toggling visibility,
-   zooming and using settings.
-5. Disposable stock SingleFile open/edit/save plus Zotero open for the new
-   note-anchor write path, and live checks including pop-outs. Screenshot
-   review first; update baselines only after user approval.
+The user requested all three sidebar follow-ups and chose page order with
+orphans last. Each section now follows page order. Dismiss removes only the
+local orphan record, not HTML or history. Narrow rows wrap their labels and
+keep secondary actions in a separate grid row.
 
-Optional follow-ups the user has not yet requested: a sidebar Dismiss action
-for stale orphans recorded before the orphan fix, ordering the sidebar by page
-position or numeric ID, and layout of narrow sidebar rows. Keep the Phase 12
-Reddit retest above open.
+`npm run build` passed with 237 unit tests; `npm run test:browser -- --reporter=dot`
+passed all 95. The browser suite verifies ten alternating highlights without
+a popup, note creation, or clipboard writes; all four native note colors and
+anchors after reopening; and byte-identical source after changing visibility,
+zoom, or a color meaning. Fifteen targeted disposable Obsidian checks passed
+across separate runs: bundle identity, stock fixture open, mouse editing and
+history in main and pop-out windows, shared history, native Find, sidebar
+navigation, and Incremental Search. The verified root [main.js](../main.js)
+SHA-256 is `48391b5fead22cb6b89ea3f978428caff8b0aeb2f5efb12544301a622ee63aff`.
+No screenshot baselines were changed.
+
+On 2026-12-03 the user confirmed the edited green paragraph note survives in
+Zotero. This is user-confirmed compatibility evidence; the returned save was
+not inspected byte-for-byte by the agent.
+
+### Open-note tint and responsive toolbar dragging
+
+The user requested a faint note-color tint on an open note's attached region
+and chose an enabled-by-default setting. **Tint an open note's anchor** changes
+the live view immediately, without writing HTML or creating history. Closing
+the note or hiding annotations removes the tint; reopening restores it.
+
+Toolbar Note dragging now uses pointer capture instead of browser-throttled
+native drag-and-drop events. Hit testing follows pointer movement across the
+iframe, including reader zoom. Repeated movement over the same target does
+not rewrite the preview stylesheet. Escape, lost capture, and cancellation
+remove the drag preview without writing.
+
+Validation: `npm run build` passed with 237 unit tests, and
+`npm run test:browser -- --reporter=dot` passed 98 tests. The focused
+pointer-drag/tint checks passed in disposable main and pop-out windows.
+The current verified root [main.js](../main.js) SHA-256 is
+`cc37a66a2deb61bcc556f43d685e180d174c281b450f4f587e6d094c9fda7fb7`.
+The user accepted the result on 2026-12-03. No screenshot baselines needed
+updating. The Phase 12 Reddit retest remains separate.
 
 ## Historical handoff: Phase 11 minimal top bar
 

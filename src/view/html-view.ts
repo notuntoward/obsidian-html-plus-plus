@@ -21,11 +21,16 @@ import { buildAnnotationSubpath, parseAnnotationSubpath, renderLinkTemplate } fr
 import { createTextQuoteSelector, resolveTextQuoteSelector } from "commons/text-anchor";
 import { ownerWindow, setTimeoutIn, writeClipboardIn } from "commons/windows";
 import { focusLeafAndWindow } from "commons/workspace";
-import { reconcileAnnotationSelectors, type AnnotationSelectorRecord } from "./annotation-selector-recovery";
+import { dismissAnnotationOrphan, reconcileAnnotationSelectors, type AnnotationSelectorRecord } from "./annotation-selector-recovery";
 import { createAnnotationSidebar, type AnnotationSidebar, type AnnotationSidebarItem } from "./annotation-sidebar";
 import {
 	createHighlightSwatch,
+	DEFAULT_HIGHLIGHT_SLOT_LABELS,
 	getHighlightSlotDescription,
+	HIGHLIGHT_SLOT_ORDER,
+	mountAnnotationToolbar,
+	type AnnotationActions,
+	type AnnotationToolbarState,
 	type HighlightSlotLabelSettingKey,
 } from "./annotation-toolbar";
 import {
@@ -98,6 +103,7 @@ interface HtmlViewSettings extends Partial<Record<HighlightSlotLabelSettingKey, 
 	debugLogging: boolean;
 	defaultHighlightColor?: HighlightColorName;
 	autoCopyHighlightLink?: boolean;
+	tintOpenNoteAnchor?: boolean;
 }
 
 interface HtmlViewPlugin {
@@ -215,7 +221,8 @@ export function noteMoveBounds(panel: HTMLElement, win: Window): { minX: number;
 export class HtmlPlusPlusView extends FileView {
 	readonly plugin: HtmlViewPlugin;
 	private frame: HTMLIFrameElement | null = null;
-	private toolbar: HTMLDivElement | null = null;
+	private toolbar: ReturnType<typeof mountAnnotationToolbar> | null = null;
+	private toolbarDragCleanup: (() => void) | null = null;
 	private nativeFindBar: NativeFindBar | null = null;
 	private snapshotFind: SnapshotFind | null = null;
 	private textIndex: DocumentTextIndex | null = null;
@@ -240,18 +247,50 @@ export class HtmlPlusPlusView extends FileView {
 	private selectedQuote: ReturnType<typeof createTextQuoteSelector> | null = null;
 	private selectionToolbar: HTMLDivElement | null = null;
 	private selectionToolbarOpen = false;
-	private highlightMode = false;
-	private activeHighlightColor: HighlightColorName = DEFAULT_COLOR;
-	private annotationsVisible = true;
-	private zoomPercent = 100;
-	private zoomReadout: HTMLButtonElement | null = null;
+	private readonly toolbarState: AnnotationToolbarState = {
+		highlightMode: false,
+		activeHighlightColor: DEFAULT_COLOR,
+		annotationsVisible: true,
+		zoomPercent: 100,
+		selectedHighlight: null,
+	};
+	readonly annotationActions: AnnotationActions = {
+		undo: () => void this.undoLastAnnotationWrite(),
+		redo: () => void this.redoLastAnnotationWrite(),
+		pointer: () => this.clearSelection(),
+		highlighter: () => {
+			if (this.notePlacement) this.clearNotePlacement(true);
+			const { highlightMode, activeHighlightColor } = this.toolbarState;
+			if (!highlightMode && this.selectedRange && this.selectedQuote) {
+				void this.annotationActions.highlight(activeHighlightColor);
+				return;
+			}
+			this.setHighlightMode(!highlightMode);
+		},
+		selectColor: (color) => {
+			this.toolbarState.activeHighlightColor = color;
+			this.updateTopToolbarState();
+		},
+		highlight: (color) => this.highlightSelection(color),
+		note: () => void this.addEditorNote(),
+		copy: () => void this.copyCurrentTarget(),
+		zoomOut: () => this.setSnapshotZoom(this.toolbarState.zoomPercent - 10),
+		fit: () => this.fitSnapshotWidth(),
+		zoomIn: () => this.setSnapshotZoom(this.toolbarState.zoomPercent + 10),
+		visibility: () => this.setAnnotationsVisible(!this.toolbarState.annotationsVisible),
+		sidebar: () => this.toggleAnnotationSidebar(),
+		recolor: ({ id }, color) => void this.changeNativeHighlight(id, color),
+		copyPreset: ({ element, id }) => void this.copyNativeHighlightLink(element, id),
+		copyDestination: ({ element, id }) => void this.copyNativeHighlightDestination(element, id),
+		attachedNote: ({ element, id }) => void this.addOrEditNativeNote(element, id),
+		deleteHighlight: ({ id }) => void this.removeNativeHighlight(id),
+	};
 	private notePlacement: NotePlacement | null = null;
 	private notePlacementStatus: HTMLDivElement | null = null;
 	private noteMargin: HTMLDivElement | null = null;
 	private notePins = new Map<string, HTMLButtonElement>();
 	private reflowNativeNotes: (() => void) | null = null;
 	private highlightDocuments = new WeakSet<Document>();
-	private selectedHighlight: { element: HTMLElement; id: string } | null = null;
 	private navigationAnnotation: string | null = null;
 	private hoverHighlights: HoverHighlight[] = [];
 	private sidebar: AnnotationSidebar | null = null;
@@ -268,9 +307,6 @@ export class HtmlPlusPlusView extends FileView {
 	private deferHistoryRender = false;
 	private historyRenderPending = false;
 	private annotationToolbar: HTMLDivElement | null = null;
-	private topAddNoteButton: HTMLButtonElement | null = null;
-	private topCopyLinkButton: HTMLButtonElement | null = null;
-	private topHighlightButton: HTMLButtonElement | null = null;
 	private hostKeydownCleanup: (() => void) | null = null;
 	private pendingEditorWrite: Promise<void> = Promise.resolve();
 	private noteSaveTimers = new Map<HTMLTextAreaElement, () => void>();
@@ -431,65 +467,11 @@ export class HtmlPlusPlusView extends FileView {
 
 	protected override async onOpen(): Promise<void> {
 		await super.onOpen();
-		this.activeHighlightColor = this.plugin.settings.defaultHighlightColor ?? DEFAULT_COLOR;
+		this.toolbarState.activeHighlightColor = this.plugin.settings.defaultHighlightColor ?? DEFAULT_COLOR;
 		this.contentEl.empty();
 		this.contentEl.addClass("hpp-view");
-		this.toolbar = this.contentEl.createDiv({
-			cls: "hpp-top-toolbar",
-			attr: { "aria-label": "HTML++ snapshot toolbar", "data-hpp-ui": "" },
-		});
-		const pointerButton = this.toolbar.createEl("button", {
-			text: "Pointer",
-			attr: { type: "button", "aria-label": "Clear text selection", title: "Pointer" },
-		});
-		pointerButton.addEventListener("click", () => this.clearSelection());
+		this.toolbar = mountAnnotationToolbar(this.contentEl, this.toolbarState, this.annotationActions, this.plugin.settings);
 		this.createHighlightControls();
-		this.topCopyLinkButton = this.toolbar.createEl("button", {
-			text: "Copy link",
-			cls: "hpp-top-secondary",
-			attr: { type: "button", "aria-label": "Copy link to selected text", title: "Copy link" },
-		});
-		this.topCopyLinkButton.addEventListener("click", () => void this.copyCurrentTarget());
-		const undoButton = this.toolbar.createEl("button", {
-			text: "Undo",
-			cls: "hpp-top-secondary hpp-top-history",
-			attr: { type: "button", "aria-label": "Undo annotation edit", title: "Undo" },
-		});
-		undoButton.addEventListener("click", () => void this.undoLastAnnotationWrite());
-		const redoButton = this.toolbar.createEl("button", {
-			text: "Redo",
-			cls: "hpp-top-secondary hpp-top-history",
-			attr: { type: "button", "aria-label": "Redo annotation edit", title: "Redo" },
-		});
-		redoButton.addEventListener("click", () => void this.redoLastAnnotationWrite());
-		const overflowButton = this.toolbar.createEl("button", {
-			text: "More",
-			cls: "hpp-top-overflow",
-			attr: { type: "button", "aria-label": "More snapshot actions", title: "More actions" },
-		});
-		overflowButton.addEventListener("click", (event) => this.openTopOverflowMenu(event));
-		const visibilityButton = this.toolbar.createEl("button", {
-			text: "Hide annotations",
-			cls: "hpp-top-secondary hpp-annotation-visibility",
-			attr: { type: "button", "aria-label": "Hide annotations", title: "Hide annotations", "aria-pressed": "true" },
-		});
-		visibilityButton.addEventListener("click", () => this.setAnnotationsVisible(!this.annotationsVisible));
-		const zoomControls = this.toolbar.createDiv({ cls: "hpp-zoom-controls" });
-		const zoomOut = zoomControls.createEl("button", {
-			text: "-",
-			attr: { type: "button", "aria-label": "Zoom out", title: "Zoom out" },
-		});
-		zoomOut.addEventListener("click", () => this.setSnapshotZoom(this.zoomPercent - 10));
-		this.zoomReadout = zoomControls.createEl("button", {
-			text: "100%",
-			attr: { type: "button", "aria-label": "Fit width", title: "Fit width" },
-		});
-		this.zoomReadout.addEventListener("click", () => this.fitSnapshotWidth());
-		const zoomIn = zoomControls.createEl("button", {
-			text: "+",
-			attr: { type: "button", "aria-label": "Zoom in", title: "Zoom in" },
-		});
-		zoomIn.addEventListener("click", () => this.setSnapshotZoom(this.zoomPercent + 10));
 		this.notePlacementStatus = this.contentEl.createDiv({
 			cls: "hpp-note-placement-status",
 			attr: { role: "status", "aria-live": "polite", "aria-atomic": "true" },
@@ -499,9 +481,9 @@ export class HtmlPlusPlusView extends FileView {
 		this.installHostKeydown();
 		this.sidebar = createAnnotationSidebar(documentEl, (error) =>
 			new Notice("HTML++ could not prepare the dragged link: " + String(error)));
-		this.addAction("list", "Toggle annotations and backlinks", () => this.toggleAnnotationSidebar());
-		this.addAction("undo-2", "Undo annotation edit", () => void this.undoLastAnnotationWrite());
-		this.addAction("redo-2", "Redo annotation edit", () => void this.redoLastAnnotationWrite());
+		this.addAction("list", "Toggle annotations and backlinks", this.annotationActions.sidebar);
+		this.addAction("undo-2", "Undo annotation edit", this.annotationActions.undo);
+		this.addAction("redo-2", "Redo annotation edit", this.annotationActions.redo);
 		this.annotationToolbar = this.contentEl.createDiv({
 			cls: "hpp-selection-toolbar",
 			attr: { "aria-label": "Annotation actions", "data-hpp-ui": "" },
@@ -535,7 +517,9 @@ export class HtmlPlusPlusView extends FileView {
 		}
 		this.releaseHistoryFile();
 		this.clearFrame();
-		this.toolbar?.remove();
+		this.toolbarDragCleanup?.();
+		this.toolbarDragCleanup = null;
+		this.toolbar?.element.remove();
 		this.toolbar = null;
 		this.notePlacementStatus?.remove();
 		this.notePlacementStatus = null;
@@ -639,7 +623,7 @@ export class HtmlPlusPlusView extends FileView {
 			const onClick = (event: MouseEvent): void => {
 				const element = findHighlight(event.target);
 				const id = element?.dataset.singlefileHighlightId;
-				if (!element || !id || event.button !== 0 || this.notePlacement || !this.annotationsVisible) return;
+				if (!element || !id || event.button !== 0 || this.notePlacement || !this.toolbarState.annotationsVisible) return;
 				event.preventDefault();
 				event.stopPropagation();
 				this.openHighlightActions(element, id);
@@ -648,7 +632,7 @@ export class HtmlPlusPlusView extends FileView {
 			const onContextMenu = (event: MouseEvent): void => {
 				const element = findHighlight(event.target);
 				const id = element?.dataset.singlefileHighlightId;
-				if (!element || !id || this.notePlacement || !this.annotationsVisible) return;
+				if (!element || !id || this.notePlacement || !this.toolbarState.annotationsVisible) return;
 				event.preventDefault();
 				event.stopPropagation();
 				this.openHighlightContextMenu(element, id, event);
@@ -658,7 +642,7 @@ export class HtmlPlusPlusView extends FileView {
 					(event.key !== "Enter" && event.key !== " ") || this.notePlacement) return;
 				const element = findHighlight(event.target);
 				const id = element?.dataset.singlefileHighlightId;
-				if (!element || !id || !this.annotationsVisible) return;
+				if (!element || !id || !this.toolbarState.annotationsVisible) return;
 				event.preventDefault();
 				event.stopPropagation();
 				this.openHighlightActions(element, id);
@@ -667,7 +651,7 @@ export class HtmlPlusPlusView extends FileView {
 			doc.addEventListener("contextmenu", onContextMenu, true);
 			doc.addEventListener("keydown", onKeydown, true);
 			const onResize = (): void => {
-				if (this.selectedHighlight?.element.ownerDocument === doc) this.drawSelectedHighlightRegion();
+				if (this.toolbarState.selectedHighlight?.element.ownerDocument === doc) this.drawSelectedHighlightRegion();
 			};
 			doc.defaultView?.addEventListener("resize", onResize);
 			this.highlightDocuments.add(doc);
@@ -695,15 +679,15 @@ export class HtmlPlusPlusView extends FileView {
 		toolbar.addClass("hpp-saved-highlight-actions");
 		const theme = this.containerEl.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
 		const colors = toolbar.createDiv({ cls: "hpp-annotation-action-group hpp-annotation-colors" });
-		for (const color of HIGHLIGHT_PALETTE) {
-			createHighlightSwatch(colors, color.name, {
+		for (const color of HIGHLIGHT_SLOT_ORDER) {
+			createHighlightSwatch(colors, color, {
 				className: "hpp-annotation-color",
 				theme,
-				text: element.classList.contains(`single-file-highlight-${color.name}`) ? "✓" : "",
-				label: `Change highlight to ${getHighlightSlotDescription(this.plugin.settings, color.name)}`,
-				title: getHighlightSlotDescription(this.plugin.settings, color.name),
-				pressed: element.classList.contains(`single-file-highlight-${color.name}`),
-				onClick: () => void this.changeNativeHighlight(id, color.name),
+				text: element.classList.contains(`single-file-highlight-${color}`) ? "✓" : "",
+				label: `Change highlight to ${getHighlightSlotDescription(this.plugin.settings, color)}`,
+				title: getHighlightSlotDescription(this.plugin.settings, color),
+				pressed: element.classList.contains(`single-file-highlight-${color}`),
+				onClick: () => this.annotationActions.recolor({ element, id }, color),
 			});
 		}
 		const actions = toolbar.createDiv({ cls: "hpp-annotation-action-group" });
@@ -711,24 +695,24 @@ export class HtmlPlusPlusView extends FileView {
 			text: "Destination",
 			attr: { type: "button", "aria-label": "Copy destination" },
 		});
-		destinationButton.addEventListener("click", () => void this.copyNativeHighlightDestination(element, id));
+		destinationButton.addEventListener("click", () => this.annotationActions.copyDestination({ element, id }));
 		const presetButton = actions.createEl("button", {
 			text: "Copy",
 			attr: { type: "button", "aria-label": "Copy active preset" },
 		});
-		presetButton.addEventListener("click", () => void this.copyNativeHighlightLink(element, id));
+		presetButton.addEventListener("click", () => this.annotationActions.copyPreset({ element, id }));
 		const noteLabel = this.findNativeNoteForHighlight(element) ? "Open note" : "Add note";
 		const noteButton = actions.createEl("button", {
 			text: noteLabel,
 			attr: { type: "button", "aria-label": noteLabel },
 		});
-		noteButton.addEventListener("click", () => void this.addOrEditNativeNote(element, id));
+		noteButton.addEventListener("click", () => this.annotationActions.attachedNote({ element, id }));
 		const deleteButton = actions.createEl("button", {
 			text: "Delete",
 			cls: "hpp-annotation-delete",
 			attr: { type: "button", "aria-label": "Delete highlight" },
 		});
-		deleteButton.addEventListener("click", () => void this.removeNativeHighlight(id));
+		deleteButton.addEventListener("click", () => this.annotationActions.deleteHighlight({ element, id }));
 		const rects = Array.from(element.ownerDocument.querySelectorAll<HTMLElement>(".single-file-highlight.hpp-selected-highlight"))
 			.flatMap((fragment) => Array.from(fragment.getClientRects()))
 			.filter((fragmentRect) => fragmentRect.width > 0 && fragmentRect.height > 0);
@@ -743,28 +727,29 @@ export class HtmlPlusPlusView extends FileView {
 		if (!frameRect) return;
 		toolbar.show();
 		const left = frameRect.left + rect.left - contentRect.left;
-		const above = frameRect.top + rect.top - contentRect.top - toolbar.offsetHeight - 8;
-		const top = above >= 0 ? above : frameRect.top + rect.bottom - contentRect.top + 8;
+		const frameTop = frameRect.top - contentRect.top;
+		const above = frameTop + rect.top - toolbar.offsetHeight - 8;
+		const top = above >= frameTop ? above : frameTop + rect.bottom + 8;
 		toolbar.style.left = `${clamp(left, 0, Math.max(0, contentRect.width - toolbar.offsetWidth))}px`;
-		toolbar.style.top = `${clamp(top, 0, Math.max(0, contentRect.height - toolbar.offsetHeight))}px`;
+		toolbar.style.top = `${clamp(top, frameTop, Math.max(frameTop, contentRect.height - toolbar.offsetHeight))}px`;
 	}
 
 	private selectNativeHighlight(element: HTMLElement, id: string): void {
 		const doc = element.ownerDocument;
-		if (this.selectedHighlight?.element.ownerDocument !== doc ||
-			this.selectedHighlight.id !== id) this.clearSelectedHighlight();
+		if (this.toolbarState.selectedHighlight?.element.ownerDocument !== doc ||
+			this.toolbarState.selectedHighlight.id !== id) this.clearSelectedHighlight();
 		for (const fragment of Array.from(doc.querySelectorAll<HTMLElement>(
 			".single-file-highlight[data-singlefile-highlight-id]",
 		))) {
 			fragment.classList.toggle("hpp-selected-highlight", fragment.dataset.singlefileHighlightId === id);
 		}
-		this.selectedHighlight = { element, id };
+		this.toolbarState.selectedHighlight = { element, id };
 		this.drawSelectedHighlightRegion();
 	}
 
 	// One faint box around every fragment of the selected mark, kept outside <body> so source mapping is untouched.
 	private drawSelectedHighlightRegion(): void {
-		const selected = this.selectedHighlight;
+		const selected = this.toolbarState.selectedHighlight;
 		if (!selected) return;
 		const doc = selected.element.ownerDocument;
 		const rects = Array.from(doc.querySelectorAll<HTMLElement>(".single-file-highlight.hpp-selected-highlight"))
@@ -809,7 +794,7 @@ export class HtmlPlusPlusView extends FileView {
 	}
 
 	private clearSelectedHighlight(): void {
-		const selected = this.selectedHighlight;
+		const selected = this.toolbarState.selectedHighlight;
 		if (selected) {
 			const doc = selected.element.ownerDocument;
 			for (const fragment of Array.from(doc.querySelectorAll<HTMLElement>(
@@ -818,7 +803,7 @@ export class HtmlPlusPlusView extends FileView {
 			doc.querySelector("[data-hpp-selected-region]")?.remove();
 			doc.querySelector("style[data-hpp-selected-region-style]")?.remove();
 		}
-		this.selectedHighlight = null;
+		this.toolbarState.selectedHighlight = null;
 		this.annotationToolbar?.hide();
 	}
 
@@ -850,18 +835,19 @@ export class HtmlPlusPlusView extends FileView {
 		const parent = frame?.parentElement;
 		if (!frame || !doc || !parent) return;
 		const notes = Array.from(doc.querySelectorAll<HTMLElement>("single-file-note"));
+		this.refreshNoteAnchorTint();
 		if (!this.noteMargin && notes.length) {
 			this.noteMargin = parent.createDiv({ cls: "hpp-note-margin", attr: { "data-hpp-ui": "", "aria-label": "Collapsed notes" } });
 		}
 		const margin = this.noteMargin;
 		const collapsed = notes.filter((host) => host.shadowRoot?.querySelector(".note-collapsed"));
 		for (const host of notes) {
-			host.toggleAttribute("data-hpp-annotations-hidden", !this.annotationsVisible);
+			host.toggleAttribute("data-hpp-annotations-hidden", !this.toolbarState.annotationsVisible);
 			host.toggleAttribute("data-hpp-note-in-margin", !!margin && collapsed.includes(host));
 		}
 		if (!margin) return;
 		if (frame.nextElementSibling !== margin) frame.after(margin);
-		margin.hidden = !this.annotationsVisible || !collapsed.length;
+		margin.hidden = !this.toolbarState.annotationsVisible || !collapsed.length;
 		const ids = new Set(collapsed.map((host) => host.dataset.noteId));
 		for (const [id, pin] of this.notePins) {
 			if (!ids.has(id)) {
@@ -912,7 +898,7 @@ export class HtmlPlusPlusView extends FileView {
 					splitNativeNoteRefs(element.getAttribute("data-single-file-note-refs") ?? "").includes(id));
 			const panel = host.shadowRoot?.querySelector<HTMLElement>(".note");
 			const y = anchor?.getBoundingClientRect().top ??
-				(parseFloat(panel?.style.top ?? "0") * this.zoomPercent / 100 - (doc.defaultView?.scrollY ?? 0));
+				(parseFloat(panel?.style.top ?? "0") * this.toolbarState.zoomPercent / 100 - (doc.defaultView?.scrollY ?? 0));
 			const top = frameRect.top + y - marginRect.top;
 			pin.hidden = y < -26 || y >= frameRect.height;
 			const position = clamp(Math.max(nextTop, top), 0, Math.max(0, frameRect.height - 28));
@@ -922,6 +908,35 @@ export class HtmlPlusPlusView extends FileView {
 			pin.style.setProperty("--hpp-note-pin-color", getHighlightColor(color, theme));
 			if (!pin.hidden) nextTop = position + 30;
 		}
+	}
+
+	public refreshNoteAnchorTint(): void {
+		const doc = this.frame?.contentDocument;
+		if (!doc?.head) return;
+		let style = doc.querySelector<HTMLStyleElement>("style[data-hpp-note-anchor-tint]");
+		if (this.plugin.settings.tintOpenNoteAnchor === false || !this.toolbarState.annotationsVisible) {
+			style?.remove();
+			return;
+		}
+		const theme = this.contentEl.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
+		const rules = Array.from(doc.querySelectorAll<HTMLElement>("single-file-note")).flatMap((host) => {
+			const id = host.dataset.noteId;
+			const panel = host.shadowRoot?.querySelector(".note");
+			if (!id || !/^\d+$/.test(id) || !panel || panel.classList.contains("note-collapsed")) return [];
+			const color = HIGHLIGHT_PALETTE.find((entry) => panel.classList.contains(`note-${entry.name}`))?.name ?? DEFAULT_COLOR;
+			return [`[data-single-file-note-refs~="${id}"]:not(html) { background-color: color-mix(in srgb, ${getHighlightColor(color, theme)} 8%, transparent) !important; }`];
+		}).join("\n");
+		if (!rules) {
+			style?.remove();
+			return;
+		}
+		if (!style) {
+			style = doc.createElement("style");
+			style.dataset.hppNoteAnchorTint = "";
+			style.dataset.hppUi = "";
+			doc.head.append(style);
+		}
+		if (style.textContent !== rules) style.textContent = rules;
 	}
 
 	private openNativeNote(id: string): void {
@@ -1619,8 +1634,7 @@ export class HtmlPlusPlusView extends FileView {
 		if (!direction || event.defaultPrevented) return false;
 		event.preventDefault();
 		event.stopPropagation();
-		if (direction === "undo") void this.undoLastAnnotationWrite();
-		else void this.redoLastAnnotationWrite();
+		this.annotationActions[direction]();
 		return true;
 	}
 
@@ -1817,24 +1831,24 @@ export class HtmlPlusPlusView extends FileView {
 			menu.addItem((item) => item
 				.setTitle(`Recolor to ${color.label}`)
 				.setIcon("highlighter")
-				.onClick(() => void this.changeNativeHighlight(id, color.name)));
+				.onClick(() => this.annotationActions.recolor({ element, id }, color.name)));
 		}
 		menu.addItem((item) => item
 			.setTitle(this.findNativeNoteForHighlight(element) ? "Open note" : "Add note")
 			.setIcon("message-square")
-			.onClick(() => void this.addOrEditNativeNote(element, id)));
+			.onClick(() => this.annotationActions.attachedNote({ element, id })));
 		menu.addItem((item) => item
 			.setTitle("Copy active preset")
 			.setIcon("link")
-			.onClick(() => void this.copyNativeHighlightLink(element, id)));
+			.onClick(() => this.annotationActions.copyPreset({ element, id })));
 		menu.addItem((item) => item
 			.setTitle("Copy destination")
 			.setIcon("link-2")
-			.onClick(() => void this.copyNativeHighlightDestination(element, id)));
+			.onClick(() => this.annotationActions.copyDestination({ element, id })));
 		menu.addItem((item) => item
 			.setTitle("Delete highlight")
 			.setIcon("trash")
-			.onClick(() => void this.removeNativeHighlight(id)));
+			.onClick(() => this.annotationActions.deleteHighlight({ element, id })));
 		menu.showAtPosition({ x, y }, this.contentEl.ownerDocument);
 	}
 
@@ -1872,7 +1886,7 @@ export class HtmlPlusPlusView extends FileView {
 		const saved = await this.saveNativeEditor(
 			(source, recordPatches) => patchNewNote(
 				source, this.containerEl.ownerDocument, highlightId, recordPatches, undefined, undefined,
-				(id) => { createdId = id; }, this.activeHighlightColor,
+				(id) => { createdId = id; }, this.toolbarState.activeHighlightColor,
 			),
 			undefined, true, canRetryCreation,
 		);
@@ -1928,128 +1942,94 @@ export class HtmlPlusPlusView extends FileView {
 	}
 
 	private createHighlightControls(): void {
-		const toolbar = this.toolbar;
-		if (!toolbar) return;
-		this.topHighlightButton = toolbar.createEl("button", {
-			text: "Highlighter",
-			cls: "hpp-mode-toggle",
-			attr: {
-				type: "button",
-				"aria-label": "Toggle Highlighter",
-				"aria-keyshortcuts": "H",
-				title: "Highlighter",
-			},
-		});
-		this.topHighlightButton.addEventListener("click", () => {
-			if (this.notePlacement) this.clearNotePlacement(true);
-			if (!this.highlightMode && this.selectedRange && this.selectedQuote) {
-				void this.highlightSelection(this.activeHighlightColor);
-				return;
-			}
-			this.setHighlightMode(!this.highlightMode);
-		});
-		const theme = this.contentEl.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
-		for (const [index, color] of HIGHLIGHT_PALETTE.entries()) {
-			const description = getHighlightSlotDescription(this.plugin.settings, color.name);
-			createHighlightSwatch(toolbar, color.name, {
-				className: "hpp-highlight-slot",
-				theme,
-				text: color.name === this.activeHighlightColor ? "✓" : "",
-				label: `Next highlight color ${description}`,
-				title: description,
-				pressed: color.name === this.activeHighlightColor,
-				keyShortcut: String(index + 1),
-				onClick: () => {
-					this.activeHighlightColor = color.name;
-					this.updateTopToolbarState();
-				},
-			});
-		}
-		const noteButton = toolbar.createEl("button", {
-			text: "Note",
-			cls: "hpp-top-secondary hpp-mode-toggle",
-			attr: { type: "button", "aria-label": "Place a note", title: "Place a note", draggable: "true" },
-		});
-		this.topAddNoteButton = noteButton;
-		noteButton.addEventListener("click", () => void this.addEditorNote());
-		noteButton.addEventListener("dragstart", (event) => {
-			if (!event.dataTransfer) return;
-			event.dataTransfer.effectAllowed = "copy";
-			event.dataTransfer.setData("text/plain", "html-plus-plus-note");
-			this.startNotePlacement();
-		});
-		noteButton.addEventListener("dragend", () => {
-			if (this.notePlacement && !this.notePlacement.placing) this.cancelNotePlacement();
-		});
+		this.installToolbarNoteDrag();
 		this.selectionToolbar = this.contentEl.createDiv({
 			cls: "hpp-selection-toolbar hpp-highlight-picker",
 			attr: { "aria-label": "Choose highlight color", "data-hpp-ui": "" },
 		});
 		this.setSelectionToolbarVisible(false);
-		for (const color of HIGHLIGHT_PALETTE) {
+		for (const color of HIGHLIGHT_SLOT_ORDER) {
 			const theme = this.contentEl.ownerDocument.body.classList.contains("theme-dark")
 				? "dark"
 				: "light";
-			createHighlightSwatch(this.selectionToolbar, color.name, {
+			createHighlightSwatch(this.selectionToolbar, color, {
 				className: "hpp-highlight-picker-color",
 				theme,
-				text: color.label,
-				label: `Highlight ${getHighlightSlotDescription(this.plugin.settings, color.name)}`,
-				title: getHighlightSlotDescription(this.plugin.settings, color.name),
+				text: DEFAULT_HIGHLIGHT_SLOT_LABELS[color],
+				label: `Highlight ${getHighlightSlotDescription(this.plugin.settings, color)}`,
+				title: getHighlightSlotDescription(this.plugin.settings, color),
 				pressed: false,
-				onClick: () => void this.highlightSelection(color.name),
+				onClick: () => void this.annotationActions.highlight(color),
 			});
 		}
 		this.updateTopToolbarState();
 	}
 
-	private openTopOverflowMenu(event: MouseEvent): void {
-		const menu = new Menu();
-		const width = this.contentEl.getBoundingClientRect().width;
-		if (width < 480) {
-			menu.addItem((item) => item
-				.setTitle("Add note")
-				.setIcon("message-square")
-				.onClick(() => void this.addEditorNote()));
-			menu.addItem((item) => item
-				.setTitle("Copy link")
-				.setIcon("link")
-				.onClick(() => void this.copyCurrentTarget()));
-			menu.addItem((item) => item
-				.setTitle("Undo")
-				.setIcon("undo-2")
-				.onClick(() => void this.undoLastAnnotationWrite()));
-			menu.addItem((item) => item
-				.setTitle("Redo")
-				.setIcon("redo-2")
-				.onClick(() => void this.redoLastAnnotationWrite()));
-		}
-		if (width < 760) {
-			menu.addItem((item) => item
-				.setTitle("Zoom out")
-				.setIcon("minus")
-				.onClick(() => this.setSnapshotZoom(this.zoomPercent - 10)));
-			menu.addItem((item) => item
-				.setTitle("Fit width")
-				.setIcon("maximize")
-				.onClick(() => this.fitSnapshotWidth()));
-			menu.addItem((item) => item
-				.setTitle("Zoom in")
-				.setIcon("plus")
-				.onClick(() => this.setSnapshotZoom(this.zoomPercent + 10)));
-			menu.addItem((item) => item
-				.setTitle(this.annotationsVisible ? "Hide annotations" : "Show annotations")
-				.setIcon(this.annotationsVisible ? "eye-off" : "eye")
-				.onClick(() => this.setAnnotationsVisible(!this.annotationsVisible)));
-		}
-		if (width >= 760) {
-			menu.addItem((item) => item
-				.setTitle("Toggle annotations and backlinks")
-				.setIcon("panel-right")
-				.onClick(() => this.toggleAnnotationSidebar()));
-		}
-		const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-		menu.showAtPosition({ x: rect.left, y: rect.bottom }, this.contentEl.ownerDocument);
+	private installToolbarNoteDrag(): void {
+		const button = this.toolbar?.note;
+		if (!button) return;
+		let drag: { pointerId: number; x: number; y: number; started: boolean } | null = null;
+		let preview: HTMLDivElement | null = null;
+		let suppressClick = false;
+		const targetAt = (event: PointerEvent): HTMLElement | null => {
+			const placement = this.notePlacement;
+			const rect = this.frame?.getBoundingClientRect();
+			if (!placement || !rect) return null;
+			const x = event.clientX - rect.left;
+			const y = event.clientY - rect.top;
+			if (x < 0 || y < 0 || x >= rect.width || y >= rect.height) return null;
+			return noteAnchorForPoint(placement.doc, placement.candidates,
+				placement.doc.elementFromPoint(x, y), x, y);
+		};
+		const finish = (cancel: boolean): void => {
+			const current = drag;
+			drag = null;
+			preview?.remove();
+			preview = null;
+			if (current && button.hasPointerCapture(current.pointerId)) button.releasePointerCapture(current.pointerId);
+			if (cancel && current?.started && this.notePlacement && !this.notePlacement.placing) this.cancelNotePlacement();
+		};
+		button.addEventListener("pointerdown", (event) => {
+			if (event.button !== 0 || !event.isPrimary) return;
+			suppressClick = false;
+			drag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, started: false };
+			button.setPointerCapture(event.pointerId);
+		});
+		button.addEventListener("pointermove", (event) => {
+			if (!drag || drag.pointerId !== event.pointerId) return;
+			if (!drag.started) {
+				if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 3) return;
+				drag.started = true;
+				suppressClick = true;
+				this.startNotePlacement();
+				if (!this.notePlacement) return;
+				preview = this.contentEl.createDiv({ cls: "hpp-note-drag-preview", attr: { "aria-hidden": "true", "data-hpp-ui": "" } });
+				setIcon(preview, "sticky-note");
+			}
+			if (!this.notePlacement) return;
+			event.preventDefault();
+			this.updateNotePlacementTarget(targetAt(event), false);
+			preview?.style.setProperty("left", `${event.clientX + 12}px`);
+			preview?.style.setProperty("top", `${event.clientY + 12}px`);
+		});
+		button.addEventListener("pointerup", (event) => {
+			if (!drag || drag.pointerId !== event.pointerId) return;
+			const target = drag.started ? targetAt(event) : null;
+			if (target) {
+				finish(false);
+				void this.placeEditorNote(target);
+			} else finish(true);
+		});
+		button.addEventListener("pointercancel", () => finish(true));
+		button.addEventListener("lostpointercapture", () => finish(true));
+		button.addEventListener("click", (event) => {
+			if (suppressClick) {
+				event.preventDefault();
+				event.stopImmediatePropagation();
+				suppressClick = false;
+			}
+		}, true);
+		this.toolbarDragCleanup = () => finish(true);
 	}
 
 	private async copySelectionLink(): Promise<void> {
@@ -2068,7 +2048,7 @@ export class HtmlPlusPlusView extends FileView {
 	}
 
 	private async copyCurrentTarget(): Promise<void> {
-		const selected = this.selectedHighlight;
+		const selected = this.toolbarState.selectedHighlight;
 		if (selected && selected.element.ownerDocument === this.frame?.contentDocument) {
 			await this.copyNativeHighlightLink(selected.element, selected.id);
 			return;
@@ -2077,19 +2057,7 @@ export class HtmlPlusPlusView extends FileView {
 	}
 
 	private updateTopToolbarState(): void {
-		this.topHighlightButton?.setAttribute("aria-pressed", String(this.highlightMode));
-		this.topHighlightButton?.classList.toggle("is-active", this.highlightMode);
-		this.topHighlightButton?.setAttribute(
-			"title",
-			this.highlightMode
-				? `Drag at least 3 px to highlight with ${this.activeHighlightColor}; press H or Escape to exit`
-				: `Toggle drag-to-highlight mode; next color is ${this.activeHighlightColor}`,
-		);
-		for (const button of Array.from(this.toolbar?.querySelectorAll<HTMLButtonElement>(".hpp-highlight-slot") ?? [])) {
-			const selected = button.dataset.highlightColor === this.activeHighlightColor;
-			button.setAttribute("aria-pressed", String(selected));
-			button.textContent = selected ? "✓" : "";
-		}
+		this.toolbar?.update(!!this.notePlacement);
 	}
 
 	public refreshHighlightSlotLabels(): void {
@@ -2110,12 +2078,12 @@ export class HtmlPlusPlusView extends FileView {
 			}
 		}
 		this.updateTopToolbarState();
-		const selected = this.selectedHighlight;
+		const selected = this.toolbarState.selectedHighlight;
 		if (selected) this.openHighlightActions(selected.element, selected.id);
 	}
 
 	private setHighlightMode(enabled: boolean): void {
-		this.highlightMode = enabled;
+		this.toolbarState.highlightMode = enabled;
 		if (enabled) this.setSelectionToolbarVisible(false);
 		this.frame?.contentDocument?.documentElement.classList.toggle("hpp-highlight-mode-active", enabled);
 		this.updateTopToolbarState();
@@ -2132,7 +2100,7 @@ export class HtmlPlusPlusView extends FileView {
 	}
 
 	private setAnnotationsVisible(visible: boolean): void {
-		this.annotationsVisible = visible;
+		this.toolbarState.annotationsVisible = visible;
 		const doc = this.frame?.contentDocument;
 		doc?.documentElement.classList.toggle("hpp-annotations-hidden", !visible);
 		if (!visible) {
@@ -2140,15 +2108,12 @@ export class HtmlPlusPlusView extends FileView {
 			this.setSelectionToolbarVisible(false);
 		}
 		this.updateNoteMargin();
-		const button = this.toolbar?.querySelector<HTMLButtonElement>(".hpp-annotation-visibility");
-		button?.setAttribute("aria-label", visible ? "Hide annotations" : "Show annotations");
-		button?.setAttribute("title", visible ? "Hide annotations" : "Show annotations");
-		button?.setAttribute("aria-pressed", String(visible));
+		this.updateTopToolbarState();
 		this.refreshBacklinks();
 	}
 
 	private setSnapshotZoom(percent: number): void {
-		this.zoomPercent = Math.min(200, Math.max(50, Math.round(percent / 10) * 10));
+		this.toolbarState.zoomPercent = Math.min(200, Math.max(50, Math.round(percent / 10) * 10));
 		this.applySnapshotZoom();
 		this.updateNoteMargin();
 	}
@@ -2169,7 +2134,7 @@ export class HtmlPlusPlusView extends FileView {
 		this.setSnapshotZoom(Math.floor(available / content * 100));
 	}
 
-	private applySnapshotZoom(doc = this.frame?.contentDocument, percent = this.zoomPercent): void {
+	private applySnapshotZoom(doc = this.frame?.contentDocument, percent = this.toolbarState.zoomPercent): void {
 		const root = doc?.documentElement;
 		if (root) {
 			let style = doc.querySelector<HTMLStyleElement>("style[data-hpp-zoom-styles]");
@@ -2184,13 +2149,9 @@ export class HtmlPlusPlusView extends FileView {
 				doc.head?.append(style);
 			}
 			root.dataset.hppZoom = String(percent);
-			if (this.selectedHighlight?.element.ownerDocument === doc) this.drawSelectedHighlightRegion();
+			if (this.toolbarState.selectedHighlight?.element.ownerDocument === doc) this.drawSelectedHighlightRegion();
 		}
-		if (this.zoomReadout) {
-			this.zoomReadout.textContent = `${this.zoomPercent}%`;
-			this.zoomReadout.setAttribute("aria-label", `Fit width; current zoom ${this.zoomPercent}%`);
-			this.zoomReadout.title = `Fit width (current zoom ${this.zoomPercent}%)`;
-		}
+		this.updateTopToolbarState();
 	}
 
 	private handleHighlightShortcut(event: KeyboardEvent): boolean {
@@ -2198,7 +2159,7 @@ export class HtmlPlusPlusView extends FileView {
 			isEditableEvent(event)) return false;
 		const key = event.key.toLowerCase();
 		if (key === "escape") {
-			if (this.selectedHighlight) {
+			if (this.toolbarState.selectedHighlight) {
 				event.preventDefault();
 				this.clearSelectedHighlight();
 				return true;
@@ -2208,7 +2169,7 @@ export class HtmlPlusPlusView extends FileView {
 				this.setSelectionToolbarVisible(false);
 				return true;
 			}
-			if (this.highlightMode) {
+			if (this.toolbarState.highlightMode) {
 				event.preventDefault();
 				this.setHighlightMode(false);
 				return true;
@@ -2216,25 +2177,25 @@ export class HtmlPlusPlusView extends FileView {
 		}
 		if (key === "h") {
 			event.preventDefault();
-			this.setHighlightMode(!this.highlightMode);
+			this.setHighlightMode(!this.toolbarState.highlightMode);
 			return true;
 		}
-		if ((key === "delete" || key === "backspace") && this.selectedHighlight) {
+		const selected = this.toolbarState.selectedHighlight;
+		if ((key === "delete" || key === "backspace") && selected) {
 			event.preventDefault();
-			void this.removeNativeHighlight(this.selectedHighlight.id);
+			this.annotationActions.deleteHighlight(selected);
 			return true;
 		}
 		const selection = this.frame?.contentWindow?.getSelection();
-		if (key === "c" && this.selectedHighlight && (!selection || selection.isCollapsed)) {
+		if (key === "c" && selected && (!selection || selection.isCollapsed)) {
 			event.preventDefault();
-			void this.copyNativeHighlightDestination(this.selectedHighlight.element, this.selectedHighlight.id);
+			this.annotationActions.copyDestination(selected);
 			return true;
 		}
-		const color = /^\d$/.test(key) ? HIGHLIGHT_PALETTE[Number(key) - 1] : undefined;
+		const color = /^\d$/.test(key) ? HIGHLIGHT_SLOT_ORDER[Number(key) - 1] : undefined;
 		if (!color) return false;
 		event.preventDefault();
-		this.activeHighlightColor = color.name;
-		this.updateTopToolbarState();
+		this.annotationActions.selectColor(color);
 		return true;
 	}
 
@@ -2247,10 +2208,11 @@ export class HtmlPlusPlusView extends FileView {
 		const frameRect = frame.getBoundingClientRect();
 		const contentRect = this.contentEl.getBoundingClientRect();
 		const left = frameRect.left + rangeRect.left - contentRect.left;
-		let top = frameRect.top + rangeRect.top - contentRect.top - toolbar.offsetHeight - 8;
-		if (top < 0) top = frameRect.top + rangeRect.bottom - contentRect.top + 8;
+		const frameTop = frameRect.top - contentRect.top;
+		let top = frameTop + rangeRect.top - toolbar.offsetHeight - 8;
+		if (top < frameTop) top = frameTop + rangeRect.bottom + 8;
 		toolbar.style.left = `${Math.min(Math.max(0, left), Math.max(0, contentRect.width - toolbar.offsetWidth))}px`;
-		toolbar.style.top = `${Math.min(Math.max(0, top), Math.max(0, contentRect.height - toolbar.offsetHeight))}px`;
+		toolbar.style.top = `${clamp(top, frameTop, Math.max(frameTop, contentRect.height - toolbar.offsetHeight))}px`;
 	}
 
 	private async addEditorNote(): Promise<void> {
@@ -2282,7 +2244,7 @@ export class HtmlPlusPlusView extends FileView {
 		const movingColor = movingNoteId
 			? this.nativeNoteById(movingNoteId)?.shadowRoot?.querySelector<HTMLElement>(".note")?.dataset.color?.replace(/^note-/, "")
 			: undefined;
-		const noteColor = isColorName(movingColor) ? movingColor : this.activeHighlightColor;
+		const noteColor = isColorName(movingColor) ? movingColor : this.toolbarState.activeHighlightColor;
 		// Match SingleFile's own drag target: a 30% wash of the note's color, with a darker edge of the same hue.
 		const fill = getHighlightColor(noteColor, theme);
 		const edge = `color-mix(in srgb, ${fill} 65%, ${theme === "dark" ? "#fff" : "#000"})`;
@@ -2308,7 +2270,7 @@ export class HtmlPlusPlusView extends FileView {
 			doc,
 			candidates,
 			target: null,
-			previousHighlightMode: this.highlightMode,
+			previousHighlightMode: this.toolbarState.highlightMode,
 			style,
 			baseStyle,
 			label,
@@ -2316,7 +2278,6 @@ export class HtmlPlusPlusView extends FileView {
 			movingNoteId: movingNoteId ?? null,
 		};
 		this.setHighlightMode(false);
-		this.topAddNoteButton?.setAttribute("aria-pressed", "true");
 		this.notePlacementStatus && (this.notePlacementStatus.textContent =
 			"Choose a marked paragraph or text block. Use the arrow keys to select one; press Enter to place a note or Escape to cancel.");
 		const selection = doc.defaultView?.getSelection();
@@ -2332,7 +2293,7 @@ export class HtmlPlusPlusView extends FileView {
 		const placement = this.notePlacement;
 		if (!placement) return;
 		if (target && !placement.candidates.includes(target)) target = null;
-		placement.target?.classList.remove("hpp-note-anchor-active");
+		if (placement.target !== target) placement.target?.classList.remove("hpp-note-anchor-active");
 		placement.target = target;
 		if (!target) {
 			placement.label.classList.remove("hpp-note-target-label-visible");
@@ -2343,8 +2304,8 @@ export class HtmlPlusPlusView extends FileView {
 		placement.label.classList.add("hpp-note-target-label-visible");
 		const left = Math.max(0, Math.min(Math.round(rect.left), placement.doc.defaultView!.innerWidth - 150));
 		const top = Math.max(0, Math.round(rect.top - 28));
-		placement.style.textContent =
-			`${placement.baseStyle}\n[data-hpp-note-target-label].hpp-note-target-label-visible { left: ${left}px !important; top: ${top}px !important; }`;
+		const css = `${placement.baseStyle}\n[data-hpp-note-target-label].hpp-note-target-label-visible { left: ${left}px !important; top: ${top}px !important; }`;
+		if (placement.style.textContent !== css) placement.style.textContent = css;
 		if (announce && this.notePlacementStatus) {
 			const index = placement.candidates.indexOf(target);
 			this.notePlacementStatus.textContent =
@@ -2362,9 +2323,10 @@ export class HtmlPlusPlusView extends FileView {
 		placement.label.remove();
 		placement.style.remove();
 		this.notePlacement = null;
-		this.topAddNoteButton?.setAttribute("aria-pressed", "false");
+		this.toolbarDragCleanup?.();
 		if (this.notePlacementStatus) this.notePlacementStatus.textContent = "";
 		if (restoreTool) this.setHighlightMode(placement.previousHighlightMode);
+		else this.updateTopToolbarState();
 	}
 
 	private cancelNotePlacement(): void {
@@ -2408,9 +2370,10 @@ export class HtmlPlusPlusView extends FileView {
 			}
 		}
 		if (key !== "n" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
-		if (this.selectedHighlight?.element.ownerDocument === doc) {
+		const selected = this.toolbarState.selectedHighlight;
+		if (selected?.element.ownerDocument === doc) {
 			event.preventDefault();
-			void this.addOrEditNativeNote(this.selectedHighlight.element, this.selectedHighlight.id);
+			this.annotationActions.attachedNote(selected);
 			return true;
 		}
 		if (this.selectedRange) {
@@ -2467,7 +2430,7 @@ export class HtmlPlusPlusView extends FileView {
 		const saved = await this.saveNativeEditor(
 			(source, recordPatches) => patchNewNote(
 				source, doc, undefined, recordPatches, position, anchor,
-				(id) => { createdId = id; }, this.activeHighlightColor,
+				(id) => { createdId = id; }, this.toolbarState.activeHighlightColor,
 			),
 			undefined, true, canRetryCreation,
 		);
@@ -2621,7 +2584,7 @@ export class HtmlPlusPlusView extends FileView {
 			return;
 		}
 		this.frameReady = true;
-		doc.documentElement.classList.toggle("hpp-annotations-hidden", !this.annotationsVisible);
+		doc.documentElement.classList.toggle("hpp-annotations-hidden", !this.toolbarState.annotationsVisible);
 		this.applySnapshotZoom(doc);
 		this.renderedPath = this.file.path;
 		const textIndex = createDocumentTextIndex(doc.body);
@@ -2685,6 +2648,7 @@ export class HtmlPlusPlusView extends FileView {
 
 	private updateNoteStyles(): void {
 		const doc = this.frame?.contentDocument;
+		this.refreshNoteAnchorTint();
 		const css = this.noteShadowCss();
 		if (!doc || css === null) return;
 		doc.querySelectorAll<HTMLElement>("single-file-note").forEach((host) => {
@@ -2804,7 +2768,7 @@ export class HtmlPlusPlusView extends FileView {
 		const onPointerDown = (event: PointerEvent): void => {
 			highlightDragStart = null;
 			highlightDragDetected = false;
-			if (!this.notePlacement && this.highlightMode && event.button === 0 &&
+			if (!this.notePlacement && this.toolbarState.highlightMode && event.button === 0 &&
 				!(event.target instanceof doc.defaultView!.Element &&
 					event.target.closest("single-file-note, [data-hpp-ui]"))) {
 				highlightDragStart = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
@@ -2820,13 +2784,13 @@ export class HtmlPlusPlusView extends FileView {
 			this.cancelSelectionTimer = setTimeoutIn(timerWindow, () => {
 				this.cancelSelectionTimer = null;
 				this.updateSelectionToolbar(doc, win);
-				if (applyHighlight && this.highlightMode && this.selectedRange && this.selectedQuote) {
-					void this.highlightSelection(this.activeHighlightColor);
+				if (applyHighlight && this.toolbarState.highlightMode && this.selectedRange && this.selectedQuote) {
+					void this.annotationActions.highlight(this.toolbarState.activeHighlightColor);
 				}
 			}, 0);
 		};
 		const onMouseUp = (event: MouseEvent): void => {
-			const applyHighlight = event.button === 0 && this.highlightMode && highlightDragDetected;
+			const applyHighlight = event.button === 0 && this.toolbarState.highlightMode && highlightDragDetected;
 			highlightDragStart = null;
 			highlightDragDetected = false;
 			updateSelection(applyHighlight);
@@ -2860,7 +2824,7 @@ export class HtmlPlusPlusView extends FileView {
 				return;
 			}
 			const clickedTarget = event.target;
-			const selected = this.selectedHighlight;
+			const selected = this.toolbarState.selectedHighlight;
 			if (selected?.element.ownerDocument === doc &&
 				(!(clickedTarget instanceof doc.defaultView!.Element) ||
 					clickedTarget.closest(".single-file-highlight[data-singlefile-highlight-id]")?.getAttribute("data-singlefile-highlight-id") !==
@@ -2969,20 +2933,21 @@ export class HtmlPlusPlusView extends FileView {
 		}
 		this.selectedRange = range.cloneRange();
 		this.selectedQuote = createTextQuoteSelector(index.text, start, end);
-		if (this.selectedHighlight?.element.ownerDocument === doc) {
+		const selected = this.toolbarState.selectedHighlight;
+		if (selected?.element.ownerDocument === doc) {
 			const highlightIdAt = (node: Node): string | undefined => {
 				const element = node.nodeType === 1 ? node as Element : node.parentElement;
 				return element?.closest<HTMLElement>(".single-file-highlight[data-singlefile-highlight-id]")?.dataset.singlefileHighlightId;
 			};
-			if (highlightIdAt(range.startContainer) === this.selectedHighlight.id &&
-				highlightIdAt(range.endContainer) === this.selectedHighlight.id) {
+			if (highlightIdAt(range.startContainer) === selected.id &&
+				highlightIdAt(range.endContainer) === selected.id) {
 				this.setSelectionToolbarVisible(false);
 				this.updateTopToolbarState();
 				return;
 			}
 		}
 		this.clearSelectedHighlight();
-		if (this.highlightMode) this.setSelectionToolbarVisible(false);
+		if (this.toolbarState.highlightMode) this.setSelectionToolbarVisible(false);
 		else {
 			this.setSelectionToolbarVisible(true);
 			this.positionSelectionToolbar(range);
@@ -3142,7 +3107,7 @@ export class HtmlPlusPlusView extends FileView {
 		for (const [color, highlights] of grouped) {
 			this.setHighlight(
 				`hpp-backlink-${color}`,
-				this.annotationsVisible ? highlights.map((highlight) => highlight.range) : [],
+				this.toolbarState.annotationsVisible ? highlights.map((highlight) => highlight.range) : [],
 			);
 			this.hoverHighlights.push(...highlights);
 		}
@@ -3191,7 +3156,18 @@ export class HtmlPlusPlusView extends FileView {
 				label: noteText || record.selector.exact,
 				detail: `${record.kind === "highlight" ? "Highlight" : "Note"} ${record.id}${linkError}`,
 				color,
+				position: record.positionHint,
 				orphan: record.status === "orphan",
+				...(record.status === "orphan" ? {
+					dismiss: () => {
+						try {
+							this.selectorRecords = dismissAnnotationOrphan(this.app, file.path, record);
+							this.refreshAnnotationSidebar();
+						} catch (error) {
+							new Notice("HTML++ could not dismiss the orphan: " + String(error));
+						}
+					},
+				} : {}),
 				...(range ? { jump: () => this.scrollAndFlash(range, color) } : {}),
 				...(range && linkable && subpath ? { dragLink: () => this.renderAnnotationLink(subpath, record.selector.exact, color, record.id) } : {}),
 			};
@@ -3200,6 +3176,7 @@ export class HtmlPlusPlusView extends FileView {
 			label: highlight.range.toString(),
 			detail: highlight.sourcePath,
 			color: highlight.color,
+			position: index.offsetAt(highlight.range.startContainer, highlight.range.startOffset),
 			jump: () => this.scrollAndFlash(highlight.range, highlight.color),
 			openSource: () => this.openBacklink(highlight),
 			dragLink: () => this.renderAnnotationLink(highlight.subpath, highlight.range.toString(), highlight.color, ""),

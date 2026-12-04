@@ -4,9 +4,11 @@ export interface AnnotationSidebarItem {
 	label: string;
 	detail: string;
 	color: HighlightColorName;
+	position?: number | null;
 	orphan?: boolean;
 	jump?: () => void;
 	openSource?: () => void;
+	dismiss?: () => void;
 	dragLink?: () => string;
 }
 
@@ -39,7 +41,9 @@ export function createAnnotationSidebar(container: HTMLElement, onError: (error:
 			`${item.label} ${item.detail} ${item.color} ${item.orphan ? "orphan" : ""}`.toLocaleLowerCase().includes(query);
 		let count = 0;
 		for (const [heading, items] of [["Annotations", annotations], ["Backlinks", backlinks]] as const) {
-			const filtered = items.filter(matches);
+			const filtered = items.filter(matches).sort((a, b) =>
+				Number(!!a.orphan) - Number(!!b.orphan) ||
+				(a.position ?? Infinity) - (b.position ?? Infinity));
 			if (!filtered.length) continue;
 			count += filtered.length;
 			const section = results.createEl("section");
@@ -74,13 +78,17 @@ export function createAnnotationSidebar(container: HTMLElement, onError: (error:
 						}
 					});
 				}
-				if (item.openSource) {
-					const source = row.createEl("button", {
+				const action = item.dismiss ?? item.openSource;
+				if (action) {
+					const button = row.createEl("button", {
 						cls: "hpp-annotation-source",
-						text: "Open source",
-						attr: { type: "button", "aria-label": `Open source: ${item.detail}` },
+						text: item.dismiss ? "Dismiss" : "Open source",
+						attr: { type: "button", "aria-label": `${item.dismiss ? "Dismiss orphan" : "Open source"}: ${item.detail}` },
 					});
-					source.addEventListener("click", item.openSource);
+					button.addEventListener("click", () => {
+						action();
+						if (item.dismiss && !button.isConnected) filter.focus();
+					});
 				}
 			}
 		}

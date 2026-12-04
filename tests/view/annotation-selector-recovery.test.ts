@@ -2,6 +2,7 @@ import { App } from "obsidian";
 import { describe, expect, it, vi } from "vitest";
 import { createDocumentTextIndex } from "../../src/view/document-text";
 import {
+	dismissAnnotationOrphan,
 	readAnnotationSelectorRecords,
 	reconcileAnnotationSelectors,
 } from "../../src/view/annotation-selector-recovery";
@@ -136,6 +137,27 @@ describe("device-local annotation selector recovery", () => {
 				status: "orphan",
 			}),
 		]);
+	});
+
+	it("dismisses only the requested local orphan and preserves a mark restored before dismissal", () => {
+		const app = new App();
+		const marked = snapshot('<p data-single-file-note-refs="7"><span class="single-file-highlight" data-singlefile-highlight-id="7">text</span></p>');
+		addNativeNote(marked, "7");
+		const changed = snapshot('<p><span class="single-file-highlight" data-singlefile-highlight-id="7">text</span></p>');
+		for (const path of ["page.html", "other.html"]) {
+			reconcile(app, path, marked);
+			reconcile(app, path, changed);
+		}
+
+		dismissAnnotationOrphan(app, "page.html", { kind: "note", id: "7" });
+		expect(reconcile(app, "page.html", changed)).toEqual([
+			expect.objectContaining({ kind: "highlight", id: "7", status: "active" }),
+		]);
+		expect(readAnnotationSelectorRecords(app, "other.html")).toContainEqual(
+			expect.objectContaining({ kind: "note", id: "7", status: "orphan" }),
+		);
+		const restored = reconcile(app, "other.html", marked);
+		expect(dismissAnnotationOrphan(app, "other.html", { kind: "note", id: "7" })).toEqual(restored);
 	});
 
 	it("rejects malformed local selector data rather than replacing it", () => {

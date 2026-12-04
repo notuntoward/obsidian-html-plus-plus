@@ -352,8 +352,8 @@ describe("HTML++ quote navigation", () => {
 		selection.removeAllRanges();
 		selection.addRange(range);
 		view["textIndex"] = createDocumentTextIndex(document.body);
-		Reflect.set(view, "highlightMode", true);
-		Reflect.set(view, "activeHighlightColor", "pink");
+		view.annotationActions.highlighter();
+		view.annotationActions.selectColor("pink");
 		const workspace = view.app.workspace;
 		const activeViewDescriptor = Object.getOwnPropertyDescriptor(workspace, "getActiveViewOfType");
 		Object.defineProperty(workspace, "getActiveViewOfType", {

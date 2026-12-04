@@ -6,11 +6,12 @@ const bundle = buildSync({
 	stdin: {
 		contents: `
 			import { createAnnotationSidebar } from "./src/view/annotation-sidebar";
-			const sidebar = createAnnotationSidebar(document.querySelector(".hpp-view"), (error) => { throw error; });
+			const sidebar = createAnnotationSidebar(document.querySelector(".hpp-document"), (error) => { throw error; });
 			sidebar.element.show();
 			sidebar.render([
-				{ label: "A very long annotation ".repeat(8), detail: "Highlight 1", color: "blue", jump: () => { document.body.dataset.jumped = "active"; }, dragLink: () => "[[page.html#hl=1]]" },
-				{ label: "A missing annotation", detail: "Highlight 2", color: "yellow", orphan: true },
+				{ label: "A later annotation", detail: "Highlight 1", color: "green", position: 100 },
+				{ label: "A missing annotation", detail: "Highlight 2", color: "yellow", orphan: true, position: 0, dismiss: () => { document.body.dataset.dismissed = "orphan"; sidebar.render([], []); } },
+				{ label: "A very long annotation ".repeat(8), detail: "Highlight 3", color: "blue", position: 10, jump: () => { document.body.dataset.jumped = "active"; }, dragLink: () => "[[page.html#hl=3]]" },
 			], [
 				{ label: "Linked text", detail: "A-very-long-folder-name/".repeat(4) + "source.md", color: "green", jump: () => { document.body.dataset.jumped = "backlink"; }, openSource: () => { document.body.dataset.opened = "source"; } },
 			]);
@@ -25,13 +26,13 @@ const bundle = buildSync({
 
 for (const width of [280, 760]) {
 	for (const theme of ["light", "dark"]) {
-		test(`annotation sidebar wraps at ${width}px in ${theme} theme`, async ({ page }) => {
+		test(`annotation sidebar wraps at ${width}px in ${theme} theme`, async ({ page }, testInfo) => {
 			await page.setViewportSize({ width, height: 600 });
 			await page.setContent(`<style>
 				:root { --background-secondary: #eee; --background-primary: white; --background-modifier-border: #888; --text-muted: #555; --text-warning: #9a5700; --font-ui-small: 14px; --font-ui-smaller: 12px; --size-4-2: 8px; --size-2-1: 2px; }
 				body { margin: 0; font: 16px sans-serif; } body.theme-dark { color: white; --background-secondary: #222; --background-primary: #111; --text-muted: #bbb; --text-warning: #ffc96a; }
 				.hpp-view { height: 580px; } button, input { font: inherit; }
-			</style><div class="hpp-view"><iframe class="hpp-frame"></iframe></div>`);
+			</style><div class="hpp-view"><div class="hpp-document"><iframe class="hpp-frame"></iframe></div></div>`);
 			await page.addStyleTag({ path: "styles.css" });
 			await page.evaluate((name) => {
 				document.body.className = `theme-${name}`;
@@ -55,7 +56,11 @@ for (const width of [280, 760]) {
 
 			const sidebar = page.locator(".hpp-annotation-sidebar");
 			await expect(sidebar.getByText("Orphan")).toBeVisible();
+			await expect(sidebar.locator("section").first().locator(".hpp-annotation-detail"))
+				.toHaveText(["Highlight 3", "Highlight 1", "Highlight 2"]);
 			expect(await sidebar.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+			expect((await sidebar.boundingBox())!.width).toBeLessThanOrEqual(width * 0.45);
+			await sidebar.screenshot({ path: testInfo.outputPath("sidebar.png") });
 			await sidebar.getByRole("button", { name: /A very long annotation/ }).click();
 			await expect(page.locator("body")).toHaveAttribute("data-jumped", "active");
 			await sidebar.getByRole("button", { name: /Open source/ }).click();
@@ -66,10 +71,21 @@ for (const width of [280, 760]) {
 					.dispatchEvent(new DragEvent("dragstart", { dataTransfer: data, bubbles: true }));
 				return data.getData("text/plain");
 			});
-			expect(transfer).toBe("[[page.html#hl=1]]");
+			expect(transfer).toBe("[[page.html#hl=3]]");
 			await sidebar.getByRole("searchbox").fill("orphan");
 			await expect(sidebar.getByText("Orphan")).toBeVisible();
 			await expect(sidebar.getByText("Linked text")).toHaveCount(0);
+			const dismiss = sidebar.getByRole("button", { name: "Dismiss orphan: Highlight 2" });
+			await expect(dismiss).toBeVisible();
+			expect(await dismiss.evaluate((button) => {
+				const row = button.parentElement!;
+				const label = row.querySelector(".hpp-annotation-jump")!;
+				return button.getBoundingClientRect().top >= label.getBoundingClientRect().bottom &&
+					button.getBoundingClientRect().right <= row.getBoundingClientRect().right;
+			})).toBe(true);
+			await dismiss.click();
+			await expect(page.locator("body")).toHaveAttribute("data-dismissed", "orphan");
+			await expect(sidebar.getByRole("searchbox")).toBeFocused();
 		});
 	}
 }
