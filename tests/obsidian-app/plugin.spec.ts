@@ -863,9 +863,9 @@ for (const inPopout of [false, true]) {
 				await expect.poll(readSource).toBe(original);
 				await page.keyboard.press("Control+y");
 				await expect.poll(readSource).toBe(edited);
-				await view.getByRole("button", { name: "Undo annotation edit", exact: true }).press("Enter", { timeout: 5000 });
+				await view.getByRole("button", { name: "Undo snapshot edit", exact: true }).press("Enter", { timeout: 5000 });
 				await expect.poll(readSource).toBe(original);
-				await view.getByRole("button", { name: "Redo annotation edit", exact: true }).press("Enter", { timeout: 5000 });
+				await view.getByRole("button", { name: "Redo snapshot edit", exact: true }).press("Enter", { timeout: 5000 });
 				await expect.poll(readSource).toBe(edited);
 				// A new annotation after undo must discard the redo branch.
 				await page.keyboard.press("Control+z");

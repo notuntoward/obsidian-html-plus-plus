@@ -104,6 +104,28 @@ test("stock SingleFile note backgrounds follow the Obsidian theme", async ({ pag
 	await expect(frame.locator("single-file-note textarea")).toHaveCSS("color", "rgb(238, 238, 238)");
 });
 
+test("note text uses Obsidian's Markdown text size, not the snapshot's font size", async ({ page }) => {
+	await page.setContent(`<style>
+		body { --font-text-size: 13px; }
+		iframe { width: 400px; height: 300px; }
+	</style><body><div class="hpp-view"><iframe sandbox="allow-same-origin"></iframe></div></body>`);
+	await page.addScriptTag({ content: bundle });
+	const source = await page.evaluate(() => {
+		const api = Reflect.get(window, "noteThemeTest");
+		return Reflect.apply(Reflect.get(api, "makeSource"), api, [
+			"<html><head><style>body { font-size: 22px; }</style></head><body><p>Large page text</p></body></html>",
+		]) as string;
+	});
+	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	await expect(frame.locator("single-file-note textarea")).toBeVisible();
+	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((element) => {
+		const api = Reflect.get(window, "noteThemeTest");
+		Reflect.apply(Reflect.get(api, "mount"), api, [element]);
+	});
+	await expect(frame.locator("single-file-note textarea")).toHaveCSS("font-size", "13px");
+});
+
 const legacyNote = `<single-file-note data-note-id="9"><template shadowrootmode="open"><style>:host{position:absolute;top:0;left:0;z-index:2147483646}</style><div class="note note-yellow note-anchored" style="position: absolute; left: 20px; top: 20px;"><header><img class="note-anchor"><img class="note-remove"></header><blockquote><textarea>Legacy</textarea></blockquote><div class="note-resize"></div></div></template></single-file-note>`;
 for (const kind of ["new", "legacy"] as const) {
 	test(`${kind} notes stay clickable above a fixed page sidebar`, async ({ page }) => {

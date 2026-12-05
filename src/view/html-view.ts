@@ -1,5 +1,6 @@
 import {
-	FileView,
+	EditableFileView,
+	MarkdownView,
 	Menu,
 	Notice,
 	TFile,
@@ -17,7 +18,7 @@ import {
 	getHighlightTextColor,
 	type HighlightColorName,
 } from "commons/color";
-import { buildAnnotationSubpath, parseAnnotationSubpath, renderLinkTemplate } from "commons/links";
+import { buildAnnotationSubpath, parseAnnotationSubpath } from "commons/links";
 import { createTextQuoteSelector, resolveTextQuoteSelector } from "commons/text-anchor";
 import { ownerWindow, setTimeoutIn, writeClipboardIn } from "commons/windows";
 import { focusLeafAndWindow } from "commons/workspace";
@@ -27,6 +28,7 @@ import {
 	createHighlightSwatch,
 	DEFAULT_HIGHLIGHT_SLOT_LABELS,
 	getHighlightSlotDescription,
+	getHighlightSlotLabel,
 	HIGHLIGHT_SLOT_ORDER,
 	mountAnnotationToolbar,
 	type AnnotationActions,
@@ -49,12 +51,24 @@ import {
 	patchNewNote,
 	patchNativeNoteState,
 	patchNativeNoteStates,
+	patchNoteColor,
 	patchNoteText,
 } from "./annotation-patches";
 import type { BytePatch } from "./byte-patches";
+import {
+	activePreset as activeCopyPreset,
+	CHOOSER_PRESETS,
+	COPY_PRESETS,
+	LEGACY_PRESETS,
+	renderCopyPayload,
+	slotHighlightAction,
+	type CopyPresetSettings,
+	type SlotActionSettings,
+	type LinkTemplatePreset,
+} from "./copy-presets";
 import { confirmElementCleanup } from "./element-cleanup";
 import {
-	planKeepOnlyElement,
+	planKeepOnlyElements,
 	planRemoveElement,
 	planRemoveElements,
 	type ElementCleanupPlan,
@@ -87,7 +101,7 @@ import {
 import {
 	findUnanchoredNativeNotes, nativeNoteCite, splitNativeNoteRefs,
 } from "./native-notes";
-import { resolveSubpathRange, setDocumentHighlight, targetHighlightColor } from "./navigation";
+import { resolveNativeNote, resolveSubpathRange, setDocumentHighlight, targetHighlightColor, type NavigableNote } from "./navigation";
 import {
 	NoteDraftRecoveryModal,
 	readNoteDrafts,
@@ -104,26 +118,24 @@ const FLASH_DURATION = 750;
 const SCROLL_SETTLE_MS = 100;
 const NOTE_SAVE_DEBOUNCE_MS = 750;
 
-export const LINK_TEMPLATE_PRESETS = {
-	plain: "{{link}}",
-	quote: '> "{{text}}"\n> {{link}}',
-	callout: "> [!HTML|{{colorName}}] {{linkWithDisplay}}",
-} as const;
-export type LinkTemplatePreset = keyof typeof LINK_TEMPLATE_PRESETS | "custom";
-
-interface HtmlViewSettings extends Partial<Record<HighlightSlotLabelSettingKey, string>> {
-	linkTemplate: string;
-	linkTemplatePreset?: LinkTemplatePreset;
+interface HtmlViewSettings extends Partial<Record<HighlightSlotLabelSettingKey, string>>, CopyPresetSettings, SlotActionSettings {
 	debugLogging: boolean;
 	defaultHighlightColor?: HighlightColorName;
 	autoCopyHighlightLink?: boolean;
+	autoFocusPasteTarget?: boolean;
+	autoPasteHighlightLink?: boolean;
 	tintOpenNoteAnchor?: boolean;
 	cleanupDesktopPreview?: boolean;
 }
 
 interface HtmlViewPlugin {
 	settings: HtmlViewSettings;
+	saveSettings?(): Promise<void>;
+	/** The Markdown editor the user most recently worked in; the only target Auto-focus and Auto-paste use. */
+	recentMarkdownTarget?(): { leaf: WorkspaceLeaf; path: string } | null;
 }
+
+type CopyAutomationKey = "autoCopyHighlightLink" | "autoFocusPasteTarget" | "autoPasteHighlightLink";
 
 interface HoverHighlight {
 	range: Range;
@@ -133,6 +145,7 @@ interface HoverHighlight {
 	reference: LinkCache;
 	occurrence: number;
 	matchCount: number;
+	note?: NavigableNote;
 }
 
 interface NotePlacement {
@@ -169,10 +182,6 @@ function isColorName(value: string | undefined): value is HighlightColorName {
 function getSourceUrl(source: string): string {
 	const header = /^\s*<!--([\s\S]*?)-->/.exec(source)?.[1];
 	return header ? /^\s*url:\s*(\S+)/im.exec(header)?.[1] ?? "" : "";
-}
-
-function escapeWikiText(text: string): string {
-	return text.replace(/\\/g, "\\\\").replace(/[[\]|]/g, "\\$&");
 }
 
 export function forwardIframeKeydown(ownerDocument: Document, event: KeyboardEvent): boolean {
@@ -255,7 +264,7 @@ export function noteMoveBounds(panel: HTMLElement, win: Window): { minX: number;
 	};
 }
 
-export class HtmlPlusPlusView extends FileView {
+export class HtmlPlusPlusView extends EditableFileView {
 	readonly plugin: HtmlViewPlugin;
 	private frame: HTMLIFrameElement | null = null;
 	private toolbar: ReturnType<typeof mountAnnotationToolbar> | null = null;
@@ -323,6 +332,7 @@ export class HtmlPlusPlusView extends FileView {
 			void this.addEditorNote();
 		},
 		copy: () => void this.copyCurrentTarget(),
+		copyMenu: () => this.openCopyPresetMenu(),
 		zoomOut: () => this.setSnapshotZoom(this.toolbarState.zoomPercent - 10),
 		fit: () => this.fitSnapshotWidth(),
 		zoomIn: () => this.setSnapshotZoom(this.toolbarState.zoomPercent + 10),
@@ -539,9 +549,6 @@ export class HtmlPlusPlusView extends FileView {
 		this.installHostKeydown();
 		this.sidebar = createAnnotationSidebar(documentEl, (error) =>
 			new Notice("HTML++ could not prepare the dragged link: " + String(error)));
-		this.addAction("list", "Toggle annotations and backlinks", this.annotationActions.sidebar);
-		this.addAction("undo-2", "Undo annotation edit", this.annotationActions.undo);
-		this.addAction("redo-2", "Redo annotation edit", this.annotationActions.redo);
 		this.annotationToolbar = this.contentEl.createDiv({
 			cls: "hpp-selection-toolbar",
 			attr: { "aria-label": "Annotation actions", "data-hpp-ui": "" },
@@ -578,7 +585,7 @@ export class HtmlPlusPlusView extends FileView {
 		this.clearFrame();
 		this.toolbarDragCleanup?.();
 		this.toolbarDragCleanup = null;
-		this.toolbar?.element.remove();
+		this.toolbar?.destroy();
 		this.toolbar = null;
 		this.notePlacementStatus?.remove();
 		this.notePlacementStatus = null;
@@ -689,6 +696,15 @@ export class HtmlPlusPlusView extends FileView {
 				element.focus({ preventScroll: true });
 			};
 			const onContextMenu = (event: MouseEvent): void => {
+				const noteHost = (event.target as Element | null)?.closest?.<HTMLElement>("single-file-note[data-note-id]");
+				const noteId = noteHost?.dataset.noteId;
+				if (noteId && !this.notePlacement && this.toolbarState.annotationsVisible &&
+					!(event.composedPath()[0] as Element | undefined)?.closest?.("textarea")) {
+					event.preventDefault();
+					event.stopPropagation();
+					this.openNoteContextMenu(noteId, event, true);
+					return;
+				}
 				const element = findHighlight(event.target);
 				const id = element?.dataset.singlefileHighlightId;
 				if (!element || !id || this.notePlacement || !this.toolbarState.annotationsVisible) return;
@@ -742,7 +758,7 @@ export class HtmlPlusPlusView extends FileView {
 			createHighlightSwatch(colors, color, {
 				className: "hpp-annotation-color",
 				theme,
-				text: element.classList.contains(`single-file-highlight-${color}`) ? "✓" : "",
+				text: "",
 				label: `Change highlight to ${getHighlightSlotDescription(this.plugin.settings, color)}`,
 				title: getHighlightSlotDescription(this.plugin.settings, color),
 				pressed: element.classList.contains(`single-file-highlight-${color}`),
@@ -931,6 +947,11 @@ export class HtmlPlusPlusView extends FileView {
 				});
 				setIcon(pin, "sticky-note");
 				pin.addEventListener("click", () => this.openNativeNote(id));
+				pin.addEventListener("contextmenu", (event) => {
+					event.preventDefault();
+					event.stopPropagation();
+					this.openNoteContextMenu(id, event, false);
+				});
 				pin.addEventListener("keydown", (event) => {
 					if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
 					const live = this.nativeNoteById(id);
@@ -965,6 +986,7 @@ export class HtmlPlusPlusView extends FileView {
 			const theme = this.containerEl.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
 			const color = HIGHLIGHT_PALETTE.find((entry) => panel?.classList.contains(`note-${entry.name}`))?.name ?? DEFAULT_COLOR;
 			pin.style.setProperty("--hpp-note-pin-color", getHighlightColor(color, theme));
+			pin.style.setProperty("--hpp-note-pin-text", getHighlightTextColor(color, theme));
 			if (!pin.hidden) nextTop = position + 30;
 		}
 	}
@@ -983,7 +1005,8 @@ export class HtmlPlusPlusView extends FileView {
 			const panel = host.shadowRoot?.querySelector(".note");
 			if (!id || !/^\d+$/.test(id) || !panel || panel.classList.contains("note-collapsed")) return [];
 			const color = HIGHLIGHT_PALETTE.find((entry) => panel.classList.contains(`note-${entry.name}`))?.name ?? DEFAULT_COLOR;
-			return [`[data-single-file-note-refs~="${id}"]:not(html) { background-color: color-mix(in srgb, ${getHighlightColor(color, theme)} 8%, transparent) !important; }`];
+			// A saved highlight already shows its own color; tinting it would hide recolors.
+			return [`[data-single-file-note-refs~="${id}"]:not(html):not(.single-file-highlight) { background-color: color-mix(in srgb, ${getHighlightColor(color, theme)} 8%, transparent) !important; }`];
 		}).join("\n");
 		if (!rules) {
 			style?.remove();
@@ -1005,6 +1028,79 @@ export class HtmlPlusPlusView extends FileView {
 			return;
 		}
 		this.setNativeNoteCollapsed(host, false);
+	}
+
+	/** Note links open the note itself, not the text it is attached to; standalone notes have no such text. */
+	private revealNativeNote(note: NavigableNote): void {
+		if (!note.host.isConnected) {
+			new Notice("The linked note is no longer available.");
+			return;
+		}
+		this.openNativeNote(note.id);
+		(note.panel ?? note.host).scrollIntoView({ block: "center", inline: "nearest" });
+	}
+
+	private nativeNoteColor(id: string): HighlightColorName | null {
+		const panel = this.nativeNoteById(id)?.shadowRoot?.querySelector(".note");
+		return HIGHLIGHT_PALETTE.find((entry) => panel?.classList.contains(`note-${entry.name}`))?.name ?? null;
+	}
+
+	private async changeNativeNoteColor(id: string, color: HighlightColorName): Promise<void> {
+		let changed = false;
+		const saved = await this.saveNativeEditor(
+			(source, recordPatches) => {
+				const updated = patchNoteColor(source, id, color, recordPatches);
+				changed = updated !== source;
+				return updated;
+			}, undefined, true,
+			(original, current) => canRetryNoteText(original, current, id),
+		);
+		new Notice(!saved ? "The note color could not be changed."
+			: changed ? `Note changed to ${color} and saved.` : `Note is already ${color}; nothing was saved.`);
+	}
+
+	private async copyNativeNoteLink(id: string): Promise<void> {
+		const root = this.frame?.contentDocument?.body;
+		const resolved = root ? resolveNativeNote(root, id) : null;
+		if (!resolved) {
+			new Notice("The selected note is no longer available.");
+			return;
+		}
+		try {
+			const color = isColorName(resolved.color) ? resolved.color : DEFAULT_COLOR;
+			const copied = await this.copyAnnotationLink(
+				buildAnnotationSubpath({ type: "note", id }), resolved.note.text.trim() || `Note ${id}`, color, id,
+			);
+			new Notice(copied ? "Note link copied." : "HTML++ could not access the clipboard in this window.");
+		} catch (error) {
+			new Notice("HTML++ could not copy the note link: " + String(error));
+		}
+	}
+
+	private openNoteContextMenu(id: string, event: MouseEvent, inFrame: boolean): void {
+		const frameRect = inFrame ? this.frame?.getBoundingClientRect() : undefined;
+		const menu = new Menu();
+		menu.addItem((item) => item
+			.setTitle("Open note")
+			.setIcon("sticky-note")
+			.onClick(() => this.openNativeNote(id)));
+		menu.addItem((item) => item
+			.setTitle("Copy note link")
+			.setIcon("link")
+			.onClick(() => void this.copyNativeNoteLink(id)));
+		const current = this.nativeNoteColor(id);
+		menu.addSeparator();
+		for (const color of HIGHLIGHT_PALETTE) {
+			if (color.name === current) continue;
+			menu.addItem((item) => item
+				.setTitle(`Recolor note to ${color.label}`)
+				.setIcon("palette")
+				.onClick(() => void this.changeNativeNoteColor(id, color.name)));
+		}
+		menu.showAtPosition(
+			{ x: (frameRect?.left ?? 0) + event.clientX, y: (frameRect?.top ?? 0) + event.clientY },
+			this.contentEl.ownerDocument,
+		);
 	}
 
 	private setNativeNoteCollapsed(host: HTMLElement, collapsed: boolean): void {
@@ -1672,7 +1768,7 @@ export class HtmlPlusPlusView extends FileView {
 			return true;
 		} catch (error) {
 			if (error instanceof AnnotationWriteCancelledError) {
-				new Notice("Annotation edit cancelled; the snapshot was not changed.");
+				new Notice("Edit cancelled; the snapshot was not changed.");
 				return false;
 			}
 			new Notice("HTML++ could not save annotation changes: " + String(error));
@@ -1729,7 +1825,7 @@ export class HtmlPlusPlusView extends FileView {
 	private historyProgressMessage(): string {
 		const pending = this.historyRequests.length;
 		const action = this.historyRequests[0] === "redo" ? "Redoing" : "Undoing";
-		return pending > 1 ? `${action} annotation edits (${pending} remaining)...` : `${action} annotation edit...`;
+		return pending > 1 ? `${action} snapshot edits (${pending} remaining)...` : `${action} snapshot edit...`;
 	}
 
 	private async drainAnnotationHistory(file: TFile, win: Window): Promise<void> {
@@ -1777,7 +1873,7 @@ export class HtmlPlusPlusView extends FileView {
 			for (const direction of ["undo", "redo"] as const) {
 				const count = completed[direction];
 				const done = direction === "undo" ? "undone" : "redone";
-				if (count) new Notice(count === 1 ? `Annotation edit ${done}.` : `${count} annotation edits ${done}.`);
+				if (count) new Notice(count === 1 ? `Snapshot edit ${done}.` : `${count} snapshot edits ${done}.`);
 			}
 		} catch (error) {
 			new Notice("HTML++ could not show the restored snapshot: " + String(error));
@@ -1841,20 +1937,74 @@ export class HtmlPlusPlusView extends FileView {
 			new Notice("The selected text could not be highlighted.");
 			return;
 		}
-		if (!this.plugin.settings.autoCopyHighlightLink) return;
+		const action = slotHighlightAction(this.plugin.settings, color);
+		if (!action.copy) return;
 		if (!file || this.file !== file) {
 			new Notice("The highlight was saved, but the snapshot changed before its link could be copied.");
 			return;
 		}
+		let payload: string;
 		try {
-			const copied = await this.copyAnnotationLink(
-				buildAnnotationSubpath({ type: "highlight", id, color }), text, color, id,
+			payload = this.renderAnnotationLink(
+				buildAnnotationSubpath({ type: "highlight", id, color }), text, color, id, action.preset,
 			);
-			new Notice(copied
-				? `${color} highlight saved and link copied.`
-				: `${color} highlight saved, but the clipboard is unavailable.`);
 		} catch (error) {
-			new Notice(`${color} highlight saved, but its link could not be copied: ${String(error)}`);
+			new Notice(`Highlight saved; copy failed: ${String(error)}`);
+			return;
+		}
+		const preset = COPY_PRESETS[action.preset].label;
+		if (await this.writeCopyPayload(payload)) new Notice(`Highlight saved · ${preset} copied.`);
+		else this.showHighlightCopyFailure(payload, preset);
+		this.runCopyAutomation(payload);
+	}
+
+	private async writeCopyPayload(payload: string): Promise<boolean> {
+		const win = ownerWindow(this.contentEl);
+		if (!win) return false;
+		try {
+			return await writeClipboardIn(win, payload);
+		} catch {
+			return false;
+		}
+	}
+
+	private showHighlightCopyFailure(payload: string, preset: string): void {
+		const doc = this.contentEl.ownerDocument;
+		const body = doc.createElement("div");
+		body.createSpan({ text: "Highlight saved; copy failed. " });
+		const retry = body.createEl("button", { text: "Retry copy", attr: { type: "button" } });
+		const dismiss = body.createEl("button", { text: "Dismiss", attr: { type: "button" } });
+		const fragment = doc.createDocumentFragment();
+		fragment.append(body);
+		const notice = new Notice(fragment, 0);
+		body.addEventListener("click", (event) => event.stopPropagation());
+		retry.addEventListener("click", () => {
+			void this.writeCopyPayload(payload).then((copied) => {
+				if (!copied) {
+					retry.textContent = "Retry copy again";
+					return;
+				}
+				notice.hide();
+				new Notice(`${preset} copied.`);
+			});
+		});
+		dismiss.addEventListener("click", () => notice.hide());
+	}
+
+	/** Focus and paste only into the Markdown editor the user last worked in, and only if it still shows the same file. */
+	private runCopyAutomation(payload: string): void {
+		const { autoFocusPasteTarget, autoPasteHighlightLink } = this.plugin.settings;
+		if (!autoFocusPasteTarget && !autoPasteHighlightLink) return;
+		const target = this.plugin.recentMarkdownTarget?.() ?? null;
+		const view = target?.leaf.view;
+		if (!target || !(view instanceof MarkdownView) || view.file?.path !== target.path) {
+			new Notice("Highlight saved. Auto-focus and Auto-paste left Markdown untouched: the note you last edited is no longer open.");
+			return;
+		}
+		if (autoPasteHighlightLink) view.editor.replaceSelection(payload);
+		if (autoFocusPasteTarget) {
+			focusLeafAndWindow(this.app, target.leaf);
+			view.editor.focus();
 		}
 	}
 
@@ -1894,10 +2044,17 @@ export class HtmlPlusPlusView extends FileView {
 				.setIcon("highlighter")
 				.onClick(() => this.annotationActions.recolor({ element, id }, color.name)));
 		}
+		const attachedNoteId = this.findNativeNoteForHighlight(element)?.dataset.noteId;
 		menu.addItem((item) => item
-			.setTitle(this.findNativeNoteForHighlight(element) ? "Open note" : "Add note")
+			.setTitle(attachedNoteId ? "Open note" : "Add note")
 			.setIcon("message-square")
 			.onClick(() => this.annotationActions.attachedNote({ element, id })));
+		if (attachedNoteId) {
+			menu.addItem((item) => item
+				.setTitle("Copy note link")
+				.setIcon("link")
+				.onClick(() => void this.copyNativeNoteLink(attachedNoteId)));
+		}
 		menu.addItem((item) => item
 			.setTitle("Copy active preset")
 			.setIcon("link")
@@ -1976,16 +2133,17 @@ export class HtmlPlusPlusView extends FileView {
 	}
 
 	private async copyNativeHighlightDestination(element: HTMLElement, id: string): Promise<void> {
+		if (!id || element.ownerDocument !== this.frame?.contentDocument || !element.isConnected ||
+			element.dataset.singlefileHighlightId !== id ||
+			!element.classList.contains("single-file-highlight")) {
+			new Notice("The selected highlight is no longer available.");
+			return;
+		}
 		const color = HIGHLIGHT_PALETTE.find((entry) =>
 			element.classList.contains(`single-file-highlight-${entry.name}`))?.name ?? DEFAULT_COLOR;
 		try {
 			const subpath = buildAnnotationSubpath({ type: "highlight", id, color });
-			const file = this.file;
-			if (!file) throw new Error("No snapshot is open.");
-			const destination = externalAnnotationUrl(this.app, file, subpath) ?? `[[${file.path}${subpath}]]`;
-			const win = ownerWindow(this.contentEl);
-			if (!win) throw new Error("The snapshot's containing window is unavailable.");
-			const copied = await writeClipboardIn(win, destination);
+			const copied = await this.copyAnnotationLink(subpath, "", color, id, "destination");
 			new Notice(copied ? "Highlight destination copied." : "HTML++ could not access the clipboard in this window.");
 		} catch (error) {
 			new Notice("HTML++ could not copy the highlight destination: " + String(error));
@@ -2117,8 +2275,63 @@ export class HtmlPlusPlusView extends FileView {
 		await this.copySelectionLink();
 	}
 
+	/** The chevron chooser: picking a preset or automation toggle saves settings and never touches the clipboard. */
+	private openCopyPresetMenu(): void {
+		const settings = this.plugin.settings;
+		const current = activeCopyPreset(settings);
+		const menu = new Menu();
+		menu.addItem((item) => item.setTitle("Copy preset").setIsLabel(true));
+		const presets: LinkTemplatePreset[] = [...CHOOSER_PRESETS];
+		for (const legacy of LEGACY_PRESETS) if (legacy === current || legacy === "custom") presets.push(legacy);
+		for (const preset of presets) {
+			menu.addItem((item) => item
+				.setTitle(COPY_PRESETS[preset].label)
+				.setChecked(preset === current)
+				.onClick(() => void this.updateCopySetting("linkTemplatePreset", preset)));
+		}
+		menu.addSeparator();
+		menu.addItem((item) => item.setTitle("On highlight").setIsLabel(true));
+		const automation: Array<[CopyAutomationKey, string]> = [
+			["autoCopyHighlightLink", "Auto-copy"],
+			["autoFocusPasteTarget", "Auto-focus"],
+			["autoPasteHighlightLink", "Auto-paste"],
+		];
+		for (const [key, title] of automation) {
+			menu.addItem((item) => item
+				.setTitle(title)
+				.setChecked(settings[key] === true)
+				.onClick(() => void this.updateCopySetting(key, settings[key] !== true)));
+		}
+		const anchor = [
+			this.toolbar?.element.querySelector<HTMLElement>('[data-action="copyMenu"]'),
+			this.toolbar?.element.querySelector<HTMLElement>(".hpp-top-overflow"),
+			this.toolbar?.element,
+		].find((element) => element?.getClientRects().length);
+		const rect = anchor?.getBoundingClientRect();
+		menu.showAtPosition({ x: rect?.left ?? 0, y: rect?.bottom ?? 0 }, this.contentEl.ownerDocument);
+	}
+
+	private async updateCopySetting(
+		key: "linkTemplatePreset" | CopyAutomationKey, value: LinkTemplatePreset | boolean,
+	): Promise<void> {
+		if (key === "linkTemplatePreset") {
+			if (typeof value !== "string") return;
+			this.plugin.settings.linkTemplatePreset = value;
+		} else if (typeof value === "boolean") this.plugin.settings[key] = value;
+		this.updateTopToolbarState();
+		try {
+			await this.plugin.saveSettings?.();
+		} catch (error) {
+			new Notice("HTML++ could not save the copy setting: " + String(error));
+		}
+	}
+
 	private updateTopToolbarState(): void {
 		this.toolbar?.update(!!this.notePlacement);
+	}
+
+	refreshCopyControls(): void {
+		this.updateTopToolbarState();
 	}
 
 	private setCleanupMode(mode: "remove" | "keep"): void {
@@ -2199,13 +2412,14 @@ export class HtmlPlusPlusView extends FileView {
 			return;
 		}
 		const mode = this.toolbarState.cleanupMode;
+		const outlineColor = mode === "remove" ? "#b42318" : "#218739";
 		const style = doc.createElement("style");
 		style.dataset.hppCleanupTargeting = "";
 		style.textContent = [
 			"html.hpp-cleanup-active, html.hpp-cleanup-active * { cursor: crosshair !important; }",
-			`html.hpp-cleanup-active .hpp-cleanup-target-active, html.hpp-cleanup-active .hpp-cleanup-target-selected { outline: calc(2px / var(--hpp-cleanup-display-scale, 1)) solid ${mode === "remove" ? "#b42318" : "#218739"} !important; outline-offset: calc(-2px / var(--hpp-cleanup-display-scale, 1)) !important; }`,
+			`html.hpp-cleanup-active .hpp-cleanup-target-active, html.hpp-cleanup-active .hpp-cleanup-target-selected { outline: calc(2px / var(--hpp-cleanup-display-scale, 1)) solid ${outlineColor} !important; outline-offset: calc(-2px / var(--hpp-cleanup-display-scale, 1)) !important; }`,
 			"html.hpp-cleanup-region-active .hpp-cleanup-target-active:not(.hpp-cleanup-target-selected) { outline: none !important; }",
-			"[data-hpp-cleanup-region] { all: initial !important; position: absolute !important; pointer-events: none !important; z-index: 2147483647 !important; box-sizing: border-box !important; border: calc(2px / var(--hpp-cleanup-display-scale, 1)) solid #b42318 !important; }",
+			`[data-hpp-cleanup-region] { all: initial !important; position: absolute !important; pointer-events: none !important; z-index: 2147483647 !important; box-sizing: border-box !important; border: calc(2px / var(--hpp-cleanup-display-scale, 1)) solid ${outlineColor} !important; }`,
 			"[data-hpp-cleanup-region][hidden] { display: none !important; }",
 		].join("\n");
 		doc.head.append(style);
@@ -2257,8 +2471,8 @@ export class HtmlPlusPlusView extends FileView {
 		cleanup.region.forEach((element) => element.classList.remove("hpp-cleanup-target-active"));
 		cleanup.target = target;
 		cleanup.region = target
-			? expandRegion && this.toolbarState.cleanupMode === "remove"
-				? cleanupRegionForElement(cleanup.candidates, target) : [target]
+			? expandRegion
+				? cleanupRegionForElement(cleanup.candidates, target, this.toolbarState.cleanupMode ?? "remove") : [target]
 			: [];
 		cleanup.regionOutline.hidden = cleanup.region.length < 2;
 		cleanup.doc.documentElement.classList.toggle("hpp-cleanup-region-active", cleanup.region.length > 1);
@@ -2285,7 +2499,9 @@ export class HtmlPlusPlusView extends FileView {
 		if (announce && this.notePlacementStatus) {
 			if (cleanup.selectedTargets.length) this.updateCleanupSelectionStatus();
 			else this.notePlacementStatus.textContent =
-				cleanup.region.length > 1
+				mode === "keep" && cleanup.region[0] !== target
+					? `Keep the ${cleanup.region.length > 1 ? `${cleanup.region.length}-row ` : ""}center column and remove the side columns. Press Down to refine, Enter to choose, or Escape to cancel.`
+					: cleanup.region.length > 1
 					? `Remove ${cleanup.region.length} aligned side-column regions. Press Down to refine, Enter to remove, or Escape to cancel.`
 					: `${label} <${target.localName}>${target.id ? ` #${target.id}` : ""}. Press Enter to choose or Escape to cancel.`;
 		}
@@ -2327,7 +2543,10 @@ export class HtmlPlusPlusView extends FileView {
 		if (event.key === "Tab" || event.key === "ArrowUp" || event.key === "ArrowDown") {
 			event.preventDefault();
 			const direction = event.key === "ArrowDown" || (event.key === "Tab" && event.shiftKey) ? 1 : -1;
-			const target = relatedCleanupElement(cleanup.candidates, cleanup.target, direction);
+			const grouped = cleanup.target && (cleanup.region.length > 1 || cleanup.region[0] !== cleanup.target);
+			const target = grouped && direction > 0
+				? cleanup.target
+				: relatedCleanupElement(cleanup.candidates, cleanup.target, direction);
 			target?.scrollIntoView({ block: "nearest", inline: "nearest" });
 			this.updateCleanupTarget(target, true, false);
 			return true;
@@ -2348,7 +2567,7 @@ export class HtmlPlusPlusView extends FileView {
 	private cleanupBacklinks(targets: HTMLElement[], mode: "remove" | "keep"): string[] {
 		const body = targets[0]?.ownerDocument.body;
 		if (!body) throw new Error("The snapshot body is unavailable.");
-		const nodes: Node[] = mode === "remove" ? targets : cleanupNodesRemovedByKeep(body, targets[0]);
+		const nodes: Node[] = mode === "remove" ? targets : cleanupNodesRemovedByKeep(body, targets);
 		return Array.from(new Set(this.hoverHighlights
 			.filter(({ range }) => nodes.some((node) => range.intersectsNode(node)))
 			.map(({ sourcePath }) => sourcePath)));
@@ -2366,7 +2585,7 @@ export class HtmlPlusPlusView extends FileView {
 				? planRemoveElements(this.sourceHtml, targets)
 				: mode === "remove"
 					? planRemoveElement(this.sourceHtml, targets[0])
-					: planKeepOnlyElement(this.sourceHtml, targets[0]);
+					: planKeepOnlyElements(this.sourceHtml, targets);
 			affectedBacklinks = this.cleanupBacklinks(targets, mode);
 		} catch (error) {
 			new Notice(`HTML++ could not prepare this cleanup: ${String(error)}`);
@@ -2403,7 +2622,7 @@ export class HtmlPlusPlusView extends FileView {
 				? planRemoveElements(source, targets)
 				: mode === "remove"
 					? planRemoveElement(source, targets[0])
-					: planKeepOnlyElement(source, targets[0]);
+					: planKeepOnlyElements(source, targets);
 			if (!sameBytePatches(preview.patches, current.patches)) {
 				throw new Error("The cleanup target changed after preview; no edit was made.");
 			}
@@ -2625,7 +2844,7 @@ export class HtmlPlusPlusView extends FileView {
 		}
 		const candidates = getNoteAnchorCandidates(doc);
 		if (!candidates.length) {
-			new Notice("No visible paragraph or text block can anchor a note.");
+			new Notice("No visible paragraph, text block or image can anchor a note.");
 			return;
 		}
 		const style = doc.createElement("style");
@@ -2669,7 +2888,7 @@ export class HtmlPlusPlusView extends FileView {
 		};
 		this.setHighlightMode(false);
 		this.notePlacementStatus && (this.notePlacementStatus.textContent =
-			"Choose a marked paragraph or text block. Use the arrow keys to select one; press Enter to place a note or Escape to cancel.");
+			"Choose a marked paragraph, text block or image. Use the arrow keys to select one; press Enter to place a note or Escape to cancel.");
 		const selection = doc.defaultView?.getSelection();
 		const selectedTarget = selection?.rangeCount
 			? noteAnchorForRange(selection.getRangeAt(0), candidates)
@@ -2699,7 +2918,7 @@ export class HtmlPlusPlusView extends FileView {
 		if (announce && this.notePlacementStatus) {
 			const index = placement.candidates.indexOf(target);
 			this.notePlacementStatus.textContent =
-				`Text block ${index + 1} of ${placement.candidates.length}. Press Enter to place a note or Escape to cancel.`;
+				`Anchor ${index + 1} of ${placement.candidates.length}. Press Enter to place a note or Escape to cancel.`;
 		}
 	}
 
@@ -3071,7 +3290,7 @@ export class HtmlPlusPlusView extends FileView {
 		const computed = win.getComputedStyle(this.containerEl);
 		const properties = [
 			"--background-secondary", "--background-modifier-border", "--text-normal",
-			"--interactive-normal", "--radius-m", "--shadow-s", "--font-interface",
+			"--interactive-normal", "--radius-m", "--shadow-s", "--font-interface", "--font-text-size",
 		];
 		const variables = properties
 			.map((property) => [property, computed.getPropertyValue(property).trim()] as const)
@@ -3080,7 +3299,7 @@ export class HtmlPlusPlusView extends FileView {
 			.join(" ");
 		return [
 			`:host { ${variables} }`,
-			".note { z-index: 2147483646; width: max-content; height: auto; padding: 0.5em; background: var(--background-secondary, #eee) !important; color: var(--text-normal, #222) !important; border: 1px solid var(--background-modifier-border, #888); border-left-width: 4px; border-radius: var(--radius-m, 6px); box-shadow: var(--shadow-s, 0 1px 3px #0003) !important; box-sizing: border-box; font-family: var(--font-interface, sans-serif); max-width: calc(100vw - 16px); }",
+			".note { z-index: 2147483646; width: max-content; height: auto; padding: 0.5em; background: var(--background-secondary, #eee) !important; color: var(--text-normal, #222) !important; border: 1px solid var(--background-modifier-border, #888); border-left-width: 4px; border-radius: var(--radius-m, 6px); box-shadow: var(--shadow-s, 0 1px 3px #0003) !important; box-sizing: border-box; font-family: var(--font-interface, sans-serif); font-size: var(--font-text-size, 16px); max-width: calc(100vw - 16px); }",
 			...HIGHLIGHT_PALETTE.map((color) =>
 				`.note.note-${color.name} { border-left-color: ${getHighlightColor(color.name, theme)}; }`),
 			".note header { display: block !important; position: relative; min-height: 2em; background: var(--background-secondary, #eee) !important; color: var(--text-normal, #222) !important; border-bottom: 1px solid var(--background-modifier-border, #888); cursor: grab; }",
@@ -3367,18 +3586,24 @@ export class HtmlPlusPlusView extends FileView {
 		}
 		this.selectedRange = range.cloneRange();
 		this.selectedQuote = createTextQuoteSelector(index.text, start, end);
+		const highlightAt = (node: Node): HTMLElement | null => {
+			const element = node.nodeType === 1 ? node as Element : node.parentElement;
+			return element?.closest<HTMLElement>(".single-file-highlight[data-singlefile-highlight-id]") ?? null;
+		};
+		const startHighlight = highlightAt(range.startContainer);
+		const startId = startHighlight?.dataset.singlefileHighlightId;
+		const withinOneHighlight = !!startId && highlightAt(range.endContainer)?.dataset.singlefileHighlightId === startId;
 		const selected = this.toolbarState.selectedHighlight;
-		if (selected?.element.ownerDocument === doc) {
-			const highlightIdAt = (node: Node): string | undefined => {
-				const element = node.nodeType === 1 ? node as Element : node.parentElement;
-				return element?.closest<HTMLElement>(".single-file-highlight[data-singlefile-highlight-id]")?.dataset.singlefileHighlightId;
-			};
-			if (highlightIdAt(range.startContainer) === selected.id &&
-				highlightIdAt(range.endContainer) === selected.id) {
-				this.setSelectionToolbarVisible(false);
-				this.updateTopToolbarState();
-				return;
-			}
+		if (selected?.element.ownerDocument === doc && withinOneHighlight && startId === selected.id) {
+			this.setSelectionToolbarVisible(false);
+			this.updateTopToolbarState();
+			return;
+		}
+		// Selecting text inside a saved highlight edits that highlight instead of offering an overlapping new one.
+		if (startHighlight && startId && withinOneHighlight && this.toolbarState.annotationsVisible && !this.toolbarState.highlightMode) {
+			this.openHighlightActions(startHighlight, startId);
+			this.updateTopToolbarState();
+			return;
 		}
 		this.clearSelectedHighlight();
 		if (this.toolbarState.highlightMode) this.setSelectionToolbarVisible(false);
@@ -3390,33 +3615,27 @@ export class HtmlPlusPlusView extends FileView {
 	}
 
 	private async copyAnnotationLink(
-		subpath: string, text: string, color: HighlightColorName, id: string,
+		subpath: string, text: string, color: HighlightColorName, id: string, preset?: LinkTemplatePreset,
 	): Promise<boolean> {
 		const win = ownerWindow(this.contentEl);
 		if (!win) throw new Error("The snapshot's containing window is unavailable.");
-		return writeClipboardIn(win, this.renderAnnotationLink(subpath, text, color, id));
+		return writeClipboardIn(win, this.renderAnnotationLink(subpath, text, color, id, preset));
 	}
 
 	private renderAnnotationLink(
-		subpath: string, text: string, color: HighlightColorName, id: string,
+		subpath: string, text: string, color: HighlightColorName, id: string, preset?: LinkTemplatePreset,
 	): string {
 		const file = this.file;
 		if (!file) throw new Error("No snapshot is open.");
-		const externalUrl = externalAnnotationUrl(this.app, file, subpath);
-		const link = externalUrl ? `[${escapeWikiText(file.basename)}](${externalUrl})` : `[[${file.path}${subpath}]]`;
-		const linkWithDisplay = externalUrl ? `[${escapeWikiText(text)}](${externalUrl})` : `[[${file.path}${subpath}|${escapeWikiText(text)}]]`;
-		const preset = this.plugin.settings.linkTemplatePreset;
-		const template = preset && preset !== "custom"
-			? LINK_TEMPLATE_PRESETS[preset]
-			: this.plugin.settings.linkTemplate;
-		if (typeof template !== "string") throw new Error("The selected link template preset is invalid.");
-		return renderLinkTemplate(template, {
-			link,
-			linkWithDisplay,
+		const settings = this.plugin.settings;
+		return renderCopyPayload(preset ? { ...settings, linkTemplatePreset: preset } : settings, {
+			path: file.path,
+			basename: file.basename,
+			subpath,
+			externalUrl: externalAnnotationUrl(this.app, file, subpath),
 			text,
 			color,
-			colorName: color,
-			"file.basename": file.basename,
+			colorLabel: getHighlightSlotLabel(settings, color),
 			title: this.frame?.contentDocument?.title || file.basename,
 			url: getSourceUrl(this.sourceHtml),
 			id,
@@ -3438,6 +3657,10 @@ export class HtmlPlusPlusView extends FileView {
 		);
 		if (!target) {
 			new Notice(`HTML++ could not find the linked ${annotation.type} in this snapshot.`);
+			return;
+		}
+		if (target.note) {
+			this.revealNativeNote(target.note);
 			return;
 		}
 		this.scrollAndFlash(target.range, isColorName(target.color) ? target.color : DEFAULT_COLOR);
@@ -3533,7 +3756,10 @@ export class HtmlPlusPlusView extends FileView {
 					other.link === link.link && other.displayText === link.displayText).length;
 				const matchCount = links.filter((other) =>
 					other.link === link.link && other.displayText === link.displayText).length;
-				grouped.get(color)?.push({ range: target.range, color, subpath: parsedLink.subpath, sourcePath, reference: link, occurrence, matchCount });
+				grouped.get(color)?.push({
+					range: target.range, color, subpath: parsedLink.subpath, sourcePath, reference: link, occurrence, matchCount,
+					...(target.note ? { note: target.note } : {}),
+				});
 			}
 		}
 
@@ -3571,7 +3797,9 @@ export class HtmlPlusPlusView extends FileView {
 			try {
 				subpath = record.kind === "highlight" && record.status === "active"
 					? buildAnnotationSubpath({ type: "highlight", id: record.id })
-					: buildAnnotationSubpath({ type: "quote", quote: record.selector });
+					: record.kind === "note" && record.status === "active" && note && resolveNativeNote(root, record.id)
+						? buildAnnotationSubpath({ type: "note", id: record.id })
+						: buildAnnotationSubpath({ type: "quote", quote: record.selector });
 			} catch (error) {
 				linkError = `; link unavailable: ${String(error)}`;
 			}
@@ -3603,18 +3831,24 @@ export class HtmlPlusPlusView extends FileView {
 					},
 				} : {}),
 				...(range ? { jump: () => this.scrollAndFlash(range, color) } : {}),
-				...(range && linkable && subpath ? { dragLink: () => this.renderAnnotationLink(subpath, record.selector.exact, color, record.id) } : {}),
+				...(range && linkable && subpath ? {
+					dragLink: () => this.renderAnnotationLink(subpath, subpath.startsWith("#note=") ? noteText || record.selector.exact : record.selector.exact, color, record.id),
+				} : {}),
 			};
 		});
-		const backlinks: AnnotationSidebarItem[] = this.hoverHighlights.map((highlight) => ({
-			label: highlight.range.toString(),
-			detail: highlight.sourcePath,
-			color: highlight.color,
-			position: index.offsetAt(highlight.range.startContainer, highlight.range.startOffset),
-			jump: () => this.scrollAndFlash(highlight.range, highlight.color),
-			openSource: () => this.openBacklink(highlight),
-			dragLink: () => this.renderAnnotationLink(highlight.subpath, highlight.range.toString(), highlight.color, ""),
-		}));
+		const backlinks: AnnotationSidebarItem[] = this.hoverHighlights.map((highlight) => {
+			const label = highlight.note ? highlight.note.text.trim() || `Note ${highlight.note.id}` : highlight.range.toString();
+			const note = highlight.note;
+			return {
+				label,
+				detail: highlight.sourcePath,
+				color: highlight.color,
+				position: index.offsetAt(highlight.range.startContainer, highlight.range.startOffset),
+				jump: () => note ? this.revealNativeNote(note) : this.scrollAndFlash(highlight.range, highlight.color),
+				openSource: () => this.openBacklink(highlight),
+				dragLink: () => this.renderAnnotationLink(highlight.subpath, label, highlight.color, note?.id ?? ""),
+			};
+		});
 		sidebar.render(annotations, backlinks, this.selectorError);
 	}
 

@@ -196,7 +196,7 @@ export async function renderHtmlHoverPreview(
 		}
 		const start = target.range.startContainer;
 		const node = start.nodeType === Node.ELEMENT_NODE ? start.childNodes[target.range.startOffset] ?? start : start;
-		const element = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
+		const element = target.note?.panel ?? (node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement);
 		element?.scrollIntoView({ block: "center" });
 		if (setDocumentHighlight(doc, "hpp-hover-target", [target.range])) {
 			const style = doc.createElement("style");

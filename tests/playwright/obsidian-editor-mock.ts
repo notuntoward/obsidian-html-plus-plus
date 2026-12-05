@@ -18,6 +18,8 @@ export class FileView {
 	async onClose(): Promise<void> {}
 }
 
+export class EditableFileView extends FileView {}
+
 export class Notice {
 	static messages: string[] = [];
 	constructor(message: string, _timeout?: number) { Notice.messages.push(message); }

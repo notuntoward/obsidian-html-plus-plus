@@ -5,6 +5,15 @@ import {
 	type HighlightColorName,
 	type HighlightTheme,
 } from "commons/color";
+import {
+	activePreset,
+	anySlotCopies,
+	COPY_PRESETS,
+	copyPresetActionLabel,
+	slotHighlightAction,
+	type LinkTemplatePreset,
+	type SlotActionSettings,
+} from "./copy-presets";
 
 export const HIGHLIGHT_SLOT_ORDER = ["pink", "yellow", "blue", "green"] as const satisfies readonly HighlightColorName[];
 
@@ -26,17 +35,18 @@ export interface AnnotationToolbarState {
 const toolbarActions = {
 	removeElement: { label: "Remove element", menuLabel: "Remove element", icon: "scissors" },
 	keepContent: { label: "Keep only this content", menuLabel: "Keep only this content", icon: "crop" },
-	undo: { label: "Undo annotation edit", menuLabel: "Undo", icon: "undo-2" },
-	redo: { label: "Redo annotation edit", menuLabel: "Redo", icon: "redo-2" },
+	undo: { label: "Undo snapshot edit", menuLabel: "Undo", icon: "undo-2" },
+	redo: { label: "Redo snapshot edit", menuLabel: "Redo", icon: "redo-2" },
 	pointer: { label: "Clear text selection", menuLabel: "Pointer", icon: "mouse-pointer-2" },
 	highlighter: { label: "Toggle Highlighter", menuLabel: "Highlighter", icon: "highlighter" },
 	note: { label: "Place a note", menuLabel: "Add note", icon: "sticky-note" },
-	copy: { label: "Copy link to selected text", menuLabel: "Copy link", icon: "link" },
+	copy: { label: "Copy using the active preset", menuLabel: "Copy", icon: "link" },
+	copyMenu: { label: "Choose what Copy copies", menuLabel: "Copy preset…", icon: "chevron-down" },
 	zoomOut: { label: "Zoom out", menuLabel: "Zoom out", icon: "minus" },
 	fit: { label: "Fit width", menuLabel: "Fit width", icon: "maximize" },
 	zoomIn: { label: "Zoom in", menuLabel: "Zoom in", icon: "plus" },
 	visibility: { label: "Hide annotations", menuLabel: "Hide annotations", icon: "eye" },
-	sidebar: { label: "Toggle annotations and backlinks", menuLabel: "Toggle annotations and backlinks", icon: "panel-right" },
+	sidebar: { label: "Toggle annotations and backlinks", menuLabel: "Toggle annotations and backlinks", icon: "message-square-text" },
 	editInfobar: { label: "Edit SingleFile infobar", menuLabel: "Edit infobar", icon: "info" },
 } satisfies Record<string, { label: string; menuLabel: string; icon: IconName }>;
 
@@ -52,11 +62,30 @@ export type AnnotationActions = Record<ToolbarActionId, () => void> & {
 	editInfobar(): void;
 };
 
+export interface ToolbarSettings extends Partial<Record<HighlightSlotLabelSettingKey, string>>, SlotActionSettings {
+	linkTemplatePreset?: LinkTemplatePreset;
+	autoFocusPasteTarget?: boolean;
+	autoPasteHighlightLink?: boolean;
+}
+
+export function copyStatusText(settings: ToolbarSettings): string {
+	const preset = COPY_PRESETS[activePreset(settings)].label;
+	const copies = anySlotCopies(settings);
+	const overridden = HIGHLIGHT_SLOT_ORDER.filter((slot) => slotHighlightAction(settings, slot).overridden);
+	const automation = [
+		settings.autoCopyHighlightLink ? "Auto-copy on" : "Auto-copy off",
+		...(copies && settings.autoFocusPasteTarget ? ["Auto-focus on"] : []),
+		...(copies && settings.autoPasteHighlightLink ? ["Auto-paste on"] : []),
+		...(overridden.length ? [`Slot overrides: ${overridden.map((slot) => getHighlightSlotLabel(settings, slot)).join(", ")}`] : []),
+	];
+	return `Preset: ${preset} · ${automation.join(" · ")}`;
+}
+
 export function mountAnnotationToolbar(
 	host: HTMLElement,
 	state: AnnotationToolbarState,
 	actions: AnnotationActions,
-	settings: Partial<Record<HighlightSlotLabelSettingKey, string>>,
+	settings: ToolbarSettings,
 ) {
 	const element = host.createDiv({
 		cls: "hpp-top-toolbar",
@@ -103,9 +132,9 @@ export function mountAnnotationToolbar(
 		const rect = clean.getBoundingClientRect();
 		menu.showAtPosition({ x: rect.left, y: rect.bottom }, host.ownerDocument);
 	});
-	button(element, "undo", "hpp-top-secondary hpp-top-history");
-	button(element, "redo", "hpp-top-secondary hpp-top-history");
-	divider("hpp-top-secondary");
+	button(element, "undo", "hpp-top-history");
+	button(element, "redo", "hpp-top-history");
+	divider("hpp-top-history");
 	const pointer = button(element, "pointer", "hpp-mode-toggle");
 	const highlighter = button(element, "highlighter", "hpp-mode-toggle");
 	highlighter.setAttribute("aria-keyshortcuts", "H");
@@ -122,40 +151,69 @@ export function mountAnnotationToolbar(
 	const note = button(element, "note", "hpp-top-secondary hpp-mode-toggle", "Note");
 	note.setAttribute("aria-keyshortcuts", "N");
 	element.createSpan({ cls: "hpp-toolbar-spacer" });
-	button(element, "copy", "hpp-top-secondary");
-	divider("hpp-top-wide");
-	const zoom = element.createDiv({ cls: "hpp-zoom-controls hpp-top-wide" });
+	const copySplit = element.createDiv({ cls: "hpp-copy-split hpp-top-secondary" });
+	const copy = button(copySplit, "copy", "hpp-copy-main");
+	const copyLabel = copy.createSpan();
+	button(copySplit, "copyMenu", "hpp-copy-chevron");
+	divider("hpp-top-zoom");
+	const zoom = element.createDiv({ cls: "hpp-zoom-controls hpp-top-zoom" });
 	button(zoom, "zoomOut");
 	const readout = button(zoom, "fit");
 	button(zoom, "zoomIn");
-	const visibility = button(element, "visibility", "hpp-annotation-visibility hpp-top-wide");
+	const visibility = button(element, "visibility", "hpp-annotation-visibility");
+	button(element, "sidebar", "hpp-top-sidebar");
 	const more = element.createEl("button", {
 		cls: "hpp-toolbar-button hpp-top-overflow",
 		attr: { type: "button", "aria-label": "More snapshot actions", title: "More actions" },
 	});
 	setIcon(more, "ellipsis");
+	const displacedActions = () => ([
+		"removeElement", "keepContent", "undo", "redo", "note", "copy", "copyMenu", "zoomOut", "fit",
+		"zoomIn", "visibility", "sidebar", "editInfobar",
+	] as const).filter((id) => {
+		const control = element.querySelector<HTMLElement>(`[data-action="${id}"]`);
+		if (control?.getClientRects().length) return false;
+		if ((id === "removeElement" || id === "keepContent") && clean.getClientRects().length) return false;
+		return id !== "editInfobar" || state.infobarEditable;
+	});
 	more.addEventListener("click", () => {
 		const menu = new Menu();
-		for (const id of [
-			"removeElement", "keepContent", "undo", "redo", "note", "copy", "zoomOut", "fit",
-			"zoomIn", "visibility", "sidebar", "editInfobar",
-		] as const) {
-			const control = element.querySelector<HTMLElement>(`[data-action="${id}"]`);
-			if (control?.getClientRects().length) continue;
-			if ((id === "removeElement" || id === "keepContent") && clean.getClientRects().length) continue;
-			if (id === "editInfobar" && !state.infobarEditable) continue;
+		for (const id of displacedActions()) {
 			const { menuLabel, icon } = toolbarActions[id];
 			menu.addItem((item) => item
-				.setTitle(id === "visibility" && !state.annotationsVisible ? "Show annotations" : menuLabel)
+				.setTitle(id === "visibility" && !state.annotationsVisible ? "Show annotations"
+					: id === "copy" ? copyPresetActionLabel(activePreset(settings)) : menuLabel)
 				.setIcon(id === "visibility" && !state.annotationsVisible ? "eye-off" : icon)
 				.onClick(() => actions[id]()));
 		}
 		const rect = more.getBoundingClientRect();
 		menu.showAtPosition({ x: rect.left, y: rect.bottom }, host.ownerDocument);
 	});
+	// Show every control that fits; displaced ones appear in More. Least-needed controls collapse first.
+	const fitLevels = [
+		"hpp-fit-copy-label", "hpp-fit-visibility", "hpp-fit-cleanup", "hpp-fit-history", "hpp-fit-zoom", "hpp-fit-sidebar", "hpp-fit-secondary",
+	];
+	const fit = (): void => {
+		if (!element.isConnected || !element.clientWidth) return;
+		element.classList.remove(...fitLevels);
+		more.hidden = false;
+		for (const level of fitLevels) {
+			if (element.scrollWidth <= element.clientWidth) break;
+			element.classList.add(level);
+		}
+		more.hidden = displacedActions().length === 0;
+	};
+	const ownerWin = host.ownerDocument.defaultView;
+	const resizeObserver = ownerWin ? new ownerWin.ResizeObserver(fit) : null;
+	resizeObserver?.observe(element);
 	return {
 		element,
 		note,
+		fit,
+		destroy(): void {
+			resizeObserver?.disconnect();
+			element.remove();
+		},
 		update(placingNote: boolean): void {
 			removeElement.setAttribute("aria-pressed", String(state.cleanupMode === "remove"));
 			keepContent.setAttribute("aria-pressed", String(state.cleanupMode === "keep"));
@@ -183,6 +241,11 @@ export function mountAnnotationToolbar(
 				swatch.setAttribute("aria-pressed", String(active));
 			}
 			note.setAttribute("aria-pressed", String(placingNote));
+			const copyAction = copyPresetActionLabel(activePreset(settings));
+			const copyStatus = copyStatusText(settings);
+			copyLabel.textContent = copyAction;
+			copy.setAttribute("aria-label", `${copyAction}; ${copyStatus}`);
+			copy.title = `${copyAction} for the selected highlight or text (${copyStatus})`;
 			readout.textContent = `${state.zoomPercent}%`;
 			readout.setAttribute("aria-label", `Fit width; current zoom ${state.zoomPercent}%`);
 			readout.title = `Fit width (current zoom ${state.zoomPercent}%)`;
@@ -191,6 +254,7 @@ export function mountAnnotationToolbar(
 			visibility.setAttribute("aria-pressed", String(state.annotationsVisible));
 			visibility.title = visibilityLabel;
 			setIcon(visibility, state.annotationsVisible ? "eye" : "eye-off");
+			fit();
 		},
 	};
 }

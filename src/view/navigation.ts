@@ -1,10 +1,42 @@
 import { parseAnnotationSubpath } from "commons/links";
 import { resolveTextQuoteSelector } from "commons/text-anchor";
 import type { DocumentTextIndex } from "./document-text";
+import { nativeNoteCite } from "./native-notes";
+
+export interface NavigableNote {
+	id: string;
+	host: HTMLElement;
+	/** The visible note box when the shadow root is attached; null in a parsed, script-free document. */
+	panel: HTMLElement | null;
+	text: string;
+}
 
 export interface NavigableRange {
 	range: Range;
 	color?: string;
+	note?: NavigableNote;
+}
+
+/** The note body lives in the attached shadow root of a live snapshot, or in its declarative template when parsed. */
+function nativeNoteContent(host: HTMLElement): ParentNode | null {
+	return host.shadowRoot ?? host.querySelector<HTMLTemplateElement>(":scope > template")?.content ?? null;
+}
+
+/** Resolve one SingleFile note by id, refusing duplicates and hosts whose cite does not name that id. */
+export function resolveNativeNote(root: HTMLElement, id: string): { host: HTMLElement; note: NavigableNote; color?: string } | null {
+	const hosts = Array.from(root.querySelectorAll<HTMLElement>("single-file-note[data-note-id]"))
+		.filter((host) => host.dataset.noteId === id);
+	if (hosts.length !== 1) return null;
+	const host = hosts[0];
+	const content = nativeNoteContent(host);
+	const quotes = content?.querySelectorAll("blockquote");
+	if (!content || quotes?.length !== 1 || quotes[0].getAttribute("cite") !== nativeNoteCite(id)) return null;
+	const panel = host.shadowRoot?.querySelector<HTMLElement>(".note") ?? null;
+	const textarea = content.querySelector<HTMLTextAreaElement>("textarea");
+	const text = (host.shadowRoot ? textarea?.value : textarea?.textContent) ?? "";
+	const box = content.querySelector(".note");
+	const color = ["yellow", "pink", "blue", "green"].find((name) => box?.classList.contains(`note-${name}`));
+	return { host, note: { id, host, panel, text }, ...(color ? { color } : {}) };
 }
 
 export function targetHighlightColor(host: HTMLElement): string {
@@ -38,6 +70,15 @@ export function resolveSubpathRange(
 	const annotation = parseAnnotationSubpath(subpath);
 	if (!annotation) return null;
 
+	if (annotation.type === "note") {
+		if (!root) return null;
+		const resolved = resolveNativeNote(root, annotation.id);
+		if (!resolved) return null;
+		const range = root.ownerDocument.createRange();
+		range.selectNode(resolved.host);
+		return { range, note: resolved.note, ...(resolved.color ? { color: resolved.color } : {}) };
+	}
+
 	if (annotation.type === "highlight") {
 		if (!root) return null;
 		const elements = Array.from(
@@ -53,9 +94,10 @@ export function resolveSubpathRange(
 			.flatMap((element) => Array.from(element.classList))
 			.find((name) => /^single-file-highlight-(yellow|pink|blue|green)$/.test(name))
 			?.replace("single-file-highlight-", "");
+		// The saved mark is authoritative; a link's color= is stale after a recolor.
 		return {
 			range,
-			color: annotation.color ?? classColor,
+			color: classColor ?? annotation.color,
 		};
 	}
 

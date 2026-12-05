@@ -91,12 +91,34 @@ describe("HTML++ plugin", () => {
 		const persist = vi.spyOn(existing, "saveData").mockResolvedValue();
 		await existing.loadSettings();
 		expect(existing.settings.autoCopyHighlightLink).toBe(true);
+		expect(existing.settings.linkTemplatePreset).toBe("custom");
 		expect(persist).toHaveBeenCalledWith(existing.settings);
 
 		const fresh = new HtmlPlusPlusPlugin(app, { id: "html-plus-plus", name: "HTML++" } as any);
 		vi.spyOn(fresh, "loadData").mockResolvedValue(null);
 		await fresh.loadSettings();
 		expect(fresh.settings.autoCopyHighlightLink).toBe(false);
+		expect(fresh.settings.linkTemplatePreset).toBe("destination");
+
+		const plain = new HtmlPlusPlusPlugin(app, { id: "html-plus-plus", name: "HTML++" } as any);
+		vi.spyOn(plain, "loadData").mockResolvedValue({ linkTemplate: "{{link}}", linkTemplatePreset: "plain" });
+		vi.spyOn(plain, "saveData").mockResolvedValue();
+		await plain.loadSettings();
+		expect(plain.settings.linkTemplatePreset).toBe("destination");
+	});
+
+	it("keeps valid per-slot copy overrides and resets invalid ones", async () => {
+		const plugin = new HtmlPlusPlusPlugin(new App(), { id: "html-plus-plus", name: "HTML++" } as any);
+		vi.spyOn(plugin, "loadData").mockResolvedValue({
+			autoCopyHighlightLink: false, slotCopyPresetPink: "plain", slotCopyPresetBlue: "callout",
+			slotCopyPresetGreen: "bogus", slotAutoCopyBlue: "on", slotAutoCopyGreen: 3,
+		});
+		vi.spyOn(plugin, "saveData").mockResolvedValue();
+		await plugin.loadSettings();
+		expect(plugin.settings).toMatchObject({
+			slotCopyPresetPink: "destination", slotCopyPresetBlue: "callout", slotCopyPresetGreen: "default",
+			slotCopyPresetYellow: "default", slotAutoCopyBlue: "on", slotAutoCopyGreen: "default",
+		});
 	});
 
 	it("preserves an existing disabled auto-copy preference", async () => {
@@ -382,7 +404,7 @@ describe("HTML++ plugin", () => {
 		const group = defs[0] as SettingDefinitionGroup;
 		expect(group.heading).toBe("HTML++");
 		const paletteGroup = defs[1] as SettingDefinitionGroup;
-		expect(paletteGroup.items).toHaveLength(8);
+		expect(paletteGroup.items).toHaveLength(16);
 		expect(paletteGroup.items?.filter((item) => item.name.endsWith("appearance"))).toHaveLength(4);
 		const captureGroup = defs[2] as SettingDefinitionGroup;
 		expect(captureGroup.heading).toBe("Page capture");
@@ -401,6 +423,10 @@ describe("HTML++ plugin", () => {
 		expect(plugin.settings.highlightLabelGreen).toBe("Definition");
 		await tab.setControlValue("autoCopyHighlightLink", true);
 		expect(plugin.settings.autoCopyHighlightLink).toBe(true);
+		await tab.setControlValue("slotCopyPresetBlue", "inline");
+		expect(plugin.settings.slotCopyPresetBlue).toBe("inline");
+		await tab.setControlValue("slotAutoCopyBlue", "sometimes");
+		expect(plugin.settings.slotAutoCopyBlue).toBe("default");
 		const leaf = app.workspace.getLeaf("tab");
 		const view = new HtmlPlusPlusView(leaf, plugin);
 		leaf.view = view;

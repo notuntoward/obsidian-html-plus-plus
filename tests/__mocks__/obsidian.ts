@@ -99,6 +99,8 @@ export class FileView {
 	registerEvent(_event: { unload: () => void }): void {}
 }
 
+export class EditableFileView extends FileView {}
+
 export class MarkdownView {}
 
 export function parseLinktext(linktext: string): { path: string; subpath: string } {

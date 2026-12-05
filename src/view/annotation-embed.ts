@@ -58,7 +58,7 @@ export function registerAnnotationEmbeds(plugin: Plugin): void {
 			const body = element.ownerDocument.importNode(parsedDocument.body, true);
 			const target = resolveSubpathRange(createDocumentTextIndex(body), parsed.subpath, body);
 			if (!target) throw new Error("Annotation not found in the snapshot.");
-			const text = target.range.toString().trim();
+			const text = (target.note?.text ?? target.range.toString()).trim();
 			if (!text) throw new Error("The annotation has no text.");
 			completed.set(element, link);
 			element.empty();

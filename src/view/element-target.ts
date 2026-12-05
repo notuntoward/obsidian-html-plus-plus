@@ -1,16 +1,21 @@
 import { directionalNeighbor, type Direction, type Rect } from "commons/geometry";
 
-const NOTE_ANCHOR_SELECTOR = "p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, td, th, figcaption, dt, dd, div";
+const MEDIA_ANCHOR_SELECTOR = "img, video, canvas";
+const MIN_MEDIA_ANCHOR_SIZE = 24;
+export const NOTE_ANCHOR_SELECTOR = `p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, td, th, figcaption, dt, dd, div, ${MEDIA_ANCHOR_SELECTOR}`;
 const SEMANTIC_ANCHOR_SELECTOR = "p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, td, th, figcaption, dt, dd";
 const NOTE_UI_SELECTOR = "single-file-note, [data-hpp-ui], [data-hpp-note-placement]";
 const NOTE_TARGET_SNAP_DISTANCE = 24;
 const CLEANUP_EXCLUDED_TAGS = new Set([
 	"html", "head", "body", "script", "style", "template", "title", "meta", "link", "base",
 ]);
+const CLEANUP_TARGET_BOUNDARY_SELECTOR = `${SEMANTIC_ANCHOR_SELECTOR}, main, article, section, aside, nav, header, footer, figure, img, picture, svg, canvas, video, audio, iframe, button, a, input, select, textarea, [role="button"], [role="link"]`;
 
 export function getNoteAnchorCandidates(doc: Document): HTMLElement[] {
 	return Array.from(doc.querySelectorAll<HTMLElement>(NOTE_ANCHOR_SELECTOR)).filter((element) => {
-		if (!element.isConnected || element.closest(NOTE_UI_SELECTOR) || !element.textContent?.trim()) return false;
+		if (!element.isConnected || element.closest(NOTE_UI_SELECTOR)) return false;
+		const media = element.matches(MEDIA_ANCHOR_SELECTOR);
+		if (!media && !element.textContent?.trim()) return false;
 		if (element.tagName === "DIV" &&
 			(element.querySelector(SEMANTIC_ANCHOR_SELECTOR) ||
 				!Array.from(element.childNodes).some((node) => node.nodeType === 3 && node.textContent?.trim()))) {
@@ -19,6 +24,8 @@ export function getNoteAnchorCandidates(doc: Document): HTMLElement[] {
 		const rect = element.getBoundingClientRect();
 		const win = doc.defaultView;
 		if (!win || rect.width <= 0 || rect.height <= 0) return false;
+		// Images are anchors so notes can be dropped on a photo; tiny icons and spacers are not.
+		if (media && (rect.width < MIN_MEDIA_ANCHOR_SIZE || rect.height < MIN_MEDIA_ANCHOR_SIZE)) return false;
 		const style = win.getComputedStyle(element);
 		return style.display !== "none" && style.visibility !== "hidden";
 	});
@@ -149,16 +156,17 @@ export function cleanupElementForPoint(
 		while (current) {
 			if (candidates.includes(current as HTMLElement)) {
 				const element = current as HTMLElement;
-				const region = element.closest<HTMLElement>(mode === "keep"
-					? 'aside, nav, header, footer, article, main, [role="complementary"], [role="navigation"]'
-					: 'aside, nav, header, footer, [role="complementary"], [role="navigation"]');
+				const region = mode === "remove" ? element.closest<HTMLElement>(
+					'aside, nav, header, footer, [role="complementary"], [role="navigation"]',
+				) : null;
 				if (region && candidates.includes(region)) return region;
 				const frame = doc.defaultView?.frameElement;
 				const scale = frame && doc.defaultView
 					? frame.getBoundingClientRect().width / doc.defaultView.innerWidth : 1;
 				let selected = element;
 				let parent = selected.parentElement;
-				while (parent && candidates.includes(parent) && !parent.matches("main, article, section")) {
+				while (parent && candidates.includes(parent) && !parent.matches("main, article, section") &&
+					!selected.matches(CLEANUP_TARGET_BOUNDARY_SELECTOR)) {
 					const rect = selected.getBoundingClientRect();
 					const bounds = parent.getBoundingClientRect();
 					const small = Math.min(rect.width, rect.height) * scale < 24;
@@ -206,7 +214,11 @@ export function relatedCleanupElement(
 	return candidates.find((candidate) => candidate !== current && current.contains(candidate)) ?? current;
 }
 
-export function cleanupRegionForElement(candidates: HTMLElement[], target: HTMLElement): HTMLElement[] {
+export function cleanupRegionForElement(
+	candidates: HTMLElement[],
+	target: HTMLElement,
+	mode: "remove" | "keep" = "remove",
+): HTMLElement[] {
 	const win = target.ownerDocument.defaultView;
 	if (!win) return [target];
 	const visible = new Set(candidates);
@@ -227,6 +239,15 @@ export function cleanupRegionForElement(candidates: HTMLElement[], target: HTMLE
 		boxes.set(element, box);
 		return box;
 	};
+	const horizontalCells = (row: HTMLElement): HTMLElement[] | null => {
+		const display = win.getComputedStyle(row).display;
+		if (!["grid", "inline-grid", "flex", "inline-flex"].includes(display)) return null;
+		const cells = children(row).sort((a, b) => rect(a).x - rect(b).x);
+		if (cells.length < 2) return null;
+		const top = rect(cells[0]).y;
+		return cells.every((cell, index) => Math.abs(rect(cell).y - top) <= 2 &&
+			(index === 0 || rect(cells[index - 1]).x + rect(cells[index - 1]).w <= rect(cell).x + 2)) ? cells : null;
+	};
 	const sideCell = (row: HTMLElement, cell: HTMLElement): boolean => {
 		const display = win.getComputedStyle(row).display;
 		if (!["grid", "inline-grid", "flex", "inline-flex"].includes(display)) return false;
@@ -241,12 +262,26 @@ export function cleanupRegionForElement(candidates: HTMLElement[], target: HTMLE
 				(other === cell || box.x + box.w <= bounds.x + 2 || box.x >= bounds.x + bounds.w - 2);
 		});
 	};
+	// Keep mode targets a content column flanked by side cells, such as an article between two rails.
+	const centerCell = (row: HTMLElement, cell: HTMLElement): boolean => {
+		const cells = horizontalCells(row);
+		const index = cells?.indexOf(cell) ?? -1;
+		return !!cells && index > 0 && index < cells.length - 1;
+	};
+	const columnCell = mode === "keep" ? centerCell : sideCell;
+	const columnCells: HTMLElement[] = [];
 	for (let cell: HTMLElement | null = target; cell && visible.has(cell); cell = cell.parentElement) {
-		const row = cell.parentElement;
-		if (!row || !sideCell(row, cell)) continue;
+		if (cell.parentElement && columnCell(cell.parentElement, cell)) columnCells.push(cell);
+	}
+	if (mode === "keep") columnCells.reverse();
+	for (const cell of columnCells) {
+		const row = cell.parentElement as HTMLElement;
 		const initial = rect(cell);
 		const ordered = children(row).sort((a, b) => rect(a).x - rect(b).x);
-		const rightSide = ordered[ordered.length - 1] === cell;
+		const index = ordered.indexOf(cell);
+		const peerOf = (cells: HTMLElement[]): HTMLElement | undefined => mode === "keep"
+			? cells.length === ordered.length ? cells[index] : undefined
+			: index === ordered.length - 1 ? cells[cells.length - 1] : cells[0];
 		const scope = row.closest('article, main, [role="main"]') ?? target.ownerDocument.body;
 		const rowShape = shape(row);
 		const rows = candidates.filter((candidate) => scope.contains(candidate) && shape(candidate) === rowShape);
@@ -264,8 +299,8 @@ export function cleanupRegionForElement(candidates: HTMLElement[], target: HTMLE
 				if (gap < -2 || gap > 32 || Math.abs(nextBox.x - rect(row).x) > 2 ||
 					Math.abs(nextBox.w - rect(row).w) > 2) break;
 				const cells = children(next).sort((a, b) => rect(a).x - rect(b).x);
-				const peer = rightSide ? cells[cells.length - 1] : cells[0];
-				if (!peer || !sameCellKind(cell, peer) || !sideCell(next, peer)) break;
+				const peer = peerOf(cells);
+				if (!peer || !sameCellKind(cell, peer) || !columnCell(next, peer)) break;
 				const bounds = rect(peer);
 				if (Math.abs(bounds.x - initial.x) > 2 || Math.abs(bounds.w - initial.w) > 2) break;
 				if (direction === "above") result.unshift(peer);
@@ -273,22 +308,33 @@ export function cleanupRegionForElement(candidates: HTMLElement[], target: HTMLE
 				current = next;
 			}
 		}
-		if (result.length > 1) return result;
+		if (result.length > 1 || mode === "keep") return result;
 	}
 	return [target];
 }
 
-export function cleanupNodesRemovedByKeep(body: HTMLElement, target: HTMLElement): Node[] {
-	if (!body.contains(target)) throw new Error("The selected element is no longer inside the snapshot body.");
-	const removed: Node[] = [];
-	let current: Node = target;
-	while (current !== body) {
-		const parent = current.parentNode;
-		if (!parent) throw new Error("The selected element is no longer inside the snapshot body.");
-		for (const sibling of Array.from(parent.childNodes)) {
-			if (sibling !== current) removed.push(sibling);
+export function cleanupNodesRemovedByKeep(body: HTMLElement, targets: HTMLElement | HTMLElement[]): Node[] {
+	const kept = Array.isArray(targets) ? targets : [targets];
+	const path = new Set<Node>();
+	for (const target of kept) {
+		if (!body.contains(target)) throw new Error("The selected element is no longer inside the snapshot body.");
+		if (kept.some((other) => other !== target && other.contains(target))) {
+			throw new Error("Choose a parent or its child, not both.");
 		}
-		current = parent;
+		for (let current: Node = target; current !== body;) {
+			path.add(current);
+			const parent = current.parentNode;
+			if (!parent) throw new Error("The selected element is no longer inside the snapshot body.");
+			current = parent;
+		}
 	}
+	const removed: Node[] = [];
+	const visit = (parent: Node): void => {
+		for (const child of Array.from(parent.childNodes)) {
+			if (!path.has(child)) removed.push(child);
+			else if (!kept.includes(child as HTMLElement)) visit(child);
+		}
+	};
+	if (path.size) visit(body);
 	return removed;
 }

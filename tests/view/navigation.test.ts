@@ -268,6 +268,12 @@ describe("HTML++ quote navigation", () => {
 		expect(resolved?.color).toBe("blue");
 	});
 
+	it("uses a recolored highlight's saved color over the stale color in an older link", () => {
+		const root = document.createElement("div");
+		root.innerHTML = '<span class="single-file-highlight single-file-highlight-pink" data-singlefile-highlight-id="8">recolored</span>';
+		expect(resolveSubpathRange(createDocumentTextIndex(root), "#hl=8&color=yellow", root)?.color).toBe("pink");
+	});
+
 	it("ignores stale highlight ids without SingleFile's native highlight class", () => {
 		const root = document.createElement("div");
 		root.innerHTML = '<span data-singlefile-highlight-id="1">removed</span>';
@@ -278,6 +284,34 @@ describe("HTML++ quote navigation", () => {
 		const root = document.createElement("div");
 		root.innerHTML = '<span data-singlefile-highlight-id="1">removed</span><span class="single-file-highlight single-file-highlight-blue" data-singlefile-highlight-id="1">kept</span>';
 		expect(resolveSubpathRange(createDocumentTextIndex(root), "#hl=1", root)?.range.toString()).toBe("kept");
+	});
+
+	it("resolves note links to the note itself in parsed and live snapshots", () => {
+		const cite = (id: string) => `https://www.w3.org/TR/annotation-model/#selector(type=CssSelector,value=[data-single-file-note-refs~="${id}"])`;
+		const note = (id: string, text: string, citeId = id) =>
+			`<single-file-note data-note-id="${id}"><template shadowrootmode="open"><div class="note note-green"><blockquote cite='${cite(citeId)}'><textarea>${text}</textarea></blockquote></div></template></single-file-note>`;
+		const parsed = new DOMParser().parseFromString(
+			`<body><p><span class="single-file-highlight single-file-highlight-blue" data-singlefile-highlight-id="1" data-single-file-note-refs="2">anchor</span></p>${note("2", "attached note")}${note("3", "standalone note")}${note("4", "a")}${note("4", "b")}${note("5", "wrong cite", "6")}</body>`,
+			"text/html",
+		);
+		const body = parsed.body;
+		const index = createDocumentTextIndex(body);
+
+		expect(resolveSubpathRange(index, "#note=2", body)?.note?.text).toBe("attached note");
+		expect(resolveSubpathRange(index, "#note=2", body)?.color).toBe("green");
+		expect(resolveSubpathRange(index, "#note=3", body)?.note?.host.dataset.noteId).toBe("3");
+		expect(resolveSubpathRange(index, "#hl=1", body)?.range.toString()).toBe("anchor");
+		for (const missing of ["#note=4", "#note=5", "#note=9"]) expect(resolveSubpathRange(index, missing, body)).toBeNull();
+
+		const live = document.createElement("div");
+		const host = live.appendChild(document.createElement("single-file-note"));
+		host.dataset.noteId = "7";
+		const shadow = host.attachShadow({ mode: "open" });
+		shadow.innerHTML = `<div class="note note-pink"><blockquote cite='${cite("7")}'><textarea></textarea></blockquote></div>`;
+		shadow.querySelector("textarea")!.value = "edited text";
+		const resolved = resolveSubpathRange(createDocumentTextIndex(live), "#note=7", live);
+		expect(resolved?.note?.text).toBe("edited text");
+		expect(resolved?.note?.panel).toBe(shadow.querySelector(".note"));
 	});
 
 	it("keeps ordinary heading links and unresolved quotes out of annotation navigation", () => {
@@ -416,7 +450,7 @@ describe("HTML++ quote navigation", () => {
 	});
 
 	it.each([
-		["plain", "[[page.html#hl=7&color=blue]]"],
+		["destination", "[[page.html#hl=7&color=blue]]"],
 		["quote", '> "phrase"\n> [[page.html#hl=7&color=blue]]'],
 		["callout", "> [!HTML|blue] [[page.html#hl=7&color=blue|phrase]]"],
 	] as const)("renders the %s link preset", (preset, expected) => {

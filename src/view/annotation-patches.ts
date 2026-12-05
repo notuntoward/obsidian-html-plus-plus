@@ -4,6 +4,7 @@ import { init as initSingleFileNotes, insertHighlightsStylesheet } from "single-
 import type { HighlightColorName } from "commons/color";
 import type { BytePatch } from "./byte-patches";
 import { nativeNoteCite, splitNativeNoteRefs } from "./native-notes";
+import { NOTE_ANCHOR_SELECTOR } from "./element-target";
 import {
 	applySourcePatches,
 	elements,
@@ -352,6 +353,32 @@ export function patchNoteText(
 	}], onPatches);
 }
 
+export function patchNoteColor(
+	source: string,
+	id: string,
+	color: HighlightColorName,
+	onPatches?: (patches: BytePatch[]) => void,
+): string {
+	const { doc, duplicates } = parseLocated(source);
+	const note = findNote(elements(doc), id);
+	ensureUniqueAttributes(note, duplicates);
+	const panels = elements(note).filter((element) => element.tagName === "div" &&
+		element.attrs.some((attr) => attr.name === "class" && attr.value.split(/\s+/).includes("note")));
+	if (panels.length !== 1) throw new Error("The note panel was not found uniquely in the snapshot.");
+	ensureUniqueAttributes(panels[0], duplicates);
+	const classes = panels[0].attrs.find((attr) => attr.name === "class")?.value.split(/\s+/).filter(Boolean) ?? [];
+	const isColor = (name: string): boolean => /^note-(pink|yellow|blue|green)$/.test(name);
+	const index = classes.findIndex(isColor);
+	const next = classes.filter((name) => !isColor(name));
+	next.splice(index >= 0 ? index : next.indexOf("note") + 1, 0, `note-${color}`);
+	const patches: SourcePatch[] = [];
+	updateAttribute(panels[0], "class", next.join(" "), source, patches);
+	if (panels[0].attrs.some((attr) => attr.name === "data-color")) {
+		updateAttribute(panels[0], "data-color", `note-${color}`, source, patches);
+	}
+	return applySourcePatches(source, patches, onPatches);
+}
+
 export function patchNotePosition(
 	source: string,
 	id: string,
@@ -643,7 +670,7 @@ function validatedNoteAnchor(
 ): Element {
 	const displayBody = displayDocument.body;
 	if (!displayBody?.contains(anchor) ||
-		!anchor.matches("p, h1, h2, h3, h4, h5, h6, li, blockquote, pre, td, th, figcaption, dt, dd, div") ||
+		!anchor.matches(NOTE_ANCHOR_SELECTOR) ||
 		anchor.closest("single-file-note, template, [data-hpp-ui], [data-hpp-note-placement]")) {
 		throw new Error("The selected note anchor is no longer valid.");
 	}

@@ -15,6 +15,7 @@ import {
 	patchNativeNoteState,
 	patchNativeNoteStates,
 	patchNotePosition,
+	patchNoteColor,
 	patchNoteText,
 } from "../../src/view/annotation-patches";
 import { applyBytePatches } from "../../src/view/byte-patches";
@@ -173,6 +174,15 @@ describe("source-positioned highlight edits", () => {
 			source.replace("single-file-highlight-blue", "single-file-highlight-green"),
 		);
 		expect(() => patchHighlight(`${source}\ud800`, "1", "green")).toThrow("unsupported text encoding");
+	});
+
+	it("recolors only a note panel's color class and data-color", () => {
+		const source = readFileSync(resolve("tests", "fixtures", "singlefile-structure.html"), "utf8");
+		const changed = patchNoteColor(source, "1", "pink");
+		expect(changed).toBe(source.replace('<div class="note note-yellow" data-color="note-yellow">',
+			'<div class="note note-pink" data-color="note-pink">'));
+		expect(patchNoteColor(changed, "1", "pink")).toBe(changed);
+		expect(() => patchNoteColor(source, "99", "pink")).toThrow("not found uniquely");
 	});
 
 	it("updates a shadow-template textarea without changing other note bytes", () => {

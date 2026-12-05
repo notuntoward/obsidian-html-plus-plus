@@ -411,10 +411,15 @@
 	display: none;
 }
 
-.hpp-note-pin {
+/* Specific enough to beat Obsidian's button:not(.clickable-icon) and its :hover. */
+.hpp-note-margin button.hpp-note-pin,
+.hpp-note-margin button.hpp-note-pin:hover {
 	align-items: center;
-	background: var(--background-secondary);
-	border-left: 3px solid var(--hpp-note-pin-color);
+	background: var(--hpp-note-pin-color);
+	border: 0;
+	border-left: 4px solid color-mix(in srgb, var(--hpp-note-pin-color) 55%, var(--hpp-note-pin-text, var(--text-normal)));
+	box-shadow: none;
+	color: var(--hpp-note-pin-text, var(--text-normal));
 	display: flex;
 	justify-content: center;
 	height: 26px;
@@ -553,6 +558,10 @@
 	white-space: nowrap;
 }
 
+.hpp-top-toolbar .hpp-toolbar-button[hidden] {
+	display: none;
+}
+
 .hpp-top-toolbar .hpp-toolbar-button .svg-icon {
 	height: 16px;
 	width: 16px;
@@ -651,6 +660,24 @@
 	min-width: 26px;
 }
 
+.hpp-top-toolbar .hpp-copy-split {
+	align-items: center;
+	display: inline-flex;
+	gap: 0;
+}
+
+.hpp-top-toolbar .hpp-copy-split .hpp-copy-main {
+	border-end-end-radius: 0;
+	border-start-end-radius: 0;
+}
+
+.hpp-top-toolbar .hpp-copy-split .hpp-copy-chevron {
+	border-end-start-radius: 0;
+	border-start-start-radius: 0;
+	min-width: 20px;
+	padding-inline: 2px;
+}
+
 .hpp-note-placement-status {
 	clip-path: inset(50%);
 	height: 1px;
@@ -671,24 +698,18 @@
 	touch-action: none;
 }
 
-@container (width < 760px) {
-	.hpp-top-toolbar .hpp-top-wide {
-		display: none;
-	}
-
-	.hpp-top-toolbar .hpp-cleanup-wide {
-		display: none;
-	}
-
-	.hpp-top-toolbar .hpp-cleanup-compact {
-		display: inline-flex;
-	}
+.hpp-top-toolbar.hpp-fit-copy-label .hpp-copy-main span:not(.svg-icon),
+.hpp-top-toolbar.hpp-fit-visibility .hpp-annotation-visibility,
+.hpp-top-toolbar.hpp-fit-cleanup .hpp-cleanup-wide,
+.hpp-top-toolbar.hpp-fit-history .hpp-top-history,
+.hpp-top-toolbar.hpp-fit-zoom .hpp-top-zoom,
+.hpp-top-toolbar.hpp-fit-sidebar .hpp-top-sidebar,
+.hpp-top-toolbar.hpp-fit-secondary .hpp-top-secondary {
+	display: none;
 }
 
-@container (width < 480px) {
-	.hpp-top-toolbar .hpp-top-secondary {
-		display: none;
-	}
+.hpp-top-toolbar.hpp-fit-cleanup .hpp-cleanup-compact {
+	display: inline-flex;
 }
 
 .hpp-draft-recovery p {

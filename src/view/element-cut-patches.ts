@@ -165,69 +165,100 @@ export function planRemoveElements(source: string, targets: HTMLElement[]): Elem
 		if (["html", "head", "body"].includes(sourceTarget.tagName)) {
 			throw new Error("The document shell cannot be removed.");
 		}
-		const location = sourceTarget.sourceCodeLocation;
-		if (!location?.startTag || location.endOffset <= location.startOffset) {
-			throw new Error("The selected element has no complete saved-HTML range.");
-		}
-		if (preservesGridSlot(target, selected) && !isAnnotationElement(sourceTarget)) {
-			patches.push({
-				start: location.startTag.startOffset,
-				end: location.startTag.endOffset,
-				replacement: markedGridSlotStartTag(
-					source,
-					location.startTag.startOffset,
-					location.startTag.endOffset,
-				),
-			});
-			if (location.endTag && location.endTag.startOffset > location.startTag.endOffset) {
-				patches.push({
-					start: location.startTag.endOffset,
-					end: location.endTag.startOffset,
-					replacement: "",
-				});
-			}
-			needsLayoutStyle = true;
-			continue;
-		}
-		patches.push({
-			start: location.startOffset,
-			end: location.endOffset,
-			replacement: "",
-		});
+		needsLayoutStyle = pushRemovalPatches(source, patches, sourceTarget, target, selected) || needsLayoutStyle;
 	}
-	if (needsLayoutStyle) {
-		const insertion = layoutSlotStyleInsertion(parsed.doc);
-		if (insertion === null) {
-			if (!elements(parsed.doc).some((element) =>
-				element.tagName === "style" &&
-				element.attrs.some((attr) => attr.name === LAYOUT_SLOT_STYLE_ATTRIBUTE),
-			)) throw new Error("The snapshot has no safe location for the layout-preservation rule.");
-		} else {
-			const styleTag = `<style ${LAYOUT_SLOT_STYLE_ATTRIBUTE}>${LAYOUT_SLOT_STYLE}</style>`;
-			patches.push({ start: insertion, end: insertion, replacement: styleTag });
-		}
-	}
+	if (needsLayoutStyle) pushLayoutStylePatch(parsed.doc, patches);
 	return buildPlan(source, patches);
 }
 
+function pushRemovalPatches(
+	source: string,
+	patches: SourcePatch[],
+	sourceTarget: Element,
+	target: HTMLElement,
+	selected: Set<HTMLElement>,
+): boolean {
+	const location = sourceTarget.sourceCodeLocation;
+	if (!location?.startTag || location.endOffset <= location.startOffset) {
+		throw new Error("The selected element has no complete saved-HTML range.");
+	}
+	if (preservesGridSlot(target, selected) && !isAnnotationElement(sourceTarget)) {
+		patches.push({
+			start: location.startTag.startOffset,
+			end: location.startTag.endOffset,
+			replacement: markedGridSlotStartTag(
+				source,
+				location.startTag.startOffset,
+				location.startTag.endOffset,
+			),
+		});
+		if (location.endTag && location.endTag.startOffset > location.startTag.endOffset) {
+			patches.push({
+				start: location.startTag.endOffset,
+				end: location.endTag.startOffset,
+				replacement: "",
+			});
+		}
+		return true;
+	}
+	patches.push({
+		start: location.startOffset,
+		end: location.endOffset,
+		replacement: "",
+	});
+	return false;
+}
+
+function pushLayoutStylePatch(doc: DefaultTreeAdapterMap["document"], patches: SourcePatch[]): void {
+	const insertion = layoutSlotStyleInsertion(doc);
+	if (insertion === null) {
+		if (!elements(doc).some((element) =>
+			element.tagName === "style" &&
+			element.attrs.some((attr) => attr.name === LAYOUT_SLOT_STYLE_ATTRIBUTE),
+		)) throw new Error("The snapshot has no safe location for the layout-preservation rule.");
+	} else {
+		const styleTag = `<style ${LAYOUT_SLOT_STYLE_ATTRIBUTE}>${LAYOUT_SLOT_STYLE}</style>`;
+		patches.push({ start: insertion, end: insertion, replacement: styleTag });
+	}
+}
+
 export function planKeepOnlyElement(source: string, target: HTMLElement): ElementCleanupPlan {
+	return planKeepOnlyElements(source, [target]);
+}
+
+export function planKeepOnlyElements(source: string, targets: HTMLElement[]): ElementCleanupPlan {
+	if (!targets.length) throw new Error("Choose at least one element to keep.");
 	const parsed = parseLocated(source);
 	const bodies = elements(parsed.doc).filter((element) => element.tagName === "body");
 	if (bodies.length !== 1 || !bodies[0].sourceCodeLocation?.startTag) {
 		throw new Error("The snapshot has no unique, explicit body to clean safely.");
 	}
 	const body = bodies[0];
-	const sourceTarget = sourceNodeForElement(target, body, parsed.duplicates);
-	if (["html", "head", "body"].includes(sourceTarget.tagName)) {
-		throw new Error("Choose a content element, not the document shell.");
+	for (const target of targets) {
+		const sourceTarget = sourceNodeForElement(target, body, parsed.duplicates);
+		if (["html", "head", "body"].includes(sourceTarget.tagName)) {
+			throw new Error("Choose a content element, not the document shell.");
+		}
 	}
 	const patches: SourcePatch[] = [];
-	const displayBody = target.ownerDocument.body;
+	const displayBody = targets[0].ownerDocument.body;
 	if (!displayBody) throw new Error("The snapshot body is unavailable.");
-	for (const sibling of cleanupNodesRemovedByKeep(displayBody, target)) {
-		const sourceSibling = sourceNodeFor(sibling, displayBody, body);
-		const location = nodeLocation(sourceSibling);
+	const removed = cleanupNodesRemovedByKeep(displayBody, targets);
+	const HTMLElementConstructor = displayBody.ownerDocument.defaultView?.HTMLElement;
+	const removedElements = new Set(removed.filter((node): node is HTMLElement =>
+		!!HTMLElementConstructor && node instanceof HTMLElementConstructor));
+	let needsLayoutStyle = false;
+	for (const node of removed) {
+		const sourceNode = sourceNodeFor(node, displayBody, body);
+		if (removedElements.has(node as HTMLElement) && "tagName" in sourceNode) {
+			needsLayoutStyle = pushRemovalPatches(
+				source, patches, sourceNode, node as HTMLElement, removedElements,
+			) || needsLayoutStyle;
+			continue;
+		}
+		const location = nodeLocation(sourceNode);
 		patches.push({ start: location.startOffset, end: location.endOffset, replacement: "" });
 	}
+	if (needsLayoutStyle) pushLayoutStylePatch(parsed.doc, patches);
 	return buildPlan(source, patches);
 }

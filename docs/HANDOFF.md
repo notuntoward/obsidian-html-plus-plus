@@ -1,16 +1,193 @@
 # HTML++ handoff
 
-## Next stage: Phase 15 linking and copy presets
+## Current stage: Phase 15 complete; next is Phase 16 equation and graph capture
 
-The user confirmed the Phase 14 follow-up works in Obsidian, including the
-folder reveal, cross-row cleanup and toolbar swatches without checkmarks.
-This confirms the reported UX fixes, not interoperability with other apps.
-Before starting Phase 15, run the disposable stock SingleFile open/edit/save
-and Zotero-open round trip on a cleaned snapshot, and record the result.
-Then start with [Phase 15's Copy destination contract](RECOVERY_PLAN.md#phase-15-second-pass-linking-copy-presets-and-keyboard-preview):
-keep copying a saved mark's address distinct from selecting a preset or
-copying a live quote selection. Verify clipboard contents and navigation before
-expanding to presets or automation.
+Phase 15 ([Copy destination contract](RECOVERY_PLAN.md#phase-15-second-pass-linking-copy-presets-and-keyboard-preview))
+is implemented, including per-slot action overrides and the keyboard-preview
+investigation (2026-12-07 entry below). The user confirmed the Phase 14
+follow-up and the stock SingleFile/Zotero round trip in Obsidian.
+
+### Starting the next session
+
+1. Read `AGENTS.md`, this header and [Phase 16](RECOVERY_PLAN.md#phase-16-equation-and-graph-capture)
+   (16a feasibility proofs before any 16b output; reuse Phase 14's read-only
+   element targeting, not its deletion logic).
+2. Branch `commons-adoption` in HTML++ and `obsidian-commons`; HTML++ still
+   depends on `commons: file:../obsidian-commons`, so do not release or tag.
+3. Last green gates: `npm run build` (unit), `npm run test:browser` and
+   `tests/obsidian-app/hover-preview.spec.ts` (real Obsidian); see the
+   2026-12-07 entry for counts.
+
+### Carried forward from Phase 15
+
+- Optional, not started: applying a destination to selected Markdown words
+  (the contract marks it optional).
+- Manual checks still needed in the user's Obsidian: Steady Links wrapping
+  existing prose without a raw address in reading view; the destination opening
+  the same saved ID for vault-internal and external snapshots; Auto-paste into a
+  real editor; clipboard denial in a real pop-out; dropping **Note** on a photo
+  (Fifth follow-up); a slot override copying its own preset after highlighting.
+- A whole-snapshot embed preset is not offered; it was never proven in actual
+  Obsidian, as the Phase 15 exit requires.
+
+## Phase 15 completion: slot overrides and keyboard preview (2026-12-07)
+
+- **Per-slot action overrides.** Each palette slot has "copy after
+  highlighting" (Use global setting / Always copy / Never copy) and "copy
+  preset" (Use the Copy preset or any preset) settings
+  (`slotAutoCopy*`, `slotCopyPreset*`; `slotHighlightAction` in
+  `copy-presets.ts`). They apply only to the copy that follows a new
+  highlight; Copy on a saved mark keeps the active preset, so the toolbar
+  label stays accurate. Auto-focus/Auto-paste settings show when any slot
+  copies, and the Copy status lists overridden slots. Invalid saved values
+  reset to "default"; a legacy `plain` slot preset becomes `destination`.
+  The view test "applies per-slot copy overrides…" failed with the old global
+  gate.
+- **Keyboard-triggered preview investigation** (real Obsidian, pop-out):
+  hovering a `#hl=` link and pressing Ctrl renders the HTML++ preview in the
+  pop-out's own document, never the main window, and it closes when the
+  pointer leaves. Stock Markdown previews in 1.14 ignore Escape and stay open
+  after a click inside them; HTML++ previews behave the same, so no
+  non-stock Escape handling was added. `tests/obsidian-app/hover-preview.spec.ts`
+  guards this and failed when the observer watched `activeDocument` instead of
+  the link's owner document.
+
+## Phase 15 copy presets, automation and note links (2026-12-06)
+
+Fifth user follow-up (2026-12-07): dropping **Note** on a photo cancelled placement, because note anchors were text blocks only. The faint candidate tint on the caption looked like acceptance. Images, videos and canvases at least 24×24 px are now note anchors (`NOTE_ANCHOR_SELECTOR` in `element-target.ts`, shared with the save-time validator in `annotation-patches.ts`). The Playwright test "dragging Note onto a photo…" failed before the fix.
+
+Fourth user follow-up (2026-12-07), header controls:
+
+- **Toggle annotations and backlinks** moved from the view header into the snapshot toolbar's right end, using the `message-square-text` icon. In the header it sat beside Obsidian's look-alike sidebar toggle. It is the `hpp-fit-sidebar` level, collapsing into **More** after zoom and before Note/Copy.
+- The duplicate header Undo/Redo actions were removed; the toolbar buttons, commands and Ctrl/Cmd+Z hotkeys remain. No `addAction` header actions are left.
+- History is now named "snapshot edit" (Undo/Redo snapshot edit commands, toolbar labels and notices), because it covers cleanup cuts as well as annotations. Command IDs are unchanged, so existing hotkeys keep working.
+
+Third user follow-up (2026-12-07), each confirmed by a live read-only probe after reload, not only by tests:
+
+- Recolor still looked unchanged because a Markdown backlink `#hl=8&color=yellow` painted a yellow `::highlight(hpp-backlink-yellow)` over the now-pink mark. `resolveSubpathRange` now prefers the saved mark's class color over a link's stale `color=`.
+- Pins were white in Obsidian: `button:not(.clickable-icon)` (and its `:hover`) out-specified `.hpp-note-pin`. Pin rules are now `.hpp-note-margin button.hpp-note-pin`. The Playwright harness page now includes those Obsidian button rules so tests see the same override.
+- **Toggle annotations and backlinks** is a view-header action (now the `panel-right` icon instead of `list`); it was removed from **More**, which now hides when nothing is displaced.
+- The toolbar width test polls the full layout; polling only for zero overflow raced the ResizeObserver after widening.
+
+Second user follow-up (2026-12-07):
+
+- Recoloring a highlight that carries an open note was saved but invisible: the open-note anchor tint (`[data-single-file-note-refs~=id]`, 8% note color with `!important`) painted over the highlight span itself. The tint now skips `.single-file-highlight`; earlier tests missed it because their notes were not anchored to the recolored highlight.
+- Note text uses Obsidian’s `--font-text-size` (Markdown text size) instead of a fixed 16 px.
+- Margin pins are filled with the full highlight color, with black or white text from `getHighlightTextColor` and a darker left edge.
+- The toolbar no longer uses fixed 760/480 px container breakpoints. `mountAnnotationToolbar` measures overflow (ResizeObserver plus every update) and applies `hpp-fit-*` levels cumulatively: copy label, visibility, wide cleanup→Clean, undo/redo, zoom, note/copy. Everything fits from about 600 px; zoom stays visible down to about 520 px. Tests use `startCleanup` to click whichever cleanup control is visible.
+
+User follow-up fixes (2026-12-07):
+
+- Keep's grouped-column outline is green like its single-target outline; Remove stays red.
+- Note margin pins use a darker edge of the note color and a tinted face, so yellow pins are visible.
+- Highlight-action swatches no longer show a checkmark; the pressed ring marks the current color.
+- Notes can be recolored from their or their pin's context menu (`patchNoteColor` updates only the panel's `note-<color>` class and `data-color`).
+- Selecting text inside one saved highlight opens that highlight's actions (including recolor) instead of the new-highlight picker, which would have created an overlapping highlight.
+- Plain link duplicated Destination and was removed; saved `plain` settings migrate to Destination.
+
+- **Copy destination command removed at the user's request.** The plan asked
+  for a dedicated bindable command, but the user found it redundant: the
+  highlight's right-click menu and popup already offer **Copy destination**.
+- **Keep targets an article's center column.** On pages laid out as side
+  rail / article / side rail rows, Keep previews and keeps the aligned center
+  cells of adjacent rows as one undoable edit, removing side columns, header
+  and footer. Down refines to the exact element. A read-only probe of the
+  user's POLITICO capture targeted 5 aligned center cells.
+- **Preset renderer.** `src/view/copy-presets.ts` owns formatting; link
+  resolution, `externalAnnotationUrl` and owner-window clipboard stay in the
+  view. Presets: Destination, Inline link, Compact quote, Callout, plus legacy
+  Plain link, Quote and link and Custom with exact legacy template text. Each
+  display-text preset has an independently editable display template.
+  Markdown-link and wikilink display escaping are tested separately. Saved
+  settings without a preset migrate to Custom, so existing output is
+  unchanged; fresh installs default to Destination.
+- **Split Copy control.** The main button repeats the active preset; only the
+  chevron opens the chooser (presets, then Auto-copy, Auto-focus and
+  Auto-paste under an "On highlight" label). Choosing never copies. The label
+  is hidden below 760 px and the control moves to More below 480 px. Its tooltip
+  shows the preset and automation state.
+- **Automation.** All three are off by default. Auto-copy copies only after a
+  confirmed save. Clipboard denial keeps the highlight and shows a persistent
+  "Highlight saved; copy failed" notice with **Retry copy** and **Dismiss**.
+  Auto-focus/Auto-paste act only on the last Markdown editor the user worked
+  in, and only if that leaf still shows the same file; otherwise Markdown is
+  left untouched with a notice.
+- **Note links.** `commons/links` adds an exclusive `#note=<id>` subpath.
+  Resolution requires one `single-file-note` host whose cite names that id,
+  in a live shadow root or a parsed template. Navigation opens and reveals the
+  note rather than flashing its anchor. Embeds show the note text, and
+  previews scroll to the note. **Copy note link** is on the note, pin and
+  attached-highlight context menus. The sidebar drags note links for active
+  notes. `#hl=` and `#q=` are unchanged.
+- **Commons.** `links` note type plus mock `Menu.addSeparator`,
+  `MenuItem.setIsLabel`, `Notice.hide` and `PluginSettingTab.update`.
+  `inventory.mjs check all` passed for every other consumer; HTML++'s
+  community-review lint error found there was fixed.
+
+Per-slot overrides and the keyboard-preview investigation were completed in
+the 2026-12-07 entry above; the remaining manual checks are listed in the
+current-stage header.
+
+Validation: `npm run build` passed (267 unit tests, lint, community-review
+lint, typecheck, README check and bundle); `npm run test:browser` passed 118
+of 119, and the toolbar overflow test, updated for the split Copy control's
+two More entries, then passed. Root `main.js` contains "Highlight saved; copy
+failed" and "Copy note link". Commons `npm run check` passed (601 tests).
+
+## Cleanup targeting and native HTML tab file actions (2026-12-05)
+
+- Keep no longer promotes every paragraph to its enclosing article/main or
+  every caption to its enclosing aside. Tiny generic targets still expand,
+  but semantic content and interactive controls stop size-based promotion.
+  Remove's whole-sidebar and cross-row grouping remain unchanged.
+- Small Google/share-style controls in a scaled desktop preview now stop at
+  their button instead of expanding into an image-containing wrapper.
+  Browser regressions at 348 and 760 px verify paragraph/caption Keep,
+  independent button removal, retained image/article content and byte-exact undo.
+- HTML++ now extends the public `EditableFileView` instead of `FileView`.
+  Obsidian supplies native Rename, Delete and file-menu integrations; no
+  private file-manager calls or duplicate file-action menus were added.
+  The existing source-mapped save/history lifecycle is unchanged.
+- The expected pre-fix cleanup assertions and missing-native-menu assertion
+  were reproduced. The disposable Obsidian test opens the actual tab menu,
+  checks native actions and verifies that opening it does not write HTML.
+  The temporary prototype diagnostic was removed.
+- An offline, script-disabled, network-blocked read-only probe of the user's
+  supplied capture verifies Google-button Remove and paragraph/caption Keep at
+  both pane scales. The original file remains unchanged. This is not a
+  personal live-session acceptance check; no vault settings or links changed.
+- Documented Keep's element/ancestor-shell behavior and parent/child refinement.
+  (The Copy destination command described below was later removed.)
+
+Validation: `npm run build` passed (258 unit tests, lint, community-review
+lint, typecheck, README check and bundle); `npm run test:browser --
+--reporter=dot` passed all 118 tests; the targeted disposable Obsidian tab-menu
+test passed. The root `main.js` is newer than the final build start and
+contains the cleanup semantic-boundary fingerprint; SHA-256
+`73c35ffc7149f35dfa0a17657fb1fb8c5f9dac1ecfc8aa6b04eac87ad55949c9`.
+The user's own Obsidian session still needs a plugin reload and acceptance
+check; the read-only capture probe does not establish that live outcome.
+
+## Phase 15 first slice: Copy destination command (2026-12-04, command since removed)
+
+- Added the assignable **Copy destination** command for an active HTML++ view.
+  It dispatches from the currently selected saved highlight and copies its
+  address, independently of the link-format preset. Existing quote-selection
+  and active-preset copy paths remain separate.
+- Missing and stale selections show an explanation and leave the clipboard
+  untouched. The command performs no snapshot HTML write; the existing `C`
+  shortcut on a selected mark uses the same dispatcher.
+- The internal-link case verifies the exact wikilink destination. The
+  command-routing test verifies availability only in an active HTML++ view.
+- Still to do: preset renderer and display-text templates, split Copy control,
+  explicit automation settings, note-specific targets and previews, and
+  external-link navigation with Steady Links.
+
+Validation for this slice: 33 focused unit tests passed; `npm run build`
+passed (258 unit tests, lint, community-review lint, typecheck, README check,
+and bundle); `npm run test:browser` passed all 112 tests. The verified root
+`main.js` contains `Select a saved highlight to copy its destination.` and has
+SHA-256 `2eb775af96ea45d62b71476432169eddd666be9b6ca217ca4cb8a26c770ff00d`.
 
 ## Cross-row cleanup regions and system-folder reveal (2026-12-04)
 
@@ -106,7 +283,7 @@ passed their configured checks; no consumer source edits were needed.
   SHA-256 `b27094b6444ce10c0bd0d7825a838a36435f89d309b852934a205c453f236c98`.
   The user's live vault remains untouched.
 
-## Phase 14: page cleanup — implemented; compatibility gate open
+## Phase 14: page cleanup — implemented; compatibility check user-reported
 
 The [Phase 14 recovery plan](RECOVERY_PLAN.md#phase-14-clean-the-downloaded-page-before-reading)
 and [cleanup design](design/cleanup.png) define the controls and exit criteria.
@@ -144,11 +321,12 @@ is newer than the build start and contains that fingerprint; SHA-256
 `6950a7ec4fb64005d3525333a30836b0cbbba614a367c7f166d27c62a000af23`.
 The final impact report requires HTML++ checks only; no shared contracts changed.
 
-Still required before calling cleanup compatible: run the disposable
-stock-SingleFile open/edit/save and Zotero-open gate. The user confirmed the
-follow-up UX in Obsidian; the browser suite covers both toolbar widths with a
-mock host. Do not advance to Phase 15 until the interoperability gate is
-recorded. Keep the Phase 12 Reddit retest below open for Phase 18 sign-off.
+The user reports completing the disposable stock-SingleFile open/edit/save and
+Zotero-open check in the preceding phase. Its result was not recorded in this
+handoff and was not independently repeated during the Phase 15 implementation.
+Keep that distinction when describing compatibility. The user also confirmed
+the cleanup UX in Obsidian; the browser suite covers both toolbar widths with
+a mock host. Keep the Phase 12 Reddit retest below open for Phase 18 sign-off.
 
 ## Phase 12: declarative shadow-root highlight fix
 
