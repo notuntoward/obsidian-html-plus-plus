@@ -12,7 +12,7 @@ import {
 } from "obsidian";
 import { onEachDocument, readClipboardIn } from "commons/windows";
 import { HIGHLIGHT_PALETTE, type HighlightColorName } from "commons/color";
-import { getRegisteredViewType, openFileInLeaf } from "commons/workspace";
+import { getActiveLeafInFocusedWindow, getRegisteredViewType, openFileInLeaf } from "commons/workspace";
 import {
 	CaptureUrlModal,
 	createCaptureFolderPicker,
@@ -59,6 +59,21 @@ import {
 } from "./view/annotation-toolbar";
 
 const VIEW_TYPE = "html-plus-plus";
+
+interface InternalHotkeyManager {
+	baked: boolean;
+	bakedHotkeys: unknown[];
+	bakedIds: string[];
+	bake(this: InternalHotkeyManager): void;
+}
+
+function isInternalHotkeyManager(value: unknown): value is InternalHotkeyManager {
+	return typeof value === "object" && value !== null &&
+		"baked" in value && typeof value.baked === "boolean" &&
+		"bakedHotkeys" in value && Array.isArray(value.bakedHotkeys) &&
+		"bakedIds" in value && Array.isArray(value.bakedIds) &&
+		"bake" in value && typeof value.bake === "function";
+}
 
 export interface HtmlPlusPlusSettings
 	extends Record<HighlightSlotLabelSettingKey, string>, Record<HighlightSlotAppearanceSettingKey, string>,
@@ -184,6 +199,18 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				return true;
 			},
 		});
+		for (const direction of ["in", "out"] as const) {
+			this.addCommand({
+				id: `zoom-${direction}-html-view`,
+				name: `Zoom ${direction} HTML view`,
+				checkCallback: (checking) => {
+					const view = getActiveLeafInFocusedWindow(this.app)?.view;
+					if (!(view instanceof HtmlPlusPlusView)) return false;
+					if (!checking) view.annotationActions[direction === "in" ? "zoomIn" : "zoomOut"]();
+					return true;
+				},
+			});
+		}
 		this.addCommand({
 			id: "toggle-annotation-sidebar",
 			name: "Toggle annotations and backlinks",
@@ -279,7 +306,58 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		this.registerObsidianProtocolHandler("html-plus-plus", (params) => openExternalAnnotation(this.app, params));
 		registerHtmlHoverPreviews(this);
 		this.registerHtmlExtensions();
+		this.prioritizeZoomHotkeys();
 		this.addSettingTab(new HtmlPlusPlusSettingTab(this.app, this));
+	}
+
+	private prioritizeZoomHotkeys(): void {
+		const managerValue: unknown = Reflect.get(this.app, "hotkeyManager");
+		if (!isInternalHotkeyManager(managerValue)) {
+			new Notice("HTML++ could not prioritize zoom shortcuts because Obsidian's hotkey internals changed.");
+			return;
+		}
+		const manager = managerValue;
+		const originalBakeValue: unknown = manager.bake.bind(manager);
+		if (typeof originalBakeValue !== "function") {
+			new Notice("HTML++ could not prioritize zoom shortcuts because Obsidian's hotkey internals changed.");
+			return;
+		}
+		const originalBake = originalBakeValue as () => void;
+		originalBake();
+		const zoomCommandIds = new Set([
+			`${this.manifest.id}:zoom-in-html-view`,
+			`${this.manifest.id}:zoom-out-html-view`,
+		]);
+		const app = this.app;
+		let normalBindings: Array<{ id: string; hotkey: unknown }> | undefined;
+		// Obsidian runs the first matching command, so prioritize only while an HTML++ leaf is active.
+		const prioritizedBake: InternalHotkeyManager["bake"] = function (this: InternalHotkeyManager): void {
+			const rebuild = !this.baked;
+			originalBake();
+			const bindings = this.bakedIds.map((id, index) => ({
+				id,
+				hotkey: this.bakedHotkeys[index],
+			}));
+			if (rebuild || !normalBindings) normalBindings = bindings;
+			const prioritizeZoom = getActiveLeafInFocusedWindow(app)?.view instanceof HtmlPlusPlusView;
+			const orderedBindings = prioritizeZoom
+				? [
+					...normalBindings.filter(({ id }) => zoomCommandIds.has(id)),
+					...normalBindings.filter(({ id }) => !zoomCommandIds.has(id)),
+				]
+				: normalBindings;
+			this.bakedIds = orderedBindings.map(({ id }) => id);
+			this.bakedHotkeys = orderedBindings.map(({ hotkey }) => hotkey);
+		};
+		manager.bake = prioritizedBake;
+		manager.baked = false;
+		manager.bake();
+		this.register(() => {
+			if (manager.bake !== prioritizedBake) return;
+			manager.bake = originalBake;
+			manager.baked = false;
+			manager.bake();
+		});
 	}
 
 	async loadSettings(): Promise<void> {
@@ -573,6 +651,10 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 						name: "Open HTML snapshots in HTML++",
 						desc: "HTML++ takes ownership of .html and .htm files. Reload Obsidian after changing this setting.",
 						control: { type: "toggle", key: "ownHtmlExtension" },
+					},
+					{
+						name: "Zoom keyboard shortcuts",
+						desc: "Suggested: Ctrl+= to zoom in and Ctrl+- to zoom out. Assign these commands in Obsidian's Settings > Hotkeys; they are unassigned by default. HTML++ takes priority over conflicting hotkeys while an HTML++ view is active.",
 					},
 					{
 						name: "Default highlight color",

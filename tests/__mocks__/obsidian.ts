@@ -7,6 +7,12 @@ import type { TFile, ViewStateResult, WorkspaceLeaf } from 'obsidian';
 
 export class App extends MockApp {
 	private storage = new Map<string, unknown>();
+	hotkeyManager = {
+		baked: true,
+		bakedHotkeys: [] as unknown[],
+		bakedIds: [] as string[],
+		bake(): void { this.baked = true; },
+	};
 
 	loadLocalStorage(key: string): unknown {
 		return this.storage.get(key) ?? null;

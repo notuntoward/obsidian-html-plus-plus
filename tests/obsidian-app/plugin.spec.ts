@@ -12,7 +12,7 @@ const COMMANDS = [
 	"recover-note-drafts", "find-in-html", "insert-annotation-link", "toggle-annotation-sidebar",
 	"undo-annotation-write", "redo-annotation-write", "save-web-page-as-html", "cancel-save-page", "reveal-last-capture",
 	"highlight-selection-yellow", "highlight-selection-pink", "highlight-selection-blue", "highlight-selection-green",
-	"highlight-selection-default", "next-annotation", "previous-annotation",
+	"highlight-selection-default", "next-annotation", "previous-annotation", "zoom-in-html-view", "zoom-out-html-view",
 ];
 
 let run: ObsidianRun;
@@ -1899,6 +1899,60 @@ test("dispatches an assigned annotation hotkey while the snapshot iframe has foc
 		const css = body.ownerDocument.defaultView?.CSS as (typeof CSS & { highlights?: { has(name: string): boolean } }) | undefined;
 		return css?.highlights?.has("hpp-flash-yellow") ?? false;
 	})).toBe(true);
+});
+
+test("zooms the active leaf when the generic active-view lookup is stale", async () => {
+	await openSnapshot();
+	await run.page.evaluate((id) => {
+		const app = (window as any).app;
+		const workspace = app.workspace;
+		const getActiveViewOfType = workspace.getActiveViewOfType;
+		workspace.getActiveViewOfType = () => null;
+		try {
+			const command = app.commands.commands[`${id}:zoom-out-html-view`];
+			if (!command?.checkCallback?.(false)) throw new Error("The focused HTML++ zoom command did not run.");
+		} finally {
+			workspace.getActiveViewOfType = getActiveViewOfType;
+		}
+	}, PLUGIN_ID);
+	const frame = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame");
+	await expect(frame.locator("html")).toHaveAttribute("data-hpp-zoom", "90");
+});
+
+test("dispatches the assigned Ctrl+- zoom hotkey", async () => {
+	await openSnapshot();
+	await run.page.evaluate((id) => {
+		const app = (window as any).app;
+		app.setting.close();
+		(window as any).__fontSizeHotkeyTriggered = false;
+		app.commands.addCommand({
+			id: "font-size-adjuster:decrement-font-size",
+			name: "Decrement font size",
+			checkCallback: (checking: boolean) => {
+				if (!checking) (window as any).__fontSizeHotkeyTriggered = true;
+				return true;
+			},
+		});
+		app.hotkeyManager.setHotkeys("font-size-adjuster:decrement-font-size", [
+			{ modifiers: ["Ctrl"], key: "-" },
+		]);
+		app.hotkeyManager.setHotkeys(`${id}:zoom-out-html-view`, [{ modifiers: ["Ctrl"], key: "-" }]);
+	}, PLUGIN_ID);
+	const frame = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame");
+	const zoomBefore = Number(await frame.locator("html").getAttribute("data-hpp-zoom"));
+	expect(Number.isFinite(zoomBefore)).toBe(true);
+	await run.page.keyboard.press("Control+-");
+	await expect(frame.locator("html")).toHaveAttribute("data-hpp-zoom", String(zoomBefore - 10));
+	expect(await run.page.evaluate(() => (window as any).__fontSizeHotkeyTriggered)).toBe(false);
+	await run.page.evaluate(async () => {
+		const app = (window as any).app;
+		const file = await app.vault.create("zoom-hotkey-conflict.md", "# Hotkey target");
+		const leaf = app.workspace.getLeaf("tab");
+		await leaf.openFile(file);
+		app.workspace.setActiveLeaf(leaf, { focus: true });
+	});
+	await run.page.keyboard.press("Control+-");
+	expect(await run.page.evaluate(() => (window as any).__fontSizeHotkeyTriggered)).toBe(true);
 });
 
 test("keeps a snapshot selection available to a highlight hotkey from the view header", async () => {

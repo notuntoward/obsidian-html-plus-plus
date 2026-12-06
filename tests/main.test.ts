@@ -277,6 +277,51 @@ describe("HTML++ plugin", () => {
 		expect(openFind).toHaveBeenCalledOnce();
 	});
 
+	it("offers unassigned zoom shortcuts only in an HTML++ view and reuses toolbar actions", async () => {
+		const app = new App();
+		setEmptyViewRegistry(app);
+		const markdownLeaf = app.workspace.getLeaf("tab");
+		const htmlLeaf = app.workspace.getLeaf("tab");
+		const view = new HtmlPlusPlusView(
+			htmlLeaf,
+			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+		);
+		htmlLeaf.view = view;
+		const zoomIn = vi.spyOn(view.annotationActions, "zoomIn");
+		const zoomOut = vi.spyOn(view.annotationActions, "zoomOut");
+		Object.defineProperty(app.workspace, "getActiveViewOfType", {
+			configurable: true,
+			value: () => null,
+		});
+		app.workspace.setActiveLeaf(markdownLeaf);
+		const plugin = new HtmlPlusPlusPlugin(app, { id: "html-plus-plus", name: "HTML++" } as any);
+		await plugin.onload();
+
+		const commands = (plugin as unknown as {
+			commands: Array<{
+				id: string;
+				hotkeys?: unknown[];
+				checkCallback?: (checking: boolean) => boolean;
+			}>;
+		}).commands;
+		const zoomInCommand = commands.find(({ id }) => id === "zoom-in-html-view");
+		const zoomOutCommand = commands.find(({ id }) => id === "zoom-out-html-view");
+		expect(zoomInCommand?.hotkeys).toBeUndefined();
+		expect(zoomOutCommand?.hotkeys).toBeUndefined();
+		expect(zoomInCommand?.checkCallback?.(true)).toBe(false);
+		expect(zoomOutCommand?.checkCallback?.(true)).toBe(false);
+
+		app.workspace.setActiveLeaf(htmlLeaf);
+		expect(zoomInCommand?.checkCallback?.(true)).toBe(true);
+		expect(zoomOutCommand?.checkCallback?.(true)).toBe(true);
+		expect(zoomIn).not.toHaveBeenCalled();
+		expect(zoomOut).not.toHaveBeenCalled();
+		zoomInCommand?.checkCallback?.(false);
+		zoomOutCommand?.checkCallback?.(false);
+		expect(zoomIn).toHaveBeenCalledOnce();
+		expect(zoomOut).toHaveBeenCalledOnce();
+	});
+
 	it("offers annotation undo and redo only in an HTML++ view", async () => {
 		const app = new App();
 		setEmptyViewRegistry(app);
@@ -403,6 +448,8 @@ describe("HTML++ plugin", () => {
 		expect(defs).toHaveLength(3);
 		const group = defs[0] as SettingDefinitionGroup;
 		expect(group.heading).toBe("HTML++");
+		expect(group.items?.find(({ name }) => name === "Zoom keyboard shortcuts")?.desc)
+			.toContain("Ctrl+= to zoom in and Ctrl+- to zoom out");
 		const paletteGroup = defs[1] as SettingDefinitionGroup;
 		expect(paletteGroup.items).toHaveLength(16);
 		expect(paletteGroup.items?.filter((item) => item.name.endsWith("appearance"))).toHaveLength(4);
