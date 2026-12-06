@@ -143,6 +143,14 @@ describe("source-positioned highlight edits", () => {
 		);
 	});
 
+	it("removes a note's highlight association when that highlight is deleted", () => {
+		const source = '<p><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="2">text</span></p><single-file-note data-note-id="1" data-hpp-highlight-id="2"></single-file-note><single-file-note data-note-id="2" data-hpp-highlight-id="3"></single-file-note>';
+		const result = patchHighlight(source, "2", null);
+		const doc = new DOMParser().parseFromString(result, "text/html");
+		expect(doc.querySelector('[data-note-id="1"]')?.hasAttribute("data-hpp-highlight-id")).toBe(false);
+		expect(doc.querySelector('[data-note-id="2"]')?.getAttribute("data-hpp-highlight-id")).toBe("3");
+	});
+
 	it("refuses stale or absent marks and does not resurrect stale metadata", () => {
 		const source = readFileSync(resolve("tests", "fixtures", "singlefile-structure.html"), "utf8");
 		expect(() => patchHighlight(source, "999", "blue")).toThrow("not found");

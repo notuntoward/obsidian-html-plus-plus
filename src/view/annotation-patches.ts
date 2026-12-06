@@ -198,7 +198,8 @@ export function patchHighlight(
 	onPatches?: (patches: BytePatch[]) => void,
 ): string {
 	const { doc, duplicates } = parseLocated(source);
-	const matches = nativeHighlightElements(elements(doc), id);
+	const all = elements(doc);
+	const matches = nativeHighlightElements(all, id);
 	if (!matches.length) throw new Error("The highlight was not found in the snapshot.");
 
 	const patches: SourcePatch[] = [];
@@ -216,6 +217,13 @@ export function patchHighlight(
 		if (color) kept.push("single-file-highlight", `single-file-highlight-${color}`);
 		patches.push(replaceAttribute(element, "class", kept.length ? kept.join(" ") : null));
 		if (!color) patches.push(replaceAttribute(element, "data-singlefile-highlight-id", null));
+	}
+	if (!color) {
+		for (const note of all.filter((element) => element.tagName === "single-file-note" &&
+			element.attrs.some((attr) => attr.name === "data-hpp-highlight-id" && attr.value === id))) {
+			ensureUniqueAttributes(note, duplicates);
+			patches.push(replaceAttribute(note, "data-hpp-highlight-id", null));
+		}
 	}
 	return applySourcePatches(source, patches, onPatches);
 }
@@ -546,6 +554,10 @@ function planNativeNoteStatePatches(
 	updateAttribute(sourcePanel, "style", displayStyle, source, patches);
 	updateAttribute(note, "data-note-offset-x", noteX, source, patches);
 	updateAttribute(note, "data-note-offset-y", noteY, source, patches);
+	const highlightId = displayHost.getAttribute("data-hpp-highlight-id");
+	if (highlightId !== null) {
+		updateAttribute(note, "data-hpp-highlight-id", highlightId, source, patches);
+	}
 
 	if (displayTextarea.value.includes("\0") || displayTextarea.value.includes("\r")) {
 		throw new Error("The note text cannot be preserved in an HTML textarea.");
@@ -637,7 +649,7 @@ export function patchNativeNoteState(
 
 /** Build a new note with SingleFile's own note markup and stylesheet, serialized as a declarative shadow root. */
 function createSingleFileNoteMarkup(
-	displayDocument: Document, id: number, x: number, y: number, color: HighlightColorName,
+	displayDocument: Document, id: number, x: number, y: number, color: HighlightColorName, highlightId?: string,
 ): string {
 	const win = displayDocument.defaultView;
 	if (!win) throw new Error("The note can only be created for a displayed snapshot.");
@@ -656,6 +668,7 @@ function createSingleFileNoteMarkup(
 	panel.setAttribute("style", `position: absolute; left: ${x}px; top: ${y}px;`);
 	host.dataset.noteOffsetX = String(x);
 	host.dataset.noteOffsetY = String(y);
+	if (highlightId !== undefined) host.dataset.hppHighlightId = highlightId;
 	const template = scratch.createElement("template");
 	template.setAttribute("shadowrootmode", "open");
 	shadow.childNodes.forEach((node) => template.content.append(node.cloneNode(true)));
@@ -699,6 +712,13 @@ export function patchMoveNoteAnchor(
 	).includes(id));
 	if (referenced.length === 1 && referenced[0] === anchor) return source;
 	const patches: SourcePatch[] = [];
+	const previousHighlight = referenced.find((element) =>
+		element.attrs.some((attr) => attr.name === "class" && attr.value.split(/\s+/).includes("single-file-highlight")) &&
+		element.attrs.some((attr) => attr.name === "data-singlefile-highlight-id"));
+	const highlightId = previousHighlight?.attrs.find((attr) => attr.name === "data-singlefile-highlight-id")?.value;
+	if (highlightId && !note.attrs.some((attr) => attr.name === "data-hpp-highlight-id")) {
+		updateAttribute(note, "data-hpp-highlight-id", highlightId, source, patches);
+	}
 	for (const element of new Set([...referenced, anchor])) {
 		ensureUniqueAttributes(element, duplicates);
 		const refs = splitNativeNoteRefs(element.attrs.find((attr) => attr.name === "data-single-file-note-refs")?.value ?? "")
@@ -756,7 +776,7 @@ export function patchNewNote(
 	const refs = splitNativeNoteRefs(anchor.attrs.find((attr) => attr.name === "data-single-file-note-refs")?.value ?? "");
 	if (refs.includes(String(id))) throw new Error("The new note ID is already referenced.");
 	refs.push(String(id));
-	const note = createSingleFileNoteMarkup(displayDocument, id, x, y, color);
+	const note = createSingleFileNoteMarkup(displayDocument, id, x, y, color, highlightId);
 	const refPatch = setAttribute(anchor, "data-single-file-note-refs", refs.join(" "), source);
 	const result = applySourcePatches(source, [
 		refPatch,

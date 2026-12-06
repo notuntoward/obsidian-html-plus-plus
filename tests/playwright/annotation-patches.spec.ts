@@ -152,6 +152,29 @@ test("unchanged textarea values preserve carriage-return entities", async ({ pag
 	expect(result).toEqual({ value: "A\nB", unchanged: true });
 });
 
+test("SingleFile note serialization preserves a moved highlight association", async ({ page }) => {
+	await page.addScriptTag({ content: bundle });
+	await page.addScriptTag({ content: stockNotesBundle });
+	const result = await page.evaluate(() => {
+		const source = '<html><head></head><body><p><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">Highlighted</span></p></body></html>';
+		const saved = window.htmlPatchTest.patchNewNote(source, document, "1");
+		const doc = new DOMParser().parseFromString(saved, "text/html");
+		const highlight = doc.querySelector<HTMLElement>('[data-singlefile-highlight-id="1"]')!;
+		highlight.removeAttribute("data-single-file-note-refs");
+		doc.body.setAttribute("data-single-file-note-refs", "1");
+		const template = doc.querySelector<HTMLTemplateElement>("single-file-note template")!;
+		template.append(...Array.from(template.content.childNodes));
+		template.querySelector("textarea")!.value = "Saved by SingleFile";
+		window.stockNotes.serializeNotes(doc);
+		return {
+			highlightId: doc.querySelector("single-file-note")!.getAttribute("data-hpp-highlight-id"),
+			anchor: doc.body.getAttribute("data-single-file-note-refs"),
+			text: template.querySelector("textarea")!.textContent,
+		};
+	});
+	expect(result).toEqual({ highlightId: "1", anchor: "1", text: "Saved by SingleFile" });
+});
+
 test("refuses text merged across a declarative shadow root", async ({ page }) => {
 	const source = readFileSync(path.resolve("tests/fixtures/declarative-shadow-root-highlight.html"), "utf8");
 	await page.setContent("<iframe></iframe>");

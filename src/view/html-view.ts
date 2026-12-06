@@ -1317,6 +1317,8 @@ export class HtmlPlusPlusView extends EditableFileView {
 		const anchor = shadow.querySelector<HTMLElement>(".note-anchor");
 		const remove = shadow.querySelector<HTMLElement>(".note-remove");
 		if (anchor) {
+			anchor.addEventListener("click", () => this.preserveHighlightLink(host), true);
+			anchor.addEventListener("touchend", () => this.preserveHighlightLink(host), true);
 			const ensureAnchorReference = (): void => {
 				const id = host.dataset.noteId;
 				if (!id) return;
@@ -1347,6 +1349,14 @@ export class HtmlPlusPlusView extends EditableFileView {
 		this.updateNativeNoteAccessibility(host);
 	}
 
+	private preserveHighlightLink(host: HTMLElement): void {
+		if (host.dataset.hppHighlightId) return;
+		const id = host.dataset.noteId;
+		const highlight = Array.from(host.ownerDocument.querySelectorAll<HTMLElement>(".single-file-highlight[data-singlefile-highlight-id]"))
+			.find((element) => id && splitNativeNoteRefs(element.getAttribute("data-single-file-note-refs") ?? "").includes(id));
+		if (highlight?.dataset.singlefileHighlightId) host.dataset.hppHighlightId = highlight.dataset.singlefileHighlightId;
+	}
+
 	private installNativeNoteHeaderGesture(
 		host: HTMLElement,
 		header: HTMLElement,
@@ -1364,7 +1374,6 @@ export class HtmlPlusPlusView extends EditableFileView {
 		const toggleCollapse = (): void => {
 			this.setNativeNoteCollapsed(host, !panel.classList.contains("note-collapsed"));
 		};
-
 		header.addEventListener("mousedown", (startEvent) => {
 			if (dispatchingMouseStart) {
 				dispatchingMouseStart = false;
@@ -1380,6 +1389,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 			const move = (event: MouseEvent): void => {
 				if (dragging || Math.hypot(event.clientX - startX, event.clientY - startY) < 5) return;
 				dragging = true;
+				this.preserveHighlightLink(host);
 				dispatchingMouseStart = true;
 				header.dispatchEvent(new MouseEvent("mousedown", {
 					bubbles: true,
@@ -1421,6 +1431,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 				const touch = event.touches[0];
 				if (!touch || dragging || Math.hypot(touch.clientX - startX, touch.clientY - startY) < 5) return;
 				dragging = true;
+				this.preserveHighlightLink(host);
 				dispatchingTouchStart = true;
 				header.dispatchEvent(new TouchEvent("touchstart", {
 					bubbles: true,
@@ -2077,11 +2088,14 @@ export class HtmlPlusPlusView extends EditableFileView {
 		)).filter((fragment) => fragment.dataset.singlefileHighlightId === id);
 		const refs = fragments.flatMap((fragment) =>
 			splitNativeNoteRefs(fragment.getAttribute("data-single-file-note-refs") ?? ""));
-		return Array.from(element.ownerDocument.querySelectorAll<HTMLElement>("single-file-note")).find((host) => {
+		const notes = Array.from(element.ownerDocument.querySelectorAll<HTMLElement>("single-file-note"));
+		const valid = (host: HTMLElement): boolean => {
 			const id = host.dataset.noteId;
-			return !!id && refs.includes(id) &&
+			return !!id &&
 				host.shadowRoot?.querySelector("blockquote")?.getAttribute("cite") === nativeNoteCite(id);
-		}) ?? null;
+		};
+		return notes.find((host) => valid(host) && host.dataset.hppHighlightId === id) ??
+			notes.find((host) => valid(host) && !host.dataset.hppHighlightId && refs.includes(host.dataset.noteId ?? "")) ?? null;
 	}
 
 	private async addOrEditNativeNote(element: HTMLElement, highlightId: string): Promise<void> {
