@@ -588,10 +588,11 @@
 
 .hpp-toolbar-divider {
 	align-self: center;
-	background: var(--background-modifier-border);
-	flex: 0 0 1px;
+	background: var(--text-normal);
+	flex: 0 0 2px;
 	height: 20px;
 	margin-inline: 4px;
+	opacity: 0.65;
 }
 
 .hpp-toolbar-spacer {
@@ -704,12 +705,17 @@
 .hpp-top-toolbar.hpp-fit-history .hpp-top-history,
 .hpp-top-toolbar.hpp-fit-zoom .hpp-top-zoom,
 .hpp-top-toolbar.hpp-fit-sidebar .hpp-top-sidebar,
+.hpp-top-toolbar.hpp-fit-sidebar .hpp-top-view-divider,
 .hpp-top-toolbar.hpp-fit-secondary .hpp-top-secondary {
 	display: none;
 }
 
 .hpp-top-toolbar.hpp-fit-cleanup .hpp-cleanup-compact {
 	display: inline-flex;
+}
+
+.hpp-top-toolbar.hpp-fit-secondary .hpp-toolbar-divider {
+	margin-inline: 2px;
 }
 
 .hpp-draft-recovery p {

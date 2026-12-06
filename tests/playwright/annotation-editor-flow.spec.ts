@@ -377,7 +377,7 @@ test("toolbar shows every action that fits and puts each displaced action in Mor
 	await mountHighlightFixture(page, "<html><head></head><body><p>Toolbar test</p></body></html>");
 	const bar = page.locator(".hpp-top-toolbar");
 	// Collapse order: Copy label, Hide annotations, wide cleanup, undo/redo, zoom, annotations list, then Note and Copy.
-	const levels: Record<number, number> = { 280: 7, 348: 7, 480: 5, 560: 4, 700: 1, 900: 0 };
+	const levels: Record<number, number> = { 280: 7, 348: 7, 480: 5, 560: 2, 700: 1, 900: 0 };
 	for (const [width, level] of Object.entries(levels).map(([w, l]) => [Number(w), l])) {
 		await page.locator(".hpp-view").evaluate((leaf, width) => { leaf.style.width = `${width}px`; }, width);
 		// Poll the whole layout: after widening, the stale collapsed layout also has no overflow until the observer re-fits.
@@ -398,24 +398,27 @@ test("toolbar shows every action that fits and puts each displaced action in Mor
 				...(level < 4 ? ["undo", "redo"] : []),
 				"pointer", "highlighter", "pink", "yellow", "blue", "green",
 				...(level < 7 ? ["note", "copy", "copyMenu"] : []),
-				...(level < 5 ? ["zoomOut", "fit", "zoomIn"] : []),
+				...(level < 5 ? ["zoomOut", "zoomIn"] : []),
 				...(level < 2 ? ["visibility"] : []),
 				...(level < 6 ? ["sidebar"] : []),
-				...(level > 1 ? ["more"] : []),
+				"more",
 			],
 		});
+		await expect(bar.locator(".hpp-toolbar-divider:visible"))
+			.toHaveCount(1 + Number(level < 4) + Number(level < 7) + Number(level < 6) + Number(level < 2));
 		if (level >= 3) {
 			await bar.getByRole("button", { name: "Clean snapshot" }).click();
 			expect(await page.evaluate(() => window.htmlEditorFlow.menuTitles())).toEqual([
 				"Remove element", "Keep only this content",
 			]);
 		}
-		if (level <= 1) continue;
 		await bar.getByRole("button", { name: "More snapshot actions" }).click();
 		expect(await page.evaluate(() => window.htmlEditorFlow.menuTitles())).toEqual([
 			...(level >= 4 ? ["Undo", "Redo"] : []),
 			...(level >= 7 ? ["Add note", "Copy with custom template", "Copy preset…"] : []),
-			...(level >= 5 ? ["Zoom out", "Fit width", "Zoom in"] : []),
+			...(level >= 5 ? ["Zoom out"] : []),
+			"Fit width",
+			...(level >= 5 ? ["Zoom in"] : []),
 			...(level >= 2 ? ["Hide annotations"] : []),
 			...(level >= 6 ? ["Toggle annotations and backlinks"] : []),
 		]);
@@ -425,6 +428,83 @@ test("toolbar shows every action that fits and puts each displaced action in Mor
 	await page.evaluate(() => window.htmlEditorFlow.clickMenuItem("Zoom in"));
 	await expect(page.frameLocator("iframe").locator("html")).toHaveCSS("zoom", "1.1");
 });
+
+test("toolbar groups annotation and viewing controls and fits width from More", async ({ page }) => {
+	await mountHighlightFixture(page, "<html><head></head><body><p>Toolbar test</p></body></html>");
+	await page.locator(".hpp-view").evaluate((leaf) => { leaf.style.width = "900px"; });
+	const bar = page.locator(".hpp-top-toolbar");
+	await expect(bar.getByRole("group", { name: "Snapshot zoom controls" }).locator("button")).toHaveCount(2);
+	await expect(bar.locator('[data-action="fit"]')).toHaveCount(0);
+	const groups = await bar.evaluate((element) => Array.from(element.children)
+		.filter((child) => (child as HTMLElement).getClientRects().length)
+		.map((child) => child.classList.contains("hpp-toolbar-divider") ? "|"
+			: (child as HTMLElement).dataset.action ?? (child as HTMLElement).dataset.highlightColor
+				?? (child.classList.contains("hpp-copy-split") ? "copy" : child.classList.contains("hpp-zoom-controls") ? "zoom" : ""))
+		.filter(Boolean));
+	expect(groups, "Cleanup and history must be distinct groups").toEqual([
+		"removeElement", "keepContent", "|", "undo", "redo", "|",
+		"pointer", "highlighter", "pink", "yellow", "blue", "green", "note", "|",
+		"copy", "|", "zoom", "|", "visibility", "sidebar",
+	]);
+	await bar.getByRole("button", { name: "Zoom in" }).click();
+	await expect(page.frameLocator("iframe").locator("html")).toHaveCSS("zoom", "1.1");
+	await bar.getByRole("button", { name: "Zoom out" }).click();
+	await expect(page.frameLocator("iframe").locator("html")).toHaveCSS("zoom", "1");
+	await page.evaluate(() => window.htmlEditorFlow.setZoom(150));
+	await bar.getByRole("button", { name: "More snapshot actions" }).click();
+	await page.evaluate(() => window.htmlEditorFlow.clickMenuItem("Fit width"));
+	await expect(page.frameLocator("iframe").locator("html")).toHaveCSS("zoom", "1");
+});
+
+for (const theme of ["light", "dark"] as const) {
+	test(`toolbar separators are visibly distinct in ${theme} theme`, async ({ page }, testInfo) => {
+		await mountHighlightFixture(page, "<html><head></head><body><p>Toolbar test</p></body></html>");
+		await page.locator(".hpp-view").evaluate((leaf, theme) => {
+			leaf.style.width = "760px";
+			leaf.style.setProperty("--background-primary", theme === "light" ? "#fff" : "#222");
+			leaf.style.setProperty("--text-normal", theme === "light" ? "#222" : "#eee");
+			leaf.style.setProperty("--background-modifier-border", theme === "light" ? "#e2e2e2" : "#454545");
+		}, theme);
+		const bar = page.locator(".hpp-top-toolbar");
+		const dividers = bar.locator(".hpp-toolbar-divider:visible");
+		await expect(dividers).toHaveCount(5);
+		const rects = await dividers.evaluateAll((elements) => {
+			const barRect = elements[0].parentElement!.getBoundingClientRect();
+			return elements.map((element) => {
+				const rect = element.getBoundingClientRect();
+				return { x: rect.left - barRect.left, y: rect.top - barRect.top, width: rect.width, height: rect.height };
+			});
+		});
+		const screenshot = await bar.screenshot({ path: testInfo.outputPath(`toolbar-${theme}.png`) });
+		const contrasts = await page.evaluate(async ({ image, rects }) => {
+			const img = new Image();
+			img.src = `data:image/png;base64,${image}`;
+			await img.decode();
+			const canvas = document.createElement("canvas");
+			canvas.width = img.width;
+			canvas.height = img.height;
+			const context = canvas.getContext("2d")!;
+			context.drawImage(img, 0, 0);
+			const luminance = (x: number, y: number): number => {
+				const pixel = context.getImageData(x, y, 1, 1).data;
+				const channels = [pixel[0], pixel[1], pixel[2]].map((value) => {
+					const channel = value / 255;
+					return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+				});
+				return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+			};
+			const background = luminance(1, 1);
+			return rects.map((rect) => {
+				const line = luminance(Math.floor(rect.x + rect.width / 2), Math.floor(rect.y + rect.height / 2));
+				return (Math.max(line, background) + 0.05) / (Math.min(line, background) + 0.05);
+			});
+		}, { image: screenshot.toString("base64"), rects });
+		for (const [index, contrast] of contrasts.entries()) {
+			expect(contrast, "Painted separator contrast must be at least 3:1").toBeGreaterThanOrEqual(3);
+			expect(rects[index].width, "Painted separators must be at least 2px wide").toBeGreaterThanOrEqual(2);
+		}
+	});
+}
 
 test("wide Remove stays armed for repeated cuts and each cut is undoable and redoable", async ({ page }) => {
 	const source = '<html><head><style>article{display:block}</style></head><body><header id="banner">Ad</header><main><article id="story"><p>Reading</p></article><aside id="nav">Links</aside></main></body></html>';

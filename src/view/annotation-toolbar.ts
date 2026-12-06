@@ -97,7 +97,7 @@ export function mountAnnotationToolbar(
 			cls: `hpp-toolbar-button ${cls}`,
 			attr: { type: "button", "aria-label": label, title: menuLabel, "data-action": id },
 		});
-		if (id !== "fit") setIcon(control, icon);
+		setIcon(control, icon);
 		if (text) control.createSpan({ text });
 		control.addEventListener("click", () => actions[id]());
 		return control;
@@ -132,6 +132,7 @@ export function mountAnnotationToolbar(
 		const rect = clean.getBoundingClientRect();
 		menu.showAtPosition({ x: rect.left, y: rect.bottom }, host.ownerDocument);
 	});
+	divider("");
 	button(element, "undo", "hpp-top-history");
 	button(element, "redo", "hpp-top-history");
 	divider("hpp-top-history");
@@ -147,19 +148,22 @@ export function mountAnnotationToolbar(
 			pressed: false, keyShortcut: String(index + 1), onClick: () => actions.selectColor(name),
 		});
 	});
-	divider("hpp-top-secondary");
 	const note = button(element, "note", "hpp-top-secondary hpp-mode-toggle", "Note");
 	note.setAttribute("aria-keyshortcuts", "N");
+	divider("hpp-top-secondary");
 	element.createSpan({ cls: "hpp-toolbar-spacer" });
 	const copySplit = element.createDiv({ cls: "hpp-copy-split hpp-top-secondary" });
 	const copy = button(copySplit, "copy", "hpp-copy-main");
 	const copyLabel = copy.createSpan();
 	button(copySplit, "copyMenu", "hpp-copy-chevron");
-	divider("hpp-top-zoom");
-	const zoom = element.createDiv({ cls: "hpp-zoom-controls hpp-top-zoom" });
+	divider("hpp-top-view-divider");
+	const zoom = element.createDiv({
+		cls: "hpp-zoom-controls hpp-top-zoom",
+		attr: { role: "group", "aria-label": "Snapshot zoom controls" },
+	});
 	button(zoom, "zoomOut");
-	const readout = button(zoom, "fit");
 	button(zoom, "zoomIn");
+	divider("hpp-annotation-visibility");
 	const visibility = button(element, "visibility", "hpp-annotation-visibility");
 	button(element, "sidebar", "hpp-top-sidebar");
 	const more = element.createEl("button", {
@@ -171,6 +175,7 @@ export function mountAnnotationToolbar(
 		"removeElement", "keepContent", "undo", "redo", "note", "copy", "copyMenu", "zoomOut", "fit",
 		"zoomIn", "visibility", "sidebar", "editInfobar",
 	] as const).filter((id) => {
+		if (id === "fit") return true;
 		const control = element.querySelector<HTMLElement>(`[data-action="${id}"]`);
 		if (control?.getClientRects().length) return false;
 		if ((id === "removeElement" || id === "keepContent") && clean.getClientRects().length) return false;
@@ -246,9 +251,6 @@ export function mountAnnotationToolbar(
 			copyLabel.textContent = copyAction;
 			copy.setAttribute("aria-label", `${copyAction}; ${copyStatus}`);
 			copy.title = `${copyAction} for the selected highlight or text (${copyStatus})`;
-			readout.textContent = `${state.zoomPercent}%`;
-			readout.setAttribute("aria-label", `Fit width; current zoom ${state.zoomPercent}%`);
-			readout.title = `Fit width (current zoom ${state.zoomPercent}%)`;
 			const visibilityLabel = state.annotationsVisible ? "Hide annotations" : "Show annotations";
 			visibility.setAttribute("aria-label", visibilityLabel);
 			visibility.setAttribute("aria-pressed", String(state.annotationsVisible));
