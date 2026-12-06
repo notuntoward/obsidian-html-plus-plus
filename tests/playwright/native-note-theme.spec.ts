@@ -127,6 +127,46 @@ test("note text uses Obsidian's Markdown text size, not the snapshot's font size
 });
 
 const legacyNote = `<single-file-note data-note-id="9"><template shadowrootmode="open"><style>:host{position:absolute;top:0;left:0;z-index:2147483646}</style><div class="note note-yellow note-anchored" style="position: absolute; left: 20px; top: 20px;"><header><img class="note-anchor"><img class="note-remove"></header><blockquote><textarea>Legacy</textarea></blockquote><div class="note-resize"></div></div></template></single-file-note>`;
+test("the resize affordance stays inside the note", async ({ page }, testInfo) => {
+	await page.setContent('<style>body { --text-normal: #222; --background-secondary: #eee; } iframe { width: 400px; height: 300px; }</style><div class="hpp-view"><iframe sandbox="allow-same-origin"></iframe></div>');
+	await page.addScriptTag({ content: bundle });
+	const source = await page.evaluate(() => {
+		const api = Reflect.get(window, "noteThemeTest");
+		return Reflect.apply(Reflect.get(api, "makeSource"), api, ["<html><body><p>Snapshot</p></body></html>"]) as string;
+	});
+	const iframe = page.locator("iframe");
+	await iframe.evaluate((frame, html) => { (frame as HTMLIFrameElement).srcdoc = html; }, source);
+	await expect(page.frameLocator("iframe").locator("single-file-note textarea")).toBeVisible();
+	await iframe.evaluate((element) => {
+		const api = Reflect.get(window, "noteThemeTest");
+		Reflect.apply(Reflect.get(api, "mount"), api, [element]);
+	});
+	const bounds = await page.frameLocator("iframe").locator("single-file-note .note").evaluate((panel) => {
+		const note = panel.getBoundingClientRect();
+		const handle = panel.querySelector(".note-resize")!.getBoundingClientRect();
+		return { noteRight: note.right, noteBottom: note.bottom, right: handle.right, bottom: handle.bottom };
+	});
+	expect(bounds.right, "Resize handle must stay inside note").toBeLessThanOrEqual(bounds.noteRight);
+	expect(bounds.bottom, "Resize handle must stay inside note").toBeLessThanOrEqual(bounds.noteBottom);
+	await page.screenshot({ path: testInfo.outputPath("resize-affordance.png") });
+	const result = await page.frameLocator("iframe").locator("single-file-note .note-resize").evaluate((handle) => {
+		const doc = handle.ownerDocument;
+		const win = doc.defaultView!;
+		const panel = handle.parentElement!;
+		const before = panel.getBoundingClientRect();
+		const grip = handle.getBoundingClientRect();
+		const event = (type: string, x: number, y: number) =>
+			new win.MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y });
+		handle.dispatchEvent(event("mousedown", grip.left + 5, grip.top + 5));
+		doc.documentElement.dispatchEvent(event("mousemove", before.right + 40, before.bottom + 30));
+		doc.dispatchEvent(event("mouseup", before.right + 40, before.bottom + 30));
+		const after = panel.getBoundingClientRect();
+		return { before: { width: before.width, height: before.height }, after: { width: after.width, height: after.height } };
+	});
+	expect(result.after.width).toBeGreaterThan(result.before.width);
+	expect(result.after.height).toBeGreaterThan(result.before.height);
+});
+
 for (const kind of ["new", "legacy"] as const) {
 	test(`${kind} notes stay clickable above a fixed page sidebar`, async ({ page }) => {
 		await page.setContent(`<body><div class="hpp-view"><iframe sandbox="allow-same-origin" style="width: 500px; height: 400px;"></iframe></div></body>`);

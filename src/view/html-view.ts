@@ -6,6 +6,7 @@ import {
 	TFile,
 	parseLinktext,
 	setIcon,
+	setTooltip,
 	type HoverParent,
 	type IconName,
 	type LinkCache,
@@ -19,6 +20,7 @@ import {
 	type HighlightColorName,
 } from "commons/color";
 import { buildAnnotationSubpath, parseAnnotationSubpath } from "commons/links";
+import { relativeDirection, type Direction } from "commons/geometry";
 import { createTextQuoteSelector, resolveTextQuoteSelector } from "commons/text-anchor";
 import { ownerWindow, setTimeoutIn, writeClipboardIn } from "commons/windows";
 import { focusLeafAndWindow } from "commons/workspace";
@@ -99,10 +101,10 @@ import {
 	type NativeFindBar,
 } from "./native-find";
 import {
-	findUnanchoredNativeNotes, nativeNoteCite, positionNativeNote, reflowNativeNoteOffsets,
+	findUnanchoredNativeNotes, nativeNoteAnchor, nativeNoteCite, positionNativeNote, reflowNativeNoteOffsets,
 	saveNativeNoteOffset, scaleMovingNativeNote, snapshotNoteScale, splitNativeNoteRefs,
 } from "./native-notes";
-import { resolveNativeNote, resolveSubpathRange, setDocumentHighlight, targetHighlightColor, type NavigableNote } from "./navigation";
+import { resolveNativeNote, resolveSubpathRange, setDocumentHighlight, targetHighlightColor, type NavigableNote, type NoteHighlightFlash } from "./navigation";
 import {
 	NoteDraftRecoveryModal,
 	readNoteDrafts,
@@ -119,6 +121,7 @@ const VIEW_TYPE = "html-plus-plus";
 const PAGE_PREVIEW_SOURCE = "html-plus-plus";
 const DEFAULT_COLOR: HighlightColorName = "yellow";
 const FLASH_DURATION = 750;
+const LINKED_FLASH_DURATION = 2000;
 const SCROLL_SETTLE_MS = 100;
 const NOTE_SAVE_DEBOUNCE_MS = 750;
 
@@ -129,6 +132,7 @@ interface HtmlViewSettings extends Partial<Record<HighlightSlotLabelSettingKey, 
 	autoFocusPasteTarget?: boolean;
 	autoPasteHighlightLink?: boolean;
 	tintOpenNoteAnchor?: boolean;
+	noteHighlightFlash?: NoteHighlightFlash;
 	cleanupDesktopPreview?: boolean;
 }
 
@@ -293,6 +297,9 @@ export class HtmlPlusPlusView extends EditableFileView {
 	private cancelFlashTimer: (() => void) | null = null;
 	private cancelPendingFlash: (() => void) | null = null;
 	private flashAnimation: Animation | null = null;
+	private noteFlashAnimation: Animation | null = null;
+	private linkedNoteFlash: { path: string; id: string; until: number } | null = null;
+	private linkedHighlightFlash: { path: string; id: string; until: number } | null = null;
 	private selectedRange: Range | null = null;
 	private selectedQuote: ReturnType<typeof createTextQuoteSelector> | null = null;
 	private selectionToolbar: HTMLDivElement | null = null;
@@ -359,6 +366,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 	private notePlacementStatus: HTMLDivElement | null = null;
 	private noteMargin: HTMLDivElement | null = null;
 	private notePins = new Map<string, HTMLButtonElement>();
+	private hoveredNotePin: HTMLElement | null = null;
 	private reflowNativeNotes: (() => void) | null = null;
 	private highlightDocuments = new WeakSet<Document>();
 	private navigationAnnotation: string | null = null;
@@ -726,7 +734,14 @@ export class HtmlPlusPlusView extends EditableFileView {
 				event.stopPropagation();
 				this.openHighlightActions(element, id);
 			};
+			const onMouseover = (event: MouseEvent): void => {
+				const element = findHighlight(event.target);
+				if (!element || this.notePlacement || (event.relatedTarget instanceof doc.defaultView!.Node &&
+					element.contains(event.relatedTarget))) return;
+				this.flashLinkedNote(element, false);
+			};
 			doc.addEventListener("click", onClick, true);
+			doc.addEventListener("mouseover", onMouseover, true);
 			doc.addEventListener("contextmenu", onContextMenu, true);
 			doc.addEventListener("keydown", onKeydown, true);
 			const onResize = (): void => {
@@ -736,6 +751,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 			this.highlightDocuments.add(doc);
 			this.frameCleanups.push(() => {
 				doc.removeEventListener("click", onClick, true);
+				doc.removeEventListener("mouseover", onMouseover, true);
 				doc.removeEventListener("contextmenu", onContextMenu, true);
 				doc.removeEventListener("keydown", onKeydown, true);
 				doc.defaultView?.removeEventListener("resize", onResize);
@@ -748,6 +764,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 	private openHighlightActions(element: HTMLElement, id: string): void {
 		const toolbar = this.annotationToolbar;
 		if (!toolbar) return;
+		this.flashLinkedNote(element);
 		this.cancelSelectionTimer?.();
 		this.cancelSelectionTimer = null;
 		this.selectedRange = null;
@@ -916,13 +933,15 @@ export class HtmlPlusPlusView extends EditableFileView {
 		const notes = Array.from(doc.querySelectorAll<HTMLElement>("single-file-note"));
 		this.refreshNoteAnchorTint();
 		if (!this.noteMargin && notes.length) {
-			this.noteMargin = parent.createDiv({ cls: "hpp-note-margin", attr: { "data-hpp-ui": "", "aria-label": "Collapsed notes" } });
+			this.noteMargin = parent.createDiv({ cls: "hpp-note-margin", attr: { "data-hpp-ui": "" } });
 		}
 		const margin = this.noteMargin;
 		const collapsed = notes.filter((host) => host.shadowRoot?.querySelector(".note-collapsed"));
 		for (const host of notes) {
 			host.toggleAttribute("data-hpp-annotations-hidden", !this.toolbarState.annotationsVisible);
 			host.toggleAttribute("data-hpp-note-in-margin", !!margin && collapsed.includes(host));
+			const header = host.shadowRoot?.querySelector<HTMLElement>("header");
+			if (header) setTooltip(header, this.nativeNotePreview(host));
 		}
 		if (!margin) return;
 		if (frame.nextElementSibling !== margin) frame.after(margin);
@@ -930,14 +949,26 @@ export class HtmlPlusPlusView extends EditableFileView {
 		const ids = new Set(collapsed.map((host) => host.dataset.noteId));
 		for (const [id, pin] of this.notePins) {
 			if (!ids.has(id)) {
+				if (this.hoveredNotePin === pin) this.hoveredNotePin = null;
 				pin.remove();
 				this.notePins.delete(id);
 			}
 		}
 		const frameRect = frame.getBoundingClientRect();
 		const marginRect = margin.getBoundingClientRect();
+		const positions = collapsed.filter((host) => host.dataset.noteId).map((host) => {
+			const panel = host.shadowRoot?.querySelector<HTMLElement>(".note");
+			const anchor = nativeNoteAnchor(host);
+			const scale = snapshotNoteScale(doc);
+			const y = anchor !== doc.documentElement
+				? anchor.getBoundingClientRect().top + Number(host.dataset.noteOffsetY ?? 0) * scale
+				: parseFloat(panel?.style.top ?? "0") * scale - (doc.defaultView?.scrollY ?? 0);
+			return { host, top: frameRect.top + y - marginRect.top };
+		}).sort((a, b) => a.top - b.top);
+		const height = Math.max(frameRect.height, positions.length * 30);
+		margin.classList.toggle("hpp-note-margin-scrollable", height > frameRect.height);
 		let nextTop = 0;
-		for (const host of collapsed) {
+		for (const [index, { host, top }] of positions.entries()) {
 			const id = host.dataset.noteId;
 			if (!id) continue;
 			let pin = this.notePins.get(id);
@@ -946,11 +977,25 @@ export class HtmlPlusPlusView extends EditableFileView {
 					cls: "hpp-note-pin",
 					attr: {
 						type: "button", "aria-label": `Open note ${id}`,
-						title: "Enter: open note; M: reattach; Delete or Backspace: remove; Escape: return to snapshot",
 					},
 				});
 				setIcon(pin, "sticky-note");
+				const updateDirection = (): void => {
+					const live = this.nativeNoteById(id);
+					const currentPin = this.notePins.get(id);
+					if (live && currentPin) this.updateNotePinDirection(currentPin, live);
+				};
 				pin.addEventListener("click", () => this.openNativeNote(id));
+				pin.addEventListener("mouseenter", () => {
+					this.hoveredNotePin = this.notePins.get(id) ?? null;
+					updateDirection();
+					const live = this.nativeNoteById(id);
+					if (live && !this.notePlacement) this.flashHighlightForNote(live, false);
+				});
+				pin.addEventListener("mouseleave", () => {
+					if (this.hoveredNotePin === this.notePins.get(id)) this.hoveredNotePin = null;
+					updateDirection();
+				});
 				pin.addEventListener("contextmenu", (event) => {
 					event.preventDefault();
 					event.stopPropagation();
@@ -977,22 +1022,45 @@ export class HtmlPlusPlusView extends EditableFileView {
 				});
 				this.notePins.set(id, pin);
 			}
-			const anchor = Array.from(doc.querySelectorAll<HTMLElement>("[data-single-file-note-refs]"))
-				.find((element) => element !== doc.documentElement &&
-					splitNativeNoteRefs(element.getAttribute("data-single-file-note-refs") ?? "").includes(id));
 			const panel = host.shadowRoot?.querySelector<HTMLElement>(".note");
-			const y = anchor?.getBoundingClientRect().top ??
-				(parseFloat(panel?.style.top ?? "0") * this.toolbarState.zoomPercent / 100 - (doc.defaultView?.scrollY ?? 0));
-			const top = frameRect.top + y - marginRect.top;
-			pin.hidden = y < -26 || y >= frameRect.height;
-			const position = clamp(Math.max(nextTop, top), 0, Math.max(0, frameRect.height - 28));
+			pin.hidden = false;
+			// Reserve a slot for every later pin so bottom-edge notes cannot pile up.
+			const position = clamp(Math.max(nextTop, top), 0, Math.max(0, height - 28 - (positions.length - index - 1) * 30));
 			pin.style.setProperty("--hpp-note-pin-top", `${position}px`);
 			const theme = this.containerEl.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
 			const color = HIGHLIGHT_PALETTE.find((entry) => panel?.classList.contains(`note-${entry.name}`))?.name ?? DEFAULT_COLOR;
 			pin.style.setProperty("--hpp-note-pin-color", getHighlightColor(color, theme));
 			pin.style.setProperty("--hpp-note-pin-text", getHighlightTextColor(color, theme));
-			if (!pin.hidden) nextTop = position + 30;
+			setTooltip(pin, this.nativeNotePreview(host), { placement: "left", delay: 0 });
+			this.updateNotePinDirection(pin, host);
+			nextTop = position + 30;
 		}
+	}
+
+	private updateNotePinDirection(pin: HTMLElement, host: HTMLElement): void {
+		let direction: Direction | null = null;
+		const win = host.ownerDocument.defaultView;
+		const highlight = this.hoveredNotePin === pin ? this.highlightForNote(host) : undefined;
+		if (win && highlight && !this.notePlacement && this.toolbarState.annotationsVisible) {
+			const rects = Array.from(host.ownerDocument.querySelectorAll<HTMLElement>(".single-file-highlight[data-singlefile-highlight-id]"))
+				.filter((fragment) => fragment.dataset.singlefileHighlightId === highlight.dataset.singlefileHighlightId)
+				.flatMap((fragment) => Array.from(fragment.getClientRects()))
+				.filter((rect) => rect.width > 0 && rect.height > 0);
+			const visible = rects.some((rect) => rect.right > 0 && rect.left < win.innerWidth &&
+				rect.bottom > 0 && rect.top < win.innerHeight);
+			const first = rects[0];
+			if (!visible && first) direction = relativeDirection(
+				{ x: first.left, y: first.top, w: first.width, h: first.height },
+				{ x: 0, y: 0, w: win.innerWidth, h: win.innerHeight },
+			);
+		}
+		if (pin.getAttribute("data-hpp-linked-highlight-direction") === direction) return;
+		if (direction) pin.setAttribute("data-hpp-linked-highlight-direction", direction);
+		else pin.removeAttribute("data-hpp-linked-highlight-direction");
+		const icons: Record<Direction, IconName> = {
+			above: "arrow-up", below: "arrow-down", left: "arrow-left", right: "arrow-right",
+		};
+		setIcon(pin, direction ? icons[direction] : "sticky-note");
 	}
 
 	public refreshNoteAnchorTint(): void {
@@ -1025,13 +1093,13 @@ export class HtmlPlusPlusView extends EditableFileView {
 		if (style.textContent !== rules) style.textContent = rules;
 	}
 
-	private openNativeNote(id: string): void {
+	private openNativeNote(id: string, flash = true): void {
 		const host = this.nativeNoteById(id);
 		if (!host) {
 			new Notice("The selected note is no longer available.");
 			return;
 		}
-		this.setNativeNoteCollapsed(host, false);
+		this.setNativeNoteCollapsed(host, false, flash);
 	}
 
 	/** Note links open the note itself, not the text it is attached to; standalone notes have no such text. */
@@ -1040,8 +1108,9 @@ export class HtmlPlusPlusView extends EditableFileView {
 			new Notice("The linked note is no longer available.");
 			return;
 		}
-		this.openNativeNote(note.id);
+		this.openNativeNote(note.id, false);
 		(note.panel ?? note.host).scrollIntoView({ block: "center", inline: "nearest" });
+		this.flashHighlightForNote(note.host);
 	}
 
 	private nativeNoteColor(id: string): HighlightColorName | null {
@@ -1107,7 +1176,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 		);
 	}
 
-	private setNativeNoteCollapsed(host: HTMLElement, collapsed: boolean): void {
+	private setNativeNoteCollapsed(host: HTMLElement, collapsed: boolean, flash = true): void {
 		const panel = host.shadowRoot?.querySelector<HTMLElement>(".note");
 		if (!panel) return;
 		panel.classList.toggle("note-collapsed", collapsed);
@@ -1116,6 +1185,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 			this.reflowNativeNotes?.();
 			this.constrainNoteToReach(host);
 			host.shadowRoot?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
+			if (flash) this.flashHighlightForNote(host);
 		} else if (host.dataset.noteId) {
 			this.notePins.get(host.dataset.noteId)?.focus({ preventScroll: true });
 		}
@@ -1319,7 +1389,32 @@ export class HtmlPlusPlusView extends EditableFileView {
 		header.tabIndex = 0;
 		header.setAttribute("role", "button");
 		header.setAttribute("aria-label", "Move or collapse note");
-		header.title = "Enter: open or close; arrows: move; M: reattach; Delete: remove; Escape: close";
+		setTooltip(header, this.nativeNotePreview(host));
+		if (!panel.querySelector(".hpp-show-linked-highlight") && (host.dataset.hppHighlightId || this.highlightForNote(host))) {
+			// Snapshot realms do not inherit Obsidian's DOM creation helpers.
+			const showHighlight = this.contentEl.createEl("button", {
+				cls: "hpp-show-linked-highlight", text: "Show linked highlight", attr: { type: "button" },
+			});
+			panel.append(showHighlight);
+			showHighlight.addEventListener("mousedown", (event) => event.stopPropagation());
+			showHighlight.addEventListener("click", (event) => {
+				event.stopPropagation();
+				const highlight = this.highlightForNote(host);
+				if (!highlight || !this.textIndex) {
+					new Notice("The linked highlight is no longer available.");
+					return;
+				}
+				const target = resolveSubpathRange(this.textIndex,
+					buildAnnotationSubpath({ type: "highlight", id: highlight.dataset.singlefileHighlightId! }),
+					host.ownerDocument.body);
+				if (!target) {
+					new Notice("The linked highlight is no longer available.");
+					return;
+				}
+				this.scrollAndFlash(target.range, isColorName(target.color) ? target.color : DEFAULT_COLOR,
+					true, undefined, LINKED_FLASH_DURATION);
+			});
+		}
 		header.addEventListener("keydown", (event) => {
 			if (event.composedPath()[0] !== header || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
 			if (this.notePlacement?.doc === host.ownerDocument) return;
@@ -2152,6 +2247,99 @@ export class HtmlPlusPlusView extends EditableFileView {
 			notes.find((host) => valid(host) && !host.dataset.hppHighlightId && refs.includes(host.dataset.noteId ?? "")) ?? null;
 	}
 
+	private nativeNotePreview(host: HTMLElement): string {
+		return host.shadowRoot?.querySelector<HTMLTextAreaElement>("textarea")?.value.trim().replace(/\s+/g, " ").slice(0, 160) ||
+			`Note ${host.dataset.noteId ?? ""}`;
+	}
+
+	private highlightForNote(host: HTMLElement): HTMLElement | undefined {
+		const doc = host.ownerDocument;
+		const noteId = host.dataset.noteId;
+		if (!noteId) return;
+		return Array.from(doc.querySelectorAll<HTMLElement>(".single-file-highlight[data-singlefile-highlight-id]"))
+			.filter((candidate) => host.dataset.hppHighlightId
+				? candidate.dataset.singlefileHighlightId === host.dataset.hppHighlightId
+				: splitNativeNoteRefs(candidate.getAttribute("data-single-file-note-refs") ?? "").includes(noteId))
+			.find((candidate) => this.findNativeNoteForHighlight(candidate) === host);
+	}
+
+	private flashHighlightForNote(host: HTMLElement, navigate = true): void {
+		const setting = this.plugin.settings.noteHighlightFlash ?? "both";
+		const index = this.textIndex;
+		const doc = host.ownerDocument;
+		if (!index || !this.toolbarState.annotationsVisible) return;
+		const element = this.highlightForNote(host);
+		const id = element?.dataset.singlefileHighlightId;
+		if (!id) return;
+		if (navigate) this.fitLinkedNoteAndHighlight(host, element, "note");
+		if (setting !== "highlight" && setting !== "both") return;
+		const target = resolveSubpathRange(index, buildAnnotationSubpath({ type: "highlight", id }), doc.body);
+		if (target) {
+			this.linkedHighlightFlash = { path: this.file?.path ?? "", id, until: Date.now() + LINKED_FLASH_DURATION };
+			this.scrollAndFlash(target.range, isColorName(target.color) ? target.color : DEFAULT_COLOR,
+				false, undefined, LINKED_FLASH_DURATION);
+		}
+	}
+
+	private flashLinkedNote(element: HTMLElement, navigate = true): void {
+		const setting = this.plugin.settings.noteHighlightFlash ?? "both";
+		if (!this.toolbarState.annotationsVisible) return;
+		const host = this.findNativeNoteForHighlight(element);
+		if (!host) return;
+		if (navigate) this.fitLinkedNoteAndHighlight(host, element, "highlight");
+		if (setting !== "note" && setting !== "both") return;
+		if (host.dataset.noteId) this.linkedNoteFlash = {
+			path: this.file?.path ?? "", id: host.dataset.noteId, until: Date.now() + LINKED_FLASH_DURATION,
+		};
+		this.animateLinkedNote(host, LINKED_FLASH_DURATION);
+	}
+
+	private animateLinkedNote(host: HTMLElement, duration: number): void {
+		this.updateNoteMargin();
+		const panel = host.shadowRoot?.querySelector<HTMLElement>(".note");
+		const target = panel?.classList.contains("note-collapsed") && host.dataset.noteId
+			? this.notePins.get(host.dataset.noteId) : panel;
+		const win = target?.ownerDocument.defaultView;
+		if (!target || !win || target.hidden || typeof target.animate !== "function") return;
+		if (this.noteMargin && target.parentElement === this.noteMargin) {
+			const margin = this.noteMargin;
+			const top = target.offsetTop;
+			const bottom = top + target.offsetHeight;
+			if (top < margin.scrollTop) margin.scrollTop = top;
+			else if (bottom > margin.scrollTop + margin.clientHeight) margin.scrollTop = bottom - margin.clientHeight;
+		}
+		this.noteFlashAnimation?.cancel();
+		const accent = targetHighlightColor(this.containerEl);
+		const reduced = win.matchMedia("(prefers-reduced-motion: reduce)").matches;
+		const end = reduced ? accent : "transparent";
+		this.noteFlashAnimation = target.animate(
+			[
+				{ outline: `4px solid ${accent}`, outlineOffset: "-4px", filter: "brightness(1.7)", offset: 0 },
+				{ outline: `4px solid ${accent}`, outlineOffset: "-4px", filter: "brightness(1.7)", offset: 0.6 },
+				{ outline: `4px solid ${end}`, outlineOffset: "-4px", filter: reduced ? "brightness(1.7)" : "none" },
+			],
+			{ duration, easing: "ease-out" },
+		);
+	}
+
+	private fitLinkedNoteAndHighlight(host: HTMLElement, element: HTMLElement, primary: "note" | "highlight"): void {
+		const doc = element.ownerDocument;
+		const win = doc.defaultView;
+		const panel = host.shadowRoot?.querySelector<HTMLElement>(".note");
+		if (!win || !panel) return;
+		const collapsed = panel.classList.contains("note-collapsed");
+		if (collapsed) {
+			this.updateNoteMargin();
+			return;
+		}
+		const noteTarget = panel;
+		const fragments = Array.from(doc.querySelectorAll<HTMLElement>(".single-file-highlight[data-singlefile-highlight-id]"))
+			.filter((fragment) => fragment.dataset.singlefileHighlightId === element.dataset.singlefileHighlightId);
+		const options = { behavior: "instant", block: "nearest", inline: "nearest" } as const;
+		const targets = primary === "note" ? [...fragments, noteTarget] : [noteTarget, ...fragments];
+		for (const target of targets) target.scrollIntoView(options);
+	}
+
 	private async addOrEditNativeNote(element: HTMLElement, highlightId: string): Promise<void> {
 		const existing = this.findNativeNoteForHighlight(element);
 		if (existing) {
@@ -2161,11 +2349,11 @@ export class HtmlPlusPlusView extends EditableFileView {
 				new Notice("HTML++ could not open the note attached to this highlight.");
 				return;
 			}
-			if (panel.classList.contains("note-collapsed")) {
-				panel.classList.remove("note-collapsed");
-				this.handleNoteControllerUpdate(element.ownerDocument);
+			if (panel.classList.contains("note-collapsed")) this.setNativeNoteCollapsed(existing, false);
+			else {
+				textarea.focus();
+				this.flashHighlightForNote(existing);
 			}
-			textarea.focus();
 			return;
 		}
 		let createdId = "";
@@ -2844,15 +3032,18 @@ export class HtmlPlusPlusView extends EditableFileView {
 	}
 
 	private handleHighlightShortcut(event: KeyboardEvent): boolean {
-		if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
-			isEditableEvent(event)) return false;
+		if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
 		const key = event.key.toLowerCase();
+		const editable = isEditableEvent(event);
+		if (key === "escape" && this.toolbarState.selectedHighlight &&
+			(!editable || (event.target as Element | null)?.closest?.(".hpp-selected-highlight"))) {
+			event.preventDefault();
+			event.stopPropagation();
+			this.clearSelectedHighlight();
+			return true;
+		}
+		if (editable) return false;
 		if (key === "escape") {
-			if (this.toolbarState.selectedHighlight) {
-				event.preventDefault();
-				this.clearSelectedHighlight();
-				return true;
-			}
 			if (this.selectionToolbarOpen) {
 				event.preventDefault();
 				this.setSelectionToolbarVisible(false);
@@ -3311,6 +3502,21 @@ export class HtmlPlusPlusView extends EditableFileView {
 		this.pendingScrollRestore = null;
 		if (scroll) win.scrollTo(scroll.x, scroll.y);
 		else this.navigateToPendingSubpath();
+		const setting = this.plugin.settings.noteHighlightFlash ?? "both";
+		const noteFlash = this.linkedNoteFlash;
+		if (this.toolbarState.annotationsVisible && (setting === "note" || setting === "both") &&
+			noteFlash && noteFlash.path === this.file.path && noteFlash.until > Date.now()) {
+			const host = this.nativeNoteById(noteFlash.id);
+			if (host) this.animateLinkedNote(host, noteFlash.until - Date.now());
+		}
+		const highlightFlash = this.linkedHighlightFlash;
+		if (this.toolbarState.annotationsVisible && (setting === "highlight" || setting === "both") &&
+			highlightFlash && highlightFlash.path === this.file.path && highlightFlash.until > Date.now()) {
+			const target = resolveSubpathRange(textIndex,
+				buildAnnotationSubpath({ type: "highlight", id: highlightFlash.id }), doc.body);
+			if (target) this.scrollAndFlash(target.range, isColorName(target.color) ? target.color : DEFAULT_COLOR,
+				false, undefined, highlightFlash.until - Date.now());
+		}
 		frame.setAttribute("data-commons-searchable", "html");
 		if (this.findBarOpen && this.nativeFindBar?.input.value.trim()) {
 			this.runNativeFind(this.nativeFindBar.input.value, false);
@@ -3385,13 +3591,15 @@ export class HtmlPlusPlusView extends EditableFileView {
 			".note header { display: block !important; position: relative; min-height: 2em; background: var(--background-secondary, #eee) !important; color: var(--text-normal, #222) !important; border-bottom: 1px solid var(--background-modifier-border, #888); cursor: grab; }",
 			`.note .note-anchor, .note .note-remove { display: block !important; filter: ${iconFilter}; opacity: .7; }`,
 			".note .note-anchor:focus-visible, .note .note-remove:focus-visible, .note header:focus-visible { outline: 2px solid var(--interactive-accent, currentColor); outline-offset: 1px; }",
-			".note .note-resize { display: block !important; border-right: 2px solid var(--text-muted, currentColor); border-bottom: 2px solid var(--text-muted, currentColor); }",
+			".note .note-resize { display: block !important; right: 2px; bottom: 2px; color: var(--text-normal, #222); background: linear-gradient(135deg, transparent 62%, currentColor 62% 69%, transparent 69% 78%, currentColor 78% 85%, transparent 85%); opacity: .5; }",
 			".note blockquote { background: transparent !important; color: inherit !important; font: inherit; margin: 0; }",
 			".note textarea { background: transparent !important; color: inherit !important; border: 0; box-sizing: border-box; font: inherit; width: 12em; min-height: 5em; max-width: 100%; }",
 			".note.note-collapsed { height: auto !important; min-height: 0 !important; max-height: none !important; }",
 			".note.note-collapsed blockquote { height: 0 !important; min-height: 0 !important; visibility: hidden !important; overflow: hidden !important; }",
 			".note.note-collapsed textarea { visibility: hidden !important; }",
 			".note.note-collapsed .note-resize { display: none !important; }",
+			".note .hpp-show-linked-highlight { align-self: flex-start; margin-top: .5em; padding: .2em .5em; font: inherit; color: var(--text-normal, #222); background: var(--interactive-normal, #ddd); border: 1px solid var(--background-modifier-border, #888); border-radius: 4px; cursor: pointer; }",
+			".note.note-collapsed .hpp-show-linked-highlight { display: none !important; }",
 			":host([data-hpp-annotations-hidden]) .note, :host([data-hpp-note-in-margin]) .note { display: none !important; }",
 		].join("\n");
 	}
@@ -3757,10 +3965,15 @@ export class HtmlPlusPlusView extends EditableFileView {
 			this.revealNativeNote(target.note);
 			return;
 		}
-		this.scrollAndFlash(target.range, isColorName(target.color) ? target.color : DEFAULT_COLOR);
+		const element = annotation.type === "highlight"
+			? Array.from(this.frame?.contentDocument?.querySelectorAll<HTMLElement>(".single-file-highlight[data-singlefile-highlight-id]") ?? [])
+				.find((candidate) => candidate.dataset.singlefileHighlightId === annotation.id)
+			: undefined;
+		this.scrollAndFlash(target.range, isColorName(target.color) ? target.color : DEFAULT_COLOR, true,
+			element ? () => this.flashLinkedNote(element) : undefined);
 	}
 
-	private scrollAndFlash(range: Range, color: HighlightColorName): void {
+	private scrollAndFlash(range: Range, color: HighlightColorName, scroll = true, afterScroll?: () => void, duration = FLASH_DURATION): void {
 		const start = range.startContainer;
 		const node = start.nodeType === Node.ELEMENT_NODE ? start.childNodes[range.startOffset] ?? start : start;
 		const target = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
@@ -3789,6 +4002,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 		const flash = (): void => {
 			cleanup();
 			if (this.frame?.contentDocument !== doc || !range.startContainer.isConnected) return;
+			afterScroll?.();
 			this.installFrameStyles(doc);
 			const highlightName = `hpp-flash-${color}`;
 			if (!this.setHighlight(highlightName, [range], 1)) {
@@ -3799,7 +4013,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 			if (typeof root.animate === "function" && !timerWindow.matchMedia("(prefers-reduced-motion: reduce)").matches) {
 				this.flashAnimation = root.animate(
 					[{ "--hpp-navigation-flash-opacity": "0.55" }, { "--hpp-navigation-flash-opacity": "0" }],
-					{ duration: FLASH_DURATION, easing: "ease-out", fill: "forwards" },
+					{ duration, easing: "ease-out", fill: "forwards" },
 				);
 			}
 			this.cancelFlashTimer = setTimeoutIn(timerWindow, () => {
@@ -3807,7 +4021,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 				this.setHighlight(highlightName, []);
 				this.flashAnimation?.cancel();
 				this.flashAnimation = null;
-			}, FLASH_DURATION);
+			}, duration);
 		};
 		const onScroll = (): void => {
 			cancelSettle?.();
@@ -3816,7 +4030,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 		this.cancelPendingFlash = cleanup;
 		doc.addEventListener("scroll", onScroll, true);
 		onScroll();
-		target?.scrollIntoView({ block: "center", behavior: "smooth" });
+		if (scroll) target?.scrollIntoView({ block: "center", behavior: "smooth" });
 	}
 
 	private refreshBacklinks(): void {
@@ -4050,10 +4264,15 @@ export class HtmlPlusPlusView extends EditableFileView {
 		this.cancelFlashTimer = null;
 		this.flashAnimation?.cancel();
 		this.flashAnimation = null;
+		this.noteFlashAnimation?.cancel();
+		this.noteFlashAnimation = null;
 		for (const cleanup of this.frameCleanups.splice(0)) cleanup();
 	}
 
 	private clearFrame(): void {
+		this.hoveredNotePin = null;
+		this.linkedNoteFlash = null;
+		this.linkedHighlightFlash = null;
 		this.clearCleanupPreview();
 		this.closeFindBar(false);
 		if (this.nativeFindBar) {

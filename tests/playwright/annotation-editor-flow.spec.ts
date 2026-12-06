@@ -45,6 +45,9 @@ declare global {
 			zoomPercent(): number;
 			setGreenLabel(label: string): void;
 			setNoteTint(enabled: boolean): void;
+			setNoteFlash(mode: string): void;
+			navigateHighlight(id: string): void;
+			navigateNote(id: string): void;
 		};
 	}
 }
@@ -102,6 +105,17 @@ const bundle = buildSync({
 				setNoteTint(enabled) {
 					state.view.plugin.settings.tintOpenNoteAnchor = enabled;
 					state.view.refreshNoteAnchorTint();
+				},
+				setNoteFlash(mode) { state.view.plugin.settings.noteHighlightFlash = mode; },
+				navigateHighlight(id) {
+					state.view.frameReady = true;
+					state.view.pendingSubpath = "#hl=" + id;
+					HtmlPlusPlusView.prototype.navigateToPendingSubpath.call(state.view);
+				},
+				navigateNote(id) {
+					state.view.frameReady = true;
+					state.view.pendingSubpath = "#note=" + id;
+					HtmlPlusPlusView.prototype.navigateToPendingSubpath.call(state.view);
 				},
 				setNoteTheme(dark) {
 					document.body.classList.toggle("theme-dark", dark);
@@ -1439,6 +1453,26 @@ test("saved-mark popup stays selected and fits in the leaf", async ({ page }, te
 	}
 });
 
+for (const editable of [false, true]) {
+test(`Escape dismisses highlight actions from the snapshot and toolbar${editable ? " inside editable page content" : ""}`, async ({ page }) => {
+	const source = `<html><head></head><body><article contenteditable="${editable}"><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">Selected text</span></article></body></html>`;
+	await mountHighlightFixture(page, source);
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	const mark = frame.locator('[data-singlefile-highlight-id="1"]');
+	const popup = page.locator(".hpp-saved-highlight-actions");
+	await mark.click();
+	await expect(popup).toBeVisible();
+	await mark.press("Escape");
+	await expect(popup).toBeHidden();
+	await expect(frame.locator(".hpp-selected-highlight, [data-hpp-selected-region]")).toHaveCount(0);
+	await mark.click();
+	await page.getByRole("button", { name: "Copy destination", exact: true }).focus();
+	await page.keyboard.press("Escape");
+	await expect(popup).toBeHidden();
+	expect(await page.evaluate(() => window.htmlEditorFlow.source)).toBe(source);
+});
+}
+
 test("Delete and Backspace remove the whole selected highlight and undo restores it", async ({ page }) => {
 	const source = '<html><head></head><body><p><span class="single-file-highlight single-file-highlight-pink" data-singlefile-highlight-id="7">first</span> <span class="single-file-highlight single-file-highlight-pink" data-singlefile-highlight-id="7">second</span></p></body></html>';
 	await mountHighlightFixture(page, source);
@@ -1465,6 +1499,8 @@ test("collapsed notes appear as keyboard-accessible margin pins", async ({ page 
 	await header.press("Enter");
 	const pin = page.getByRole("button", { name: "Open note 1" });
 	await expect(pin).toBeVisible();
+	await expect(pin).not.toHaveAttribute("title");
+	await expect(pin).toHaveAttribute("aria-description", "Note 1");
 	await expect(pin).toHaveCSS("background-color", "rgb(255, 255, 124)");
 	await expect(pin).toHaveCSS("color", "rgb(0, 0, 0)");
 	await pin.hover();
@@ -2050,6 +2086,523 @@ test("a moved note remains linked only to its original highlight", async ({ page
 	await frame.locator('[data-singlefile-highlight-id="1"]').click();
 	await expect(page.getByRole("button", { name: "Open note", exact: true })).toBeVisible();
 });
+
+for (const mode of ["none", "highlight", "note", "both"] as const) {
+	test(`linked highlight and open or collapsed note flash according to ${mode}`, async ({ page }) => {
+		await page.emulateMedia({ reducedMotion: "reduce" });
+		const source = '<html><head><style>body{margin:0}article{margin-left:280px;width:280px}</style></head><body><article><p><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">Linked text</span></p><p><span class="single-file-highlight single-file-highlight-blue" data-singlefile-highlight-id="2">Unlinked text</span></p></article></body></html>';
+		await mountHighlightFixture(page, source);
+		const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+		const mark = frame.locator('[data-singlefile-highlight-id="1"]');
+		await mark.click();
+		await page.getByRole("button", { name: "Add note", exact: true }).click();
+		const panel = frame.locator("single-file-note .note");
+		await expect(panel).toBeVisible();
+		await page.evaluate((value) => window.htmlEditorFlow.setNoteFlash(value), mode);
+		await page.mouse.move(0, 0);
+		await page.waitForTimeout(2100);
+		const before = await panel.screenshot({ animations: "allow" });
+		await mark.click();
+		const noteFlashes = mode === "note" || mode === "both";
+		expect(await panel.evaluate((element) => element.getAnimations().length > 0)).toBe(noteFlashes);
+		if (noteFlashes) expect((await panel.screenshot({ animations: "allow" })).equals(before)).toBe(false);
+		await page.waitForTimeout(2100);
+		await frame.getByRole("button", { name: "Move or collapse note" }).click();
+		const pin = page.getByRole("button", { name: "Open note 1", exact: true });
+		await expect(pin).toBeVisible();
+		const pinBefore = await pin.screenshot({ animations: "allow" });
+		await page.evaluate(() => window.htmlEditorFlow.navigateHighlight("1"));
+		await expect.poll(() => frame.locator("html").evaluate((root) => {
+			const registry = root.ownerDocument.defaultView!.CSS.highlights as HighlightRegistry & { has(name: string): boolean };
+			return registry.has("hpp-flash-green");
+		})).toBe(true);
+		expect(await pin.evaluate((element) => element.getAnimations().length > 0)).toBe(noteFlashes);
+		if (noteFlashes) expect((await pin.screenshot({ animations: "allow" })).equals(pinBefore)).toBe(false);
+		await page.waitForTimeout(2100);
+		await pin.click();
+		const highlightFlashes = mode === "highlight" || mode === "both";
+		await page.waitForTimeout(150);
+		expect(await frame.locator("html").evaluate((root) => {
+			const registry = root.ownerDocument.defaultView!.CSS.highlights as HighlightRegistry & { has(name: string): boolean };
+			return registry.has("hpp-flash-green");
+		})).toBe(highlightFlashes);
+		await page.waitForTimeout(2100);
+		await frame.locator('[data-singlefile-highlight-id="2"]').click();
+		expect(await panel.evaluate((element) => element.getAnimations().length)).toBe(0);
+	});
+}
+
+async function mountDistantLinkedNote(page: Page): Promise<void> {
+	const source = '<html><head><style>body{margin:0;height:2400px}#distant{position:absolute;top:1800px}</style></head><body><p><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">Linked text</span></p><p id="distant">Distant anchor</p></body></html>';
+	await mountHighlightFixture(page, source);
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	await frame.locator('[data-singlefile-highlight-id="1"]').click();
+	await page.getByRole("button", { name: "Add note", exact: true }).click();
+	await expect(frame.locator("single-file-note textarea")).toBeVisible();
+	await page.evaluate(async () => {
+		await window.htmlEditorFlow.saveNote("A helpful note preview with more text");
+		const doc = new DOMParser().parseFromString(window.htmlEditorFlow.source, "text/html");
+		doc.querySelector('[data-singlefile-highlight-id="1"]')!.removeAttribute("data-single-file-note-refs");
+		doc.querySelector("#distant")!.setAttribute("data-single-file-note-refs", "1");
+		const host = doc.querySelector("single-file-note")!;
+		host.setAttribute("data-note-offset-x", "20");
+		host.setAttribute("data-note-offset-y", "0");
+		host.querySelector<HTMLTemplateElement>("template")!.content.querySelector(".note")!.classList.add("note-collapsed");
+		window.htmlEditorFlow.setExternalSource(doc.documentElement.outerHTML);
+		await window.htmlEditorFlow.refresh();
+	});
+	await expect(page.getByRole("button", { name: "Open note 1", exact: true })).toBeVisible();
+}
+
+for (const { direction, x, y, icon } of [
+	{ direction: "above", x: 560, y: 100, icon: "arrow-up" },
+	{ direction: "below", x: 560, y: 2100, icon: "arrow-down" },
+	{ direction: "left", x: 40, y: 1100, icon: "arrow-left" },
+	{ direction: "right", x: 1600, y: 1100, icon: "arrow-right" },
+]) {
+test(`hovering a note pin indicates its linked highlight is ${direction} without navigating`, async ({ page }, testInfo) => {
+	await mountDistantLinkedNote(page);
+	if (direction === "above") await page.evaluate(() => window.htmlEditorFlow.setNoteFlash("none"));
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	await frame.locator('[data-singlefile-highlight-id="1"]').evaluate((element, position) => {
+		const doc = element.ownerDocument;
+		doc.body.style.width = "2400px";
+		const parent = element.parentElement!;
+		parent.style.cssText = `position:absolute;left:${position.x}px;top:${position.y}px;margin:0`;
+		doc.defaultView!.scrollTo(500, 900);
+	}, { x, y });
+	const pin = page.getByRole("button", { name: "Open note 1", exact: true });
+	await page.mouse.move(700, 450);
+	const before = await pin.screenshot({ animations: "allow" });
+	const state = await page.evaluate(() => ({ source: window.htmlEditorFlow.source, writes: window.htmlEditorFlow.writes() }));
+	const scroll = await frame.locator("html").evaluate((root) => ({ x: root.ownerDocument.defaultView!.scrollX, y: root.ownerDocument.defaultView!.scrollY }));
+	await pin.hover();
+	await expect(pin).toHaveAttribute("data-hpp-linked-highlight-direction", direction);
+	await expect(pin).toHaveAttribute("data-icon", icon);
+	expect((await pin.screenshot({ animations: "allow" })).equals(before)).toBe(false);
+	expect(await frame.locator("html").evaluate((root) => ({ x: root.ownerDocument.defaultView!.scrollX, y: root.ownerDocument.defaultView!.scrollY }))).toEqual(scroll);
+	expect(await page.evaluate(() => ({ source: window.htmlEditorFlow.source, writes: window.htmlEditorFlow.writes() }))).toEqual(state);
+	await page.screenshot({ path: testInfo.outputPath("offscreen-highlight-direction.png"), animations: "allow" });
+	await frame.locator('[data-singlefile-highlight-id="1"]').evaluate((element) => element.ownerDocument.defaultView!.scrollTo(0, 0));
+	const newDirection = x > 600 ? "right" : y > 682 ? "below" : undefined;
+	if (newDirection) await expect(pin).toHaveAttribute("data-hpp-linked-highlight-direction", newDirection);
+	else await expect(pin).not.toHaveAttribute("data-hpp-linked-highlight-direction");
+	await page.mouse.move(700, 450);
+	await expect(pin).not.toHaveAttribute("data-hpp-linked-highlight-direction");
+	await expect(pin).toHaveAttribute("data-icon", "sticky-note");
+	await pin.focus();
+	await expect(pin).not.toHaveAttribute("data-hpp-linked-highlight-direction");
+	await expect(pin).toHaveAttribute("data-icon", "sticky-note");
+});
+}
+
+test("an unhovered focused pin keeps its note icon even after hover ends", async ({ page }) => {
+	await mountDistantLinkedNote(page);
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollTo(0, 900));
+	const pin = page.getByRole("button", { name: "Open note 1", exact: true });
+	await page.mouse.move(700, 450);
+	await pin.focus();
+	await expect(pin).toBeFocused();
+	await expect(pin).not.toHaveAttribute("data-hpp-linked-highlight-direction");
+	await expect(pin).toHaveAttribute("data-icon", "sticky-note");
+	await pin.hover();
+	await expect(pin).toHaveAttribute("data-hpp-linked-highlight-direction", "above");
+	await page.mouse.move(700, 450);
+	await expect(pin).toBeFocused();
+	await expect(pin).not.toHaveAttribute("data-hpp-linked-highlight-direction");
+	await expect(pin).toHaveAttribute("data-icon", "sticky-note");
+});
+
+test("a visible linked highlight fragment keeps the normal pin icon and the margin has no tooltip", async ({ page }) => {
+	await mountDistantLinkedNote(page);
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	await frame.locator('[data-singlefile-highlight-id="1"]').evaluate((element) => {
+		const clone = element.cloneNode(true) as HTMLElement;
+		element.parentElement!.style.cssText = "position:absolute;top:2000px";
+		clone.style.cssText = "position:absolute;top:100px;left:40px";
+		element.ownerDocument.body.append(clone);
+	});
+	const pin = page.getByRole("button", { name: "Open note 1", exact: true });
+	await pin.hover();
+	await expect(pin).not.toHaveAttribute("data-hpp-linked-highlight-direction");
+	await expect(pin).toHaveAttribute("data-icon", "sticky-note");
+	const margin = page.locator(".hpp-note-margin");
+	await expect(margin).not.toHaveAttribute("aria-label");
+	await expect(margin).not.toHaveAttribute("title");
+	await expect(margin).not.toHaveAttribute("aria-description");
+});
+
+for (const { width, zoom, dark } of [{ width: 600, zoom: 100, dark: false }, { width: 320, zoom: 130, dark: true }]) {
+test(`off-screen note pins follow note position rather than creation order and never overlap at ${width}px and ${zoom}% zoom`, async ({ page }, testInfo) => {
+	await page.setViewportSize({ width, height: 720 });
+	const source = `<html><head><style>body{margin:0;height:2800px}p{position:absolute;margin:0}#above{top:100px}#below{top:2200px}#below2{top:2300px}#marks{top:1000px}</style></head><body><p id="above">Above</p><p id="below">Below</p><p id="below2">Below again</p><p id="marks">${[1, 2, 3, 4].map((id) => `<span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="${id}">Linked ${id}</span>`).join(" ")}</p></body></html>`;
+	await mountHighlightFixture(page, source);
+	await page.evaluate((value) => window.htmlEditorFlow.setNoteTheme(value), dark);
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	for (const id of [4, 3, 2, 1]) {
+		await frame.locator(`[data-singlefile-highlight-id="${id}"]`).click();
+		await page.getByRole("button", { name: "Add note", exact: true }).click();
+		await expect(frame.locator("single-file-note")).toHaveCount(5 - id);
+		await frame.locator("single-file-note").last().locator("header").press("Enter");
+		await expect(page.getByRole("button", { name: `Open note ${5 - id}`, exact: true })).toBeVisible();
+	}
+	await page.evaluate(async () => {
+		const doc = new DOMParser().parseFromString(window.htmlEditorFlow.source, "text/html");
+		doc.querySelectorAll("[data-single-file-note-refs]").forEach((element) => element.removeAttribute("data-single-file-note-refs"));
+		doc.querySelector("#above")!.setAttribute("data-single-file-note-refs", "3");
+		doc.querySelector("#below")!.setAttribute("data-single-file-note-refs", "1 2");
+		doc.querySelector("#below2")!.setAttribute("data-single-file-note-refs", "4");
+		for (const host of Array.from(doc.querySelectorAll<HTMLElement>("single-file-note"))) {
+			host.dataset.noteOffsetX = "20";
+			host.dataset.noteOffsetY = host.dataset.noteId === "2" ? "-2100" : "0";
+		}
+		window.htmlEditorFlow.setExternalSource(doc.documentElement.outerHTML);
+		await window.htmlEditorFlow.refresh();
+	});
+	await expect(frame.locator('single-file-note[data-note-id="2"]')).toHaveAttribute("data-note-offset-y", "-2100");
+	await page.evaluate((value) => window.htmlEditorFlow.setZoom(value), zoom);
+	await frame.locator("html").evaluate((root, value) => root.ownerDocument.defaultView!.scrollTo(0, 900 * value / 100), zoom);
+	await expect(frame.locator('[data-singlefile-highlight-id="1"]')).toBeInViewport();
+	const bounds = await page.locator("iframe:not(.hpp-frame-pending)").boundingBox();
+	await expect.poll(() => page.getByRole("button", { name: "Open note 2", exact: true }).boundingBox().then((rect) => rect!.y))
+		.toBeLessThan(bounds!.y + 60);
+	await expect.poll(() => page.getByRole("button", { name: "Open note 3", exact: true }).boundingBox().then((rect) => rect!.y))
+		.toBeLessThan(bounds!.y + 60);
+	const pins = await page.locator(".hpp-note-pin").evaluateAll((elements) => elements.map((element) => ({
+		id: element.getAttribute("aria-label"), top: element.getBoundingClientRect().top, bottom: element.getBoundingClientRect().bottom,
+	})).sort((a, b) => a.top - b.top));
+	expect(pins.slice(0, 2).map(({ id }) => id)).toEqual(["Open note 2", "Open note 3"]);
+	expect(pins.slice(2).map(({ id }) => id)).toEqual(["Open note 1", "Open note 4"]);
+	expect(pins[2].top).toBeGreaterThan(bounds!.y + bounds!.height - 64);
+	for (let index = 1; index < pins.length; index++) expect(pins[index].top).toBeGreaterThanOrEqual(pins[index - 1].bottom + 3);
+	for (const id of [1, 2, 3, 4]) {
+		await frame.locator(`[data-singlefile-highlight-id="${id}"]`).click();
+		const pin = page.getByRole("button", { name: `Open note ${5 - id}`, exact: true });
+		expect(await pin.evaluate((element) => element.getAnimations().length)).toBeGreaterThan(0);
+		expect(await pin.evaluate((element) => {
+			const rect = element.getBoundingClientRect();
+			return element.ownerDocument.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)?.closest(".hpp-note-pin") === element;
+		})).toBe(true);
+	}
+	await page.screenshot({ path: testInfo.outputPath("ordered-margin-pins.png"), animations: "allow" });
+});
+}
+
+test("crowded note margins scroll a flashing pin into view without scrolling the snapshot", async ({ page }, testInfo) => {
+	const source = `<html><head><style>body{margin:0;height:2400px}</style></head><body><p>${Array.from({ length: 32 }, (_, index) => `<span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="${index + 1}">Link ${index + 1}</span>`).join(" ")}</p></body></html>`;
+	await mountHighlightFixture(page, source);
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	await frame.locator('[data-singlefile-highlight-id="1"]').click();
+	await page.getByRole("button", { name: "Add note", exact: true }).click();
+	await expect(frame.locator("single-file-note textarea")).toBeVisible();
+	await page.evaluate(async () => {
+		const doc = new DOMParser().parseFromString(window.htmlEditorFlow.source, "text/html");
+		const original = doc.querySelector<HTMLElement>("single-file-note")!;
+		doc.querySelectorAll("[data-single-file-note-refs]").forEach((element) => element.removeAttribute("data-single-file-note-refs"));
+		const ids = Array.from({ length: 32 }, (_, index) => String(index + 1));
+		doc.documentElement.setAttribute("data-single-file-note-refs", ids.join(" "));
+		for (const id of ids) {
+			const host = original.cloneNode(true) as HTMLElement;
+			host.dataset.noteId = id;
+			host.dataset.hppHighlightId = id;
+			delete host.dataset.noteOffsetX;
+			delete host.dataset.noteOffsetY;
+			const shadow = host.querySelector<HTMLTemplateElement>("template")!.content;
+			shadow.querySelector(".note")!.classList.add("note-collapsed");
+			shadow.querySelector("blockquote")!.setAttribute("cite",
+				`https://www.w3.org/TR/annotation-model/#selector(type=CssSelector,value=[data-single-file-note-refs~="${id}"])`);
+			doc.body.append(host);
+		}
+		original.remove();
+		window.htmlEditorFlow.setExternalSource(doc.documentElement.outerHTML);
+		await window.htmlEditorFlow.refresh();
+	});
+	await expect(page.locator(".hpp-note-pin")).toHaveCount(32);
+	await expect(page.locator(".hpp-note-margin")).toHaveClass(/hpp-note-margin-scrollable/);
+	await page.mouse.move(700, 450);
+	await page.waitForTimeout(2100);
+	const scroll = await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollY);
+	await frame.locator('[data-singlefile-highlight-id="32"]').click();
+	const pin = page.getByRole("button", { name: "Open note 32", exact: true });
+	await expect(pin).toBeInViewport();
+	expect(await pin.evaluate((element) => {
+		const rect = element.getBoundingClientRect();
+		return element.ownerDocument.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)?.closest(".hpp-note-pin") === element;
+	})).toBe(true);
+	expect(await pin.evaluate((element) => element.getAnimations().length)).toBeGreaterThan(0);
+	expect(await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollY)).toBe(scroll);
+	const positions = await page.locator(".hpp-note-pin").evaluateAll((elements) =>
+		elements.map((element) => ({ top: (element as HTMLElement).offsetTop, height: (element as HTMLElement).offsetHeight }))
+			.sort((a, b) => a.top - b.top));
+	for (let index = 1; index < positions.length; index++) expect(positions[index].top).toBeGreaterThanOrEqual(positions[index - 1].top + positions[index - 1].height + 3);
+	await page.screenshot({ path: testInfo.outputPath("scrollable-margin.png"), animations: "allow" });
+});
+
+test("distant linked margin pins flash on every click and survive snapshot replacement", async ({ page }, testInfo) => {
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await mountDistantLinkedNote(page);
+	await page.mouse.move(0, 0);
+	await page.waitForTimeout(2100);
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	const pin = page.getByRole("button", { name: "Open note 1", exact: true });
+	const before = await pin.screenshot({ animations: "allow" });
+	for (let count = 0; count < 3; count++) {
+		await frame.locator('[data-singlefile-highlight-id="1"]').click();
+		expect(await pin.evaluate((element) => element.getAnimations().length)).toBeGreaterThan(0);
+		await page.waitForTimeout(250);
+	}
+	await page.mouse.move(700, 450);
+	await frame.locator("html").evaluate((root) => root.setAttribute("data-test-frame", "original"));
+	await page.evaluate(async () => {
+		await window.htmlEditorFlow.saveNote("An updated note preview with more text");
+	});
+	await expect(frame.locator("html")).not.toHaveAttribute("data-test-frame", "original");
+	await expect(frame.locator("single-file-note textarea")).toHaveValue("An updated note preview with more text");
+	await expect(pin).toBeVisible();
+	await page.waitForTimeout(1200);
+	expect(await pin.evaluate((element) => element.getAnimations().length)).toBeGreaterThan(0);
+	expect((await pin.screenshot({ animations: "allow" })).equals(before)).toBe(false);
+	await page.screenshot({ path: testInfo.outputPath("linked-pin-flash.png"), animations: "allow" });
+});
+
+for (const mode of ["none", "highlight", "note", "both"] as const) {
+test(`hover previews linked notes without scrolling or writing in ${mode} mode`, async ({ page }) => {
+	await mountDistantLinkedNote(page);
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	const pin = page.getByRole("button", { name: "Open note 1", exact: true });
+	await expect(pin).toHaveAttribute("aria-description", "A helpful note preview with more text");
+	await page.evaluate((value) => window.htmlEditorFlow.setNoteFlash(value), mode);
+	await page.mouse.move(0, 0);
+	await page.waitForTimeout(2100);
+	const baseline = await page.evaluate(() => ({ source: window.htmlEditorFlow.source, writes: window.htmlEditorFlow.writes() }));
+	const scroll = await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollY);
+	await frame.locator('[data-singlefile-highlight-id="1"]').hover();
+	expect(await pin.evaluate((element) => element.getAnimations().length > 0)).toBe(mode === "note" || mode === "both");
+	await pin.hover();
+	await page.waitForTimeout(150);
+	expect(await frame.locator("html").evaluate((root) => {
+		const registry = root.ownerDocument.defaultView!.CSS.highlights as HighlightRegistry & { has(name: string): boolean };
+		return registry.has("hpp-flash-green");
+	})).toBe(mode === "highlight" || mode === "both");
+	expect(await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollY)).toBe(scroll);
+	expect(await page.evaluate(() => ({ source: window.htmlEditorFlow.source, writes: window.htmlEditorFlow.writes() }))).toEqual(baseline);
+});
+}
+
+test("opening a distant margin note retains highlight feedback after saving and offers a return jump", async ({ page }, testInfo) => {
+	await mountDistantLinkedNote(page);
+	const writes = await page.evaluate(() => window.htmlEditorFlow.writes());
+	await page.getByRole("button", { name: "Open note 1", exact: true }).click();
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	await expect(frame.locator("single-file-note textarea")).toBeVisible();
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.writes())).toBeGreaterThan(writes);
+	await page.mouse.move(700, 450);
+	await frame.locator("html").evaluate((root) => root.setAttribute("data-test-frame", "original"));
+	await page.evaluate(async () => {
+		await window.htmlEditorFlow.saveNote("An updated note preview with more text");
+	});
+	await expect(frame.locator("html")).not.toHaveAttribute("data-test-frame", "original");
+	await expect(frame.locator("single-file-note textarea")).toHaveValue("An updated note preview with more text");
+	await page.waitForTimeout(800);
+	await expect.poll(() => frame.locator("html").evaluate((root) => {
+		const registry = root.ownerDocument.defaultView!.CSS.highlights as HighlightRegistry & { has(name: string): boolean };
+		return registry.has("hpp-flash-green");
+	})).toBe(true);
+	const button = frame.getByRole("button", { name: "Show linked highlight", exact: true });
+	await expect(button).toBeVisible();
+	expect(await button.evaluate((element) => {
+		const rect = element.getBoundingClientRect();
+		return rect.top >= -1 && rect.bottom <= element.ownerDocument.defaultView!.innerHeight + 1;
+	})).toBe(true);
+	await page.screenshot({ path: testInfo.outputPath("linked-note-navigation.png") });
+	await button.click();
+	await expect.poll(() => frame.locator('[data-singlefile-highlight-id="1"]').evaluate((element) => {
+		const rect = element.getBoundingClientRect();
+		const win = element.ownerDocument.defaultView!;
+		return rect.top >= -1 && rect.bottom <= win.innerHeight + 1;
+	})).toBe(true);
+	expect(await page.evaluate(() => window.htmlEditorFlow.source)).not.toContain("hpp-show-linked-highlight");
+});
+
+test("legacy note links flash the associated fragmented highlight without scrolling away from the note", async ({ page }) => {
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	const source = '<html><head><style>body{margin:0}article{margin-left:280px;width:280px}</style></head><body><article><p><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">First</span> <span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">second</span></p></article></body></html>';
+	await mountHighlightFixture(page, source);
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	await frame.locator('[data-singlefile-highlight-id="1"]').first().click();
+	await page.getByRole("button", { name: "Add note", exact: true }).click();
+	await page.evaluate(async () => {
+		window.htmlEditorFlow.setExternalSource(window.htmlEditorFlow.source.replace(' data-hpp-highlight-id="1"', ""));
+		await window.htmlEditorFlow.refresh();
+	});
+	await frame.getByRole("button", { name: "Move or collapse note" }).click();
+	await page.evaluate(() => window.htmlEditorFlow.navigateNote("1"));
+	await expect(frame.locator("single-file-note .note")).toBeVisible();
+	await expect.poll(() => frame.locator("html").evaluate((root) => {
+		const registry = root.ownerDocument.defaultView!.CSS.highlights as HighlightRegistry & {
+			get(name: string): (Highlight & Iterable<Range>) | undefined;
+		};
+		const highlight = registry.get("hpp-flash-green");
+		return highlight ? Array.from(highlight, (range) => range.toString()) : [];
+	})).toEqual(["First second"]);
+});
+
+test("linked note flash remains visible in the dark theme and fades normally", async ({ page }) => {
+	const source = '<html><head><style>body{margin:0}article{margin-left:280px;width:280px}</style></head><body><article><p><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">Linked text</span></p></article></body></html>';
+	await mountHighlightFixture(page, source);
+	await page.evaluate(() => window.htmlEditorFlow.setNoteTheme(true));
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	const mark = frame.locator('[data-singlefile-highlight-id="1"]');
+	await mark.click();
+	await page.getByRole("button", { name: "Add note", exact: true }).click();
+	const panel = frame.locator("single-file-note .note");
+	await page.waitForTimeout(900);
+	const before = await panel.screenshot({ animations: "allow" });
+	await mark.click();
+	const early = await panel.evaluate((element) => getComputedStyle(element).outlineColor);
+	expect((await panel.screenshot({ animations: "allow" })).equals(before)).toBe(false);
+	await page.waitForTimeout(1500);
+	const late = await panel.evaluate((element) => getComputedStyle(element).outlineColor);
+	expect(late).not.toBe(early);
+	await expect.poll(() => panel.evaluate((element) => element.getAnimations().length)).toBe(0);
+});
+
+for (const zoom of [100, 130]) {
+for (const destination of ["highlight", "note"] as const) {
+test(`opening a linked ${destination} pans to show both items at ${zoom}% zoom`, async ({ page }) => {
+	const source = '<html><head><style>body{margin:0;width:1800px;height:2000px}p{position:absolute;left:1000px;top:900px;margin:0}</style></head><body><p><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">Linked text</span></p></body></html>';
+	await mountHighlightFixture(page, source);
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	await page.evaluate(() => window.htmlEditorFlow.navigateHighlight("1"));
+	const mark = frame.locator('[data-singlefile-highlight-id="1"]');
+	await mark.click();
+	await page.getByRole("button", { name: "Add note", exact: true }).click();
+	await expect(frame.locator("single-file-note .note")).toBeVisible();
+	await page.evaluate(async (percent) => {
+		await window.htmlEditorFlow.moveNote(220, -400);
+		window.htmlEditorFlow.setZoom(percent);
+	}, zoom);
+	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((element) =>
+		(element as HTMLIFrameElement).contentWindow!.scrollTo(0, 0));
+	await page.evaluate((target) => {
+		if (target === "highlight") window.htmlEditorFlow.navigateHighlight("1");
+		else window.htmlEditorFlow.navigateNote("1");
+	}, destination);
+	await page.waitForTimeout(1000);
+	const visible = await frame.locator("html").evaluate((root) => {
+		const doc = root.ownerDocument;
+		const win = doc.defaultView!;
+		const mark = doc.querySelector(".single-file-highlight")!.getBoundingClientRect();
+		const note = doc.querySelector("single-file-note")!.shadowRoot!.querySelector(".note")!.getBoundingClientRect();
+		const within = (rect: DOMRect) => rect.left >= 0 && rect.top >= 0 &&
+			rect.right <= win.innerWidth && rect.bottom <= win.innerHeight;
+		return { mark: within(mark), note: within(note),
+			fits: Math.max(mark.right, note.right) - Math.min(mark.left, note.left) <= win.innerWidth &&
+				Math.max(mark.bottom, note.bottom) - Math.min(mark.top, note.top) <= win.innerHeight,
+			markRect: mark.toJSON(), noteRect: note.toJSON(),
+			viewport: { width: win.innerWidth, height: win.innerHeight, x: win.scrollX, y: win.scrollY } };
+	});
+	expect(visible.fits, `Fixture must actually fit: ${JSON.stringify(visible)}`).toBe(true);
+	expect(visible.mark && visible.note, `Both linked items must fit in the viewport: ${JSON.stringify(visible)}`).toBe(true);
+});
+}
+}
+
+test("linked highlight navigation also scrolls a nested page container", async ({ page }) => {
+	const source = '<html><head><style>body{margin:0;width:1800px;height:2000px}#scroller{position:absolute;left:800px;top:800px;width:250px;height:180px;overflow:auto}#content{width:500px;height:700px;position:relative}p{position:absolute;left:300px;top:400px;margin:0}</style></head><body><div id="scroller"><div id="content"><p><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">Linked text</span></p></div></div></body></html>';
+	await mountHighlightFixture(page, source);
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	await page.evaluate(() => window.htmlEditorFlow.navigateHighlight("1"));
+	await frame.locator('[data-singlefile-highlight-id="1"]').click();
+	await page.getByRole("button", { name: "Add note", exact: true }).click();
+	await expect(frame.locator("single-file-note .note")).toBeVisible();
+	await page.evaluate(() => window.htmlEditorFlow.moveNote(120, -140));
+	await frame.locator("#scroller").evaluate((scroller) => {
+		scroller.scrollTo(0, 0);
+		scroller.ownerDocument.defaultView!.scrollTo(0, 0);
+	});
+	await page.evaluate(() => window.htmlEditorFlow.navigateHighlight("1"));
+	await page.waitForTimeout(1000);
+	const result = await frame.locator("html").evaluate((root) => {
+		const doc = root.ownerDocument;
+		const win = doc.defaultView!;
+		const mark = doc.querySelector(".single-file-highlight")!.getBoundingClientRect();
+		const scroller = doc.querySelector("#scroller")!.getBoundingClientRect();
+		const note = doc.querySelector("single-file-note")!.shadowRoot!.querySelector(".note")!.getBoundingClientRect();
+		const inViewport = (rect: DOMRect) => rect.left >= -1 && rect.top >= -1 &&
+			rect.right <= win.innerWidth + 1 && rect.bottom <= win.innerHeight + 1;
+		return { mark: inViewport(mark), note: inViewport(note),
+			inScroller: mark.left >= scroller.left - 1 && mark.right <= scroller.right + 1 &&
+				mark.top >= scroller.top - 1 && mark.bottom <= scroller.bottom + 1 };
+	});
+	expect(result).toEqual({ mark: true, note: true, inScroller: true });
+});
+
+test("opening a highlight reveals its collapsed linked note in the margin after scrolling", async ({ page }) => {
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	const source = '<html><head><style>body{margin:0;width:1800px;height:2000px}p{position:absolute;margin:0}#anchor{left:40px;top:400px}#mark{left:1000px;top:900px}</style></head><body><p id="anchor">Other anchor</p><p id="mark"><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">Linked text</span></p></body></html>';
+	await mountHighlightFixture(page, source);
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	await page.evaluate(() => window.htmlEditorFlow.navigateHighlight("1"));
+	await frame.locator('[data-singlefile-highlight-id="1"]').click();
+	await page.getByRole("button", { name: "Add note", exact: true }).click();
+	await frame.getByRole("button", { name: "Move or collapse note" }).click();
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).toContain("note-collapsed");
+	await page.evaluate(async () => {
+		const doc = new DOMParser().parseFromString(window.htmlEditorFlow.source, "text/html");
+		doc.querySelector('[data-singlefile-highlight-id="1"]')!.removeAttribute("data-single-file-note-refs");
+		doc.querySelector("#anchor")!.setAttribute("data-single-file-note-refs", "1");
+		window.htmlEditorFlow.setExternalSource(doc.documentElement.outerHTML);
+		await window.htmlEditorFlow.refresh();
+	});
+	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((element) =>
+		(element as HTMLIFrameElement).contentWindow!.scrollTo(0, 0));
+	await page.evaluate(() => window.htmlEditorFlow.navigateHighlight("1"));
+	const pin = page.getByRole("button", { name: "Open note 1", exact: true });
+	await expect(pin).toBeVisible();
+	await expect.poll(() => pin.evaluate((element) => element.getAnimations().length)).toBeGreaterThan(0);
+	const visible = await frame.locator('[data-singlefile-highlight-id="1"]').evaluate((element) => {
+		const rect = element.getBoundingClientRect();
+		const win = element.ownerDocument.defaultView!;
+		return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: win.innerWidth, height: win.innerHeight };
+	});
+	expect(visible.left).toBeGreaterThanOrEqual(-1);
+	expect(visible.right).toBeLessThanOrEqual(visible.width + 1);
+	expect(visible.top).toBeGreaterThanOrEqual(-1);
+	expect(visible.bottom).toBeLessThanOrEqual(visible.height + 1);
+});
+
+for (const destination of ["highlight", "note"] as const) {
+	test(`when linked items cannot fit, opening the ${destination} keeps it visible`, async ({ page }) => {
+		const source = '<html><head><style>body{margin:0;width:1800px;height:2200px}p{position:absolute;left:1000px;top:1200px;margin:0}</style></head><body><p><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">Linked text</span></p></body></html>';
+		await mountHighlightFixture(page, source);
+		const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+		await page.evaluate(() => window.htmlEditorFlow.navigateHighlight("1"));
+		await frame.locator('[data-singlefile-highlight-id="1"]').click();
+		await page.getByRole("button", { name: "Add note", exact: true }).click();
+		await expect(frame.locator("single-file-note .note")).toBeVisible();
+		await page.evaluate(() => window.htmlEditorFlow.moveNote(100, -1000));
+		await page.evaluate((target) => {
+			if (target === "highlight") window.htmlEditorFlow.navigateHighlight("1");
+			else window.htmlEditorFlow.navigateNote("1");
+		}, destination);
+		await page.waitForTimeout(1000);
+		const result = await frame.locator("html").evaluate((root) => {
+			const doc = root.ownerDocument;
+			const win = doc.defaultView!;
+			const mark = doc.querySelector(".single-file-highlight")!.getBoundingClientRect();
+			const note = doc.querySelector("single-file-note")!.shadowRoot!.querySelector(".note")!.getBoundingClientRect();
+			const within = (rect: DOMRect) => rect.left >= -1 && rect.top >= -1 &&
+				rect.right <= win.innerWidth + 1 && rect.bottom <= win.innerHeight + 1;
+			return { mark: within(mark), note: within(note), height: win.innerHeight,
+				span: Math.max(mark.bottom, note.bottom) - Math.min(mark.top, note.top),
+				markRect: mark.toJSON(), noteRect: note.toJSON(), width: win.innerWidth };
+		});
+		expect(result.span).toBeGreaterThan(result.height);
+		expect(destination === "highlight" ? result.mark : result.note, JSON.stringify(result)).toBe(true);
+	});
+}
 
 for (const action of ["unanchor", "reattach"] as const) {
 	test(`${action} preserves a legacy note's highlight link`, async ({ page }) => {

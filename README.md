@@ -18,6 +18,12 @@ HTML++ opens `.html` and `.htm` files in a native Obsidian view. It renders a sa
 - HTML tabs include Obsidian's native file actions, including Rename, Delete, Move, Bookmark, Copy path and Show in system explorer.
 - Embed an annotation with `![[page.html#hl=...]]` or a quote link to display its text and an **Open annotation** button in reading and Live Preview modes.
 - Opening an annotation link briefly fades a translucent theme-accent highlight over its target; with reduced motion enabled, it stays steady until it clears.
+- **Linked note and highlight flashing** controls reciprocal feedback for notes attached to highlights: flash the highlight when opening its note, flash the open note or collapsed margin pin when opening its highlight, both (the default), or neither. Highlight-link navigation still flashes its destination.
+- Opening a linked note or highlight scrolls toward both using the nearest edges; when they cannot both fit, the opened item remains the priority. This does not change the snapshot's zoom or saved note position.
+- Collapsed note pins stay in the margin even when their page anchors are off-screen. Linked-note feedback lasts two seconds and also works on hover without scrolling; hovering a pin or note header previews the beginning of its contents. An open linked note offers **Show linked highlight** when you want to jump to its off-screen partner.
+- Margin pins follow the notes' page positions: off-screen notes above stack at the top and those below stack at the bottom without overlapping. If more pins exist than fit, the margin scrolls and brings a flashing pin into view. Escape dismisses the selected highlight's action popup.
+- Hovering a margin pin shows a directional arrow if its linked highlight is off-screen, without moving the snapshot. Pin-content tooltips appear immediately, including the first hover; the margin itself has no tooltip.
+- Settings are grouped into **Viewing**, **Notes and highlights**, **Copying and links**, **Highlight palette**, **Page capture**, and **Advanced**.
 - Annotation previews identify their target and offer an open button that reuses an existing tab when possible, preferring the current window; a backlink preview also identifies the referring Markdown link.
 - The supported snapshot scope is plain UTF-8 HTML with embedded resources. Sibling-asset layouts and self-extracting archives are not supported.
 - When another view already owns `.html` or `.htm`, HTML++ leaves that extension with its current owner and warns; it registers any unclaimed extension.

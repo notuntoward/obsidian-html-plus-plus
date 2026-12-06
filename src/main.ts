@@ -47,6 +47,7 @@ import { openExternalAnnotation } from "./view/external-link";
 import { registerHtmlHoverPreviews } from "./view/hover-preview";
 import { AnnotationSuggest } from "./view/annotation-suggest";
 import { registerAnnotationEmbeds } from "./view/annotation-embed";
+import { isNoteHighlightFlash, type NoteHighlightFlash } from "./view/navigation";
 import { NoteDraftRecoveryModal, readNoteDrafts, removeNoteDraft, type NoteDraft } from "./view/note-draft-recovery";
 import {
 	DEFAULT_HIGHLIGHT_SLOT_APPEARANCES,
@@ -87,6 +88,7 @@ export interface HtmlPlusPlusSettings
 	autoFocusPasteTarget: boolean;
 	autoPasteHighlightLink: boolean;
 	tintOpenNoteAnchor: boolean;
+	noteHighlightFlash: NoteHighlightFlash;
 	cleanupDesktopPreview: boolean;
 	debugLogging: boolean;
 	captureFolder: string;
@@ -120,6 +122,7 @@ export const DEFAULT_SETTINGS: HtmlPlusPlusSettings = {
 	autoFocusPasteTarget: false,
 	autoPasteHighlightLink: false,
 	tintOpenNoteAnchor: true,
+	noteHighlightFlash: "both",
 	cleanupDesktopPreview: true,
 	debugLogging: false,
 	captureFolder: "HTML++ Captures",
@@ -364,6 +367,11 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		const saved = (await this.loadData()) as Partial<HtmlPlusPlusSettings> | null;
 		this.settings = { ...DEFAULT_SETTINGS, ...saved };
 		let shouldSave = false;
+		if (!isNoteHighlightFlash(this.settings.noteHighlightFlash)) {
+			this.settings.noteHighlightFlash = DEFAULT_SETTINGS.noteHighlightFlash;
+			new Notice("HTML++ reset an invalid note and highlight flash setting.");
+			shouldSave = true;
+		}
 		if (saved && saved.autoCopyHighlightLink === undefined) {
 			this.settings.autoCopyHighlightLink = true;
 			shouldSave = true;
@@ -645,7 +653,7 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 		return [
 			{
 				type: "group",
-				heading: "HTML++",
+				heading: "Viewing",
 				items: [
 					{
 						name: "Open HTML snapshots in HTML++",
@@ -653,35 +661,41 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 						control: { type: "toggle", key: "ownHtmlExtension" },
 					},
 					{
-						name: "Zoom keyboard shortcuts",
-						desc: "Suggested: Ctrl+= to zoom in and Ctrl+- to zoom out. Assign these commands in Obsidian's Settings > Hotkeys; they are unassigned by default. HTML++ takes priority over conflicting hotkeys while an HTML++ view is active.",
+						name: "Use desktop-width preview during cleanup",
+						desc: "Render at least 1440 px wide and scale to fit while Remove or Keep is active, revealing desktop-only content. Exiting cleanup restores the pane view; the preview does not change saved HTML.",
+						control: { type: "toggle", key: "cleanupDesktopPreview" },
+					},
+				],
+			},
+			{
+				type: "group",
+				heading: "Notes and highlights",
+				items: [
+					{
+						name: "Tint an open note's anchor",
+						desc: "Show a faint tint in the note's color on its attached region while the note is open.",
+						control: { type: "toggle", key: "tintOpenNoteAnchor" },
 					},
 					{
-						name: "Default highlight color",
-						desc: "Color used by the default highlight and copy selection link commands.",
+						name: "Linked note and highlight flashing",
+						desc: "Show the relationship when opening or hovering over a linked note or highlight. Navigation to a highlight still flashes its destination.",
 						control: {
 							type: "dropdown",
-							key: "defaultHighlightColor",
-							options: Object.fromEntries(HIGHLIGHT_PALETTE.map(({ name, label }) => [name, label])),
+							key: "noteHighlightFlash",
+							options: {
+								none: "No flash",
+								highlight: "Flash link when note opens",
+								note: "Flash note when link opens",
+								both: "Flash both",
+							},
 						},
 					},
-					{
-						name: "Copy link after highlighting",
-						desc: "Auto-copy: copy the active preset only after a highlight is saved. Existing installs keep their previous behavior; new installs leave the clipboard unchanged.",
-						control: { type: "toggle", key: "autoCopyHighlightLink" },
-					},
-					{
-						name: "Focus the last Markdown note after copying",
-						desc: "Auto-focus: after Auto-copy (global or a slot override), focus the Markdown editor you last worked in. Nothing happens if that note was closed or now shows another file.",
-						visible: () => anySlotCopies(this.plugin.settings),
-						control: { type: "toggle", key: "autoFocusPasteTarget" },
-					},
-					{
-						name: "Paste into the last Markdown note after copying",
-						desc: "Auto-paste: after Auto-copy (global or a slot override), insert the copied text at the cursor of the Markdown editor you last worked in. Nothing is pasted if that note was closed or now shows another file.",
-						visible: () => anySlotCopies(this.plugin.settings),
-						control: { type: "toggle", key: "autoPasteHighlightLink" },
-					},
+				],
+			},
+			{
+				type: "group",
+				heading: "Copying and links",
+				items: [
 					{
 						name: "Copy preset",
 						desc: "What Copy puts on the clipboard. The toolbar's Copy chevron changes this too; choosing a preset never copies.",
@@ -704,67 +718,80 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 						control: { type: "text", key: "linkTemplate" },
 					},
 					{
-						name: "Debug logging",
-						desc: "Enable additional HTML++ diagnostics.",
-						control: { type: "toggle", key: "debugLogging" },
+						name: "Copy link after highlighting",
+						desc: "Auto-copy: copy the active preset only after a highlight is saved. Existing installs keep their previous behavior; new installs leave the clipboard unchanged.",
+						control: { type: "toggle", key: "autoCopyHighlightLink" },
 					},
 					{
-						name: "Tint an open note's anchor",
-						desc: "Show a faint tint in the note's color on its attached region while the note is open.",
-						control: { type: "toggle", key: "tintOpenNoteAnchor" },
+						name: "Focus the last Markdown note after copying",
+						desc: "Auto-focus: after Auto-copy (global or a slot override), focus the Markdown editor you last worked in. Nothing happens if that note was closed or now shows another file.",
+						visible: () => anySlotCopies(this.plugin.settings),
+						control: { type: "toggle", key: "autoFocusPasteTarget" },
 					},
 					{
-						name: "Use desktop-width preview during cleanup",
-						desc: "Render at least 1440 px wide and scale to fit while Remove or Keep is active, revealing desktop-only content. Exiting cleanup restores the pane view; the preview does not change saved HTML.",
-						control: { type: "toggle", key: "cleanupDesktopPreview" },
+						name: "Paste into the last Markdown note after copying",
+						desc: "Auto-paste: after Auto-copy (global or a slot override), insert the copied text at the cursor of the Markdown editor you last worked in. Nothing is pasted if that note was closed or now shows another file.",
+						visible: () => anySlotCopies(this.plugin.settings),
+						control: { type: "toggle", key: "autoPasteHighlightLink" },
 					},
 				],
 			},
 			{
 				type: "group",
 				heading: "Highlight palette",
-				items: HIGHLIGHT_SLOT_ORDER.flatMap((color, index): SettingGroupItem[] => {
-					const labelKey = HIGHLIGHT_SLOT_LABEL_KEYS[color];
-					const appearanceKey = HIGHLIGHT_SLOT_APPEARANCE_KEYS[color];
-					const label = DEFAULT_HIGHLIGHT_SLOT_LABELS[color];
-					return [
-						{
-							name: `${label} · slot ${index + 1} meaning`,
-							desc: "Editable name for this fixed SingleFile color slot.",
-							control: { type: "text" as const, key: labelKey },
+				items: [
+					{
+						name: "Default highlight color",
+						desc: "Color used by the default highlight and copy selection link commands.",
+						control: {
+							type: "dropdown",
+							key: "defaultHighlightColor",
+							options: Object.fromEntries(HIGHLIGHT_PALETTE.map(({ name, label }) => [name, label])),
 						},
-						{
-							name: `${label} · slot ${index + 1} appearance`,
-							desc: "The stock appearance is fixed; existing snapshot colors are never rewritten.",
-							control: {
-								type: "dropdown" as const,
-								key: appearanceKey,
-								options: { "singlefile-default": `SingleFile default: ${label}` },
+					},
+					...HIGHLIGHT_SLOT_ORDER.flatMap((color, index): SettingGroupItem[] => {
+						const labelKey = HIGHLIGHT_SLOT_LABEL_KEYS[color];
+						const appearanceKey = HIGHLIGHT_SLOT_APPEARANCE_KEYS[color];
+						const label = DEFAULT_HIGHLIGHT_SLOT_LABELS[color];
+						return [
+							{
+								name: `${label} · slot ${index + 1} meaning`,
+								desc: "Editable name for this fixed SingleFile color slot.",
+								control: { type: "text" as const, key: labelKey },
 							},
-						},
-						{
-							name: `${label} · slot ${index + 1} copy after highlighting`,
-							desc: "Override Copy link after highlighting for this slot. Copying from an existing highlight still uses the Copy preset.",
-							control: {
-								type: "dropdown" as const,
-								key: SLOT_AUTO_COPY_KEYS[color],
-								options: { default: "Use global setting", on: "Always copy", off: "Never copy" },
-							},
-						},
-						{
-							name: `${label} · slot ${index + 1} copy preset`,
-							desc: "Preset copied after highlighting with this slot.",
-							control: {
-								type: "dropdown" as const,
-								key: SLOT_COPY_PRESET_KEYS[color],
-								options: {
-									default: "Use the Copy preset",
-									...Object.fromEntries(Object.entries(COPY_PRESETS).map(([id, { label: presetLabel }]) => [id, presetLabel])),
+							{
+								name: `${label} · slot ${index + 1} appearance`,
+								desc: "The stock appearance is fixed; existing snapshot colors are never rewritten.",
+								control: {
+									type: "dropdown" as const,
+									key: appearanceKey,
+									options: { "singlefile-default": `SingleFile default: ${label}` },
 								},
 							},
-						},
-					];
-				}),
+							{
+								name: `${label} · slot ${index + 1} copy after highlighting`,
+								desc: "Override Copy link after highlighting for this slot. Copying from an existing highlight still uses the Copy preset.",
+								control: {
+									type: "dropdown" as const,
+									key: SLOT_AUTO_COPY_KEYS[color],
+									options: { default: "Use global setting", on: "Always copy", off: "Never copy" },
+								},
+							},
+							{
+								name: `${label} · slot ${index + 1} copy preset`,
+								desc: "Preset copied after highlighting with this slot.",
+								control: {
+									type: "dropdown" as const,
+									key: SLOT_COPY_PRESET_KEYS[color],
+									options: {
+										default: "Use the Copy preset",
+										...Object.fromEntries(Object.entries(COPY_PRESETS).map(([id, { label: presetLabel }]) => [id, presetLabel])),
+									},
+								},
+							},
+						];
+					}),
+				],
 			},
 			{
 				type: "group",
@@ -797,6 +824,17 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 					},
 				],
 			},
+			{
+				type: "group",
+				heading: "Advanced",
+				items: [
+					{
+						name: "Debug logging",
+						desc: "Enable additional HTML++ diagnostics.",
+						control: { type: "toggle", key: "debugLogging" },
+					},
+				],
+			},
 		];
 	}
 
@@ -826,6 +864,10 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 		}
 		if (key === "linkTemplatePreset" && !isLinkTemplatePreset(value)) {
 			new Notice("Choose one of the listed copy presets.");
+			return;
+		}
+		if (key === "noteHighlightFlash" && !isNoteHighlightFlash(value)) {
+			new Notice("Choose one of the listed note and highlight flash options.");
 			return;
 		}
 		const labelSetting = Object.values(HIGHLIGHT_SLOT_LABEL_KEYS).some((candidate) => candidate === key);

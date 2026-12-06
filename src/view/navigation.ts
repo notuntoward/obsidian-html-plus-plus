@@ -3,6 +3,12 @@ import { resolveTextQuoteSelector } from "commons/text-anchor";
 import type { DocumentTextIndex } from "./document-text";
 import { nativeNoteCite } from "./native-notes";
 
+export type NoteHighlightFlash = "none" | "highlight" | "note" | "both";
+
+export function isNoteHighlightFlash(value: unknown): value is NoteHighlightFlash {
+	return value === "none" || value === "highlight" || value === "note" || value === "both";
+}
+
 export interface NavigableNote {
 	id: string;
 	host: HTMLElement;

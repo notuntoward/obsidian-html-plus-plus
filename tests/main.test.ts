@@ -130,6 +130,25 @@ describe("HTML++ plugin", () => {
 		expect(persist).not.toHaveBeenCalled();
 	});
 
+	it.each(["none", "highlight", "note", "both"] as const)("preserves the linked-note flash setting %s", async (mode) => {
+		const plugin = new HtmlPlusPlusPlugin(new App(), { id: "html-plus-plus", name: "HTML++" } as any);
+		vi.spyOn(plugin, "loadData").mockResolvedValue({ autoCopyHighlightLink: false, noteHighlightFlash: mode });
+		await plugin.loadSettings();
+		expect(plugin.settings.noteHighlightFlash).toBe(mode);
+	});
+
+	it("defaults linked-note flashing to both and reports invalid saved values", async () => {
+		const plugin = new HtmlPlusPlusPlugin(new App(), { id: "html-plus-plus", name: "HTML++" } as any);
+		vi.spyOn(plugin, "loadData").mockResolvedValue({ autoCopyHighlightLink: false, noteHighlightFlash: "invalid" });
+		const save = vi.spyOn(plugin, "saveData").mockResolvedValue();
+		MockNotice.notices.length = 0;
+		await plugin.loadSettings();
+		expect(plugin.settings.noteHighlightFlash).toBe("both");
+		expect(save).toHaveBeenCalled();
+		expect(MockNotice.notices.map((notice: { message: string }) => notice.message))
+			.toContain("HTML++ reset an invalid note and highlight flash setting.");
+	});
+
 	it.each([null, { autoCopyHighlightLink: false }, { autoCopyHighlightLink: false, cleanupDesktopPreview: false }])(
 		"defaults desktop cleanup on without overwriting a saved opt-out (%j)",
 		async (saved) => {
@@ -445,19 +464,28 @@ describe("HTML++ plugin", () => {
 
 		const tab = new HtmlPlusPlusSettingTab(app, plugin);
 		const defs = tab.getSettingDefinitions();
-		expect(defs).toHaveLength(3);
-		const group = defs[0] as SettingDefinitionGroup;
-		expect(group.heading).toBe("HTML++");
-		expect(group.items?.find(({ name }) => name === "Zoom keyboard shortcuts")?.desc)
-			.toContain("Ctrl+= to zoom in and Ctrl+- to zoom out");
-		const paletteGroup = defs[1] as SettingDefinitionGroup;
-		expect(paletteGroup.items).toHaveLength(16);
+		const groups = defs as SettingDefinitionGroup[];
+		expect(groups.map(({ heading }) => heading)).toEqual([
+			"Viewing", "Notes and highlights", "Copying and links", "Highlight palette", "Page capture", "Advanced",
+		]);
+		expect(groups.flatMap(({ items }) => items ?? []).some(({ name }) => name === "Zoom keyboard shortcuts")).toBe(false);
+		const group = groups.find(({ heading }) => heading === "Copying and links")!;
+		const notesGroup = groups.find(({ heading }) => heading === "Notes and highlights")!;
+		expect(notesGroup.items?.map((item) => "control" in item ? item.control?.key : undefined))
+			.toEqual(["tintOpenNoteAnchor", "noteHighlightFlash"]);
+		const paletteGroup = groups.find(({ heading }) => heading === "Highlight palette")!;
+		expect(paletteGroup.items).toHaveLength(17);
 		expect(paletteGroup.items?.filter((item) => item.name.endsWith("appearance"))).toHaveLength(4);
-		const captureGroup = defs[2] as SettingDefinitionGroup;
+		const captureGroup = groups.find(({ heading }) => heading === "Page capture")!;
 		expect(captureGroup.heading).toBe("Page capture");
 		expect(plugin.settings).toEqual(DEFAULT_SETTINGS);
 		expect(plugin.settings.autoPrepareCapture).toBe(false);
 		expect(plugin.settings.autoCopyHighlightLink).toBe(false);
+		expect(plugin.settings.noteHighlightFlash).toBe("both");
+		await tab.setControlValue("noteHighlightFlash", "note");
+		expect(plugin.settings.noteHighlightFlash).toBe("note");
+		await tab.setControlValue("noteHighlightFlash", "invalid");
+		expect(plugin.settings.noteHighlightFlash).toBe("note");
 		await tab.setControlValue("autoPrepareCapture", true);
 		expect(plugin.settings.autoPrepareCapture).toBe(true);
 

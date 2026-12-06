@@ -66,10 +66,12 @@ export const editorInfoField = StateField.define({
 
 export function getAllTags(): string[] { return []; }
 export function setIcon(el: HTMLElement, icon: string): void {
-	const icons: Record<string, string> = { "arrow-up": "\u2191", "arrow-down": "\u2193", x: "\u00d7" };
+	el.setAttribute("data-icon", icon);
+	const icons: Record<string, string> = { "arrow-up": "\u2191", "arrow-down": "\u2193", "arrow-left": "\u2190", "arrow-right": "\u2192", x: "\u00d7" };
 	el.textContent = icons[icon] ?? "\u2197";
 }
 export function prepareFuzzySearch(): () => null { return () => null; }
+export function setTooltip(el: HTMLElement, tooltip: string): void { el.setAttribute("aria-description", tooltip); }
 
 export function parseLinktext(value: string): { path: string; subpath: string } {
 	const index = value.indexOf("#");

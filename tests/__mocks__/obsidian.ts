@@ -5,6 +5,10 @@ export * from 'commons/testing/obsidian-mock';
 import { MockApp, MockPlugin } from 'commons/testing/obsidian-mock';
 import type { TFile, ViewStateResult, WorkspaceLeaf } from 'obsidian';
 
+export function setTooltip(el: HTMLElement, tooltip: string): void {
+	el.setAttribute("aria-description", tooltip);
+}
+
 export class App extends MockApp {
 	private storage = new Map<string, unknown>();
 	hotkeyManager = {
