@@ -1844,6 +1844,133 @@ test("context-menu recolor is visible while the highlight's attached note is ope
 	await expect(mark).toHaveCSS("background-color", "rgb(255, 156, 250)");
 });
 
+const zoomedNoteSource = `<html><head><style>
+	body { margin: 0; width: 1100px; font-size: 18px; }
+	.row { position: relative; height: 220px; padding: 30px 180px; box-sizing: border-box; }
+	p { margin: 0; width: 440px; height: 140px; }
+</style></head><body><div class="row" id="row1"><p id="paragraph1">First row</p></div>
+<div class="row" id="row2"><p id="paragraph2">Second row</p></div><div class="row" id="row3"><p id="paragraph3">Third row</p></div></body></html>`;
+
+for (const zoom of [50, 75, 130]) {
+test(`a zoomed-out note stays under the dragging pointer and does not jump on drop at ${zoom}%`, async ({ page }) => {
+	await mountHighlightFixture(page, zoomedNoteSource, true);
+	await page.locator(".hpp-view").evaluate((element) => {
+		(element as HTMLElement).style.width = "420px";
+		(element as HTMLElement).style.height = "280px";
+	});
+	await page.evaluate((percent) => window.htmlEditorFlow.setZoom(percent), zoom);
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollTo(40, 40));
+	await page.evaluate(() => window.htmlEditorFlow.addNote());
+	const result = await frame.locator("single-file-note header").evaluate((header) => {
+		const doc = header.ownerDocument;
+		const win = doc.defaultView!;
+		const panel = header.closest<HTMLElement>(".note")!;
+		const start = header.getBoundingClientRect();
+		const grab = { x: start.left + start.width / 2, y: start.top + start.height / 2 };
+		const rect = panel.getBoundingClientRect();
+		const offset = { x: grab.x - rect.left, y: grab.y - rect.top };
+		const second = doc.querySelector("#row2")!.getBoundingClientRect();
+		const row = second.top + 40 < win.innerHeight - 48 ? second : doc.querySelector("#row1")!.getBoundingClientRect();
+		const target = { x: Math.min(win.innerWidth - 60, row.right - 40), y: Math.max(60, row.top + 40) };
+		const mouse = (type: string, point: { x: number; y: number }) =>
+			new win.MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: point.x, clientY: point.y });
+		header.dispatchEvent(mouse("mousedown", grab));
+		doc.documentElement.dispatchEvent(mouse("mousemove", target));
+		doc.documentElement.dispatchEvent(mouse("mousemove", target));
+		const during = panel.getBoundingClientRect();
+		const host = panel.getRootNode() as ShadowRoot;
+		const anchor = doc.querySelector(`[data-single-file-note-refs~="${host.host.getAttribute("data-note-id")}"]`)!;
+		const anchorRect = anchor.getBoundingClientRect();
+		const mask = Array.from(doc.querySelectorAll(".single-file-mask"))
+			.map((element) => element.shadowRoot?.querySelector(".note-mask-moving")).find(Boolean);
+		if (!mask) throw new Error(`No drag mask for anchor ${anchor.localName}#${anchor.id} at ${target.x},${target.y}`);
+		const maskRect = mask.getBoundingClientRect();
+		doc.dispatchEvent(mouse("mouseup", target));
+		const dropped = panel.getBoundingClientRect();
+		return {
+			expected: { x: target.x - offset.x, y: target.y - offset.y },
+			during: { x: during.x, y: during.y },
+			dropped: { x: dropped.x, y: dropped.y },
+			anchorId: anchor.id,
+			maskError: Math.max(Math.abs(anchorRect.left - maskRect.left), Math.abs(anchorRect.top - maskRect.top),
+				Math.abs(anchorRect.width - maskRect.width), Math.abs(anchorRect.height - maskRect.height)),
+		};
+	});
+	expect(Math.abs(result.during.x - result.expected.x), "Drag left must track the pointer").toBeLessThan(2);
+	expect(Math.abs(result.during.y - result.expected.y), "Drag top must track the pointer").toBeLessThan(2);
+	expect(Math.abs(result.dropped.x - result.during.x), "Drop must preserve the dragged left").toBeLessThan(2);
+	expect(Math.abs(result.dropped.y - result.during.y), "Drop must preserve the dragged top").toBeLessThan(2);
+	expect(result.maskError, "The painted drop preview must follow the chosen row").toBeLessThanOrEqual(4);
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.writes())).toBe(2);
+	const saved = await frame.locator("single-file-note .note").evaluate((panel) => {
+		const rect = panel.getBoundingClientRect();
+		return { x: rect.x, y: rect.y };
+	});
+	expect(Math.abs(saved.x - result.during.x)).toBeLessThan(2);
+	expect(Math.abs(saved.y - result.during.y)).toBeLessThan(2);
+	await expect(frame.locator(`#${result.anchorId}`)).toHaveAttribute("data-single-file-note-refs", "1");
+});
+}
+
+for (const grid of [false, true]) {
+test(`pinch zoom preserves a note's scaled displacement from its anchor and text margin${grid ? " inside a fluid grid" : ""}`, async ({ page }) => {
+	const source = grid ? zoomedNoteSource
+		.replace("width: 1100px", "width: auto")
+		.replace("position: relative;", "display: grid; grid-template-columns: 1fr 300px; max-width: 1350px; margin: auto;")
+		.replace("padding: 30px 180px", "padding: 30px")
+		.replace("p { margin: 0;", "p { margin: 0 auto;") : zoomedNoteSource
+		.replace("width: 1100px", "width: auto")
+		.replace("position: relative; height:", "max-width: 1000px; margin: auto; height:");
+	await mountHighlightFixture(page, source, true);
+	await page.locator(".hpp-view").evaluate((element) => { (element as HTMLElement).style.width = "1100px"; });
+	await page.evaluate(() => window.htmlEditorFlow.addNote());
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	await frame.locator("single-file-note header").evaluate((header) => {
+		const doc = header.ownerDocument;
+		const win = doc.defaultView!;
+		const rect = header.getBoundingClientRect();
+		const mouse = (type: string, x: number, y: number) =>
+			new win.MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y });
+		header.dispatchEvent(mouse("mousedown", rect.left + rect.width / 2, rect.top + rect.height / 2));
+		doc.documentElement.dispatchEvent(mouse("mousemove", 850, 280));
+		doc.documentElement.dispatchEvent(mouse("mousemove", 850, 280));
+		doc.dispatchEvent(mouse("mouseup", 850, 280));
+	});
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.writes())).toBe(2);
+	const measure = () => frame.locator("single-file-note .note").evaluate((panel) => {
+		const doc = panel.ownerDocument;
+		const host = panel.getRootNode() as ShadowRoot;
+		const anchor = doc.querySelector(`[data-single-file-note-refs~="${host.host.getAttribute("data-note-id")}"]`)!;
+		const rect = panel.getBoundingClientRect();
+		const anchorRect = anchor.getBoundingClientRect();
+		const textRect = doc.querySelector("#row2 p")!.getBoundingClientRect();
+		return { dx: rect.left - anchorRect.left, dy: rect.top - anchorRect.top, gap: rect.left - textRect.right, width: rect.width };
+	});
+	const before = await measure();
+	const writes = await page.evaluate(() => window.htmlEditorFlow.writes());
+	const sourceBeforeZoom = await page.evaluate(() => window.htmlEditorFlow.source);
+	for (const percent of [50, 75, 130, 100]) {
+		const current = await page.evaluate(() => window.htmlEditorFlow.zoomPercent());
+		await frame.locator("html").evaluate((root, deltaY) => {
+			const win = root.ownerDocument.defaultView!;
+			root.dispatchEvent(new win.WheelEvent("wheel", {
+				bubbles: true, cancelable: true, ctrlKey: true, deltaY, clientX: 280, clientY: 150,
+			}));
+		}, -Math.log(percent / current) / 0.002);
+		await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.zoomPercent())).toBe(percent);
+		const after = await measure();
+		const ratio = percent / 100;
+		expect(Math.abs(after.dx - before.dx * ratio), "Zoom must scale the saved horizontal offset").toBeLessThan(2);
+		expect(Math.abs(after.dy - before.dy * ratio), "Zoom must scale the saved vertical offset").toBeLessThan(2);
+		expect(Math.abs(after.gap - before.gap * ratio), "Zoom must preserve the scaled text-margin gap").toBeLessThan(2);
+		expect(after.width / before.width).toBeCloseTo(ratio, 2);
+		expect(await page.evaluate(() => window.htmlEditorFlow.writes())).toBe(writes);
+		expect(await page.evaluate(() => window.htmlEditorFlow.source)).toBe(sourceBeforeZoom);
+	}
+});
+}
+
 for (const legacy of [false, true]) {
 test(`moving a ${legacy ? "legacy" : "new"} highlight note into the margin preserves its link after reload`, async ({ page }) => {
 	const source = '<html><head><style>body{margin:0}article{margin-left:280px;width:350px}p{margin:0 0 100px}</style></head><body><article><p><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">Highlighted text</span></p><p id="other">Another paragraph</p></article></body></html>';

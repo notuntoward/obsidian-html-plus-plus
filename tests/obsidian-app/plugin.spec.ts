@@ -1143,6 +1143,132 @@ test("reopens a closed note after annotation undo in real Obsidian", async () =>
 	}
 });
 
+test("zoomed notes track native dragging and preserve fluid-grid text gaps in real Obsidian", async () => {
+	const filePath = "Zoom-note-geometry.html";
+	await run.page.evaluate(async (path) => {
+		const app = Reflect.get(window, "app") as App;
+		const file = await app.vault.create(path, `<html><head><style>
+			body { margin: 0; font-size: 18px; }
+			.row { display: grid; grid-template-columns: 1fr 300px; max-width: 1350px; margin: auto; height: 220px; padding: 30px; box-sizing: border-box; }
+			p { margin: 0 auto; width: 440px; height: 140px; }
+		</style></head><body><div class="row" id="row1"><p>First synthetic row</p></div>
+		<div class="row" id="row2"><p>Second synthetic row</p></div>
+		<div class="row" id="row3"><p>Third synthetic row</p></div></body></html>`);
+		await app.workspace.getLeaf(false).openFile(file);
+	}, filePath);
+	const view = run.page.locator(".workspace-leaf.mod-active .hpp-view");
+	const frame = view.frameLocator("iframe.hpp-frame");
+	const read = () => run.page.evaluate(async (path) => {
+		const app = Reflect.get(window, "app") as App;
+		const file = app.vault.getFileByPath(path);
+		if (!file) throw new Error("The synthetic zoom-note file is missing.");
+		return app.vault.cachedRead(file);
+	}, filePath);
+	try {
+		await view.getByRole("button", { name: "Place a note" }).click();
+		await frame.getByText("Second synthetic row", { exact: true }).click();
+		await expect(frame.locator("single-file-note")).toHaveCount(1);
+		await expect.poll(read).toContain("single-file-note");
+		await frame.locator("html").evaluate((root) => {
+			const win = root.ownerDocument.defaultView!;
+			root.dispatchEvent(new win.WheelEvent("wheel", {
+				bubbles: true, cancelable: true, ctrlKey: true, deltaY: Math.log(2) / 0.002,
+				clientX: 0, clientY: 0,
+			}));
+		});
+		await expect(frame.locator("html")).toHaveAttribute("data-hpp-zoom", "50");
+		const header = frame.locator("single-file-note header");
+		const start = await header.boundingBox();
+		const row = await frame.locator("#row2").boundingBox();
+		expect(start).not.toBeNull();
+		expect(row).not.toBeNull();
+		const target = { x: row!.x + row!.width - 40, y: row!.y + 30 };
+		const baseline = await run.page.screenshot();
+		const session = await run.page.context().newCDPSession(run.page);
+		let during: { x: number; y: number };
+		try {
+			const grab = { x: start!.x + start!.width / 2, y: start!.y + start!.height / 2 };
+			await session.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...grab });
+			await session.send("Input.dispatchMouseEvent", { type: "mousePressed", ...grab, button: "left", buttons: 1, clickCount: 1 });
+			await session.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...target, button: "left", buttons: 1 });
+			await expect(frame.locator("single-file-note .note-moving")).toHaveCount(1);
+			await expect(frame.locator(".single-file-mask .note-mask-moving"))
+				.toHaveCSS("background-color", "rgba(255, 255, 124, 0.3)");
+			const moving = await header.boundingBox();
+			expect(Math.abs(moving!.x + start!.width / 2 - target.x)).toBeLessThan(2);
+			expect(Math.abs(moving!.y + start!.height / 2 - target.y)).toBeLessThan(2);
+			during = { x: moving!.x, y: moving!.y };
+			const painted = await run.page.screenshot();
+			const paint = await run.page.evaluate(async ({ before, after, inside, outside }) => {
+				const decode = async (image: string) => {
+					const img = new Image();
+					img.src = `data:image/png;base64,${image}`;
+					await img.decode();
+					const canvas = document.createElement("canvas");
+					canvas.width = img.width;
+					canvas.height = img.height;
+					const context = canvas.getContext("2d")!;
+					context.drawImage(img, 0, 0);
+					return context;
+				};
+				const a = await decode(before);
+				const b = await decode(after);
+				const delta = (point: { x: number; y: number }) => {
+					const x = Math.round(point.x * a.canvas.width / window.innerWidth);
+					const y = Math.round(point.y * a.canvas.height / window.innerHeight);
+					const first = a.getImageData(x, y, 1, 1).data;
+					const second = b.getImageData(x, y, 1, 1).data;
+					return Math.max(...[0, 1, 2].map((channel) => Math.abs(first[channel] - second[channel])));
+				};
+				return { inside: delta(inside), outside: delta(outside) };
+			}, {
+				before: baseline.toString("base64"), after: painted.toString("base64"),
+				inside: { x: row!.x + 10, y: row!.y + 10 }, outside: { x: row!.x + 10, y: row!.y - 12 },
+			});
+			expect(paint.inside, "The accepted row must be visibly tinted").toBeGreaterThan(5);
+			expect(paint.outside, "The row above must not receive the drag mask").toBeLessThan(3);
+			await session.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...target, button: "left", buttons: 0, clickCount: 1 });
+		} finally {
+			await session.detach();
+		}
+		await expect.poll(read).toMatch(/<div[^>]*id="row2"[^>]*data-single-file-note-refs="1"/);
+		await expect(frame.locator("single-file-note .note-moving")).toHaveCount(0);
+		const dropped = await header.boundingBox();
+		expect(Math.abs(dropped!.x - during.x)).toBeLessThan(2);
+		expect(Math.abs(dropped!.y - during.y)).toBeLessThan(2);
+		const measure = () => frame.locator("single-file-note .note").evaluate((panel) => {
+			const doc = panel.ownerDocument;
+			const rect = panel.getBoundingClientRect();
+			const anchor = doc.querySelector('[data-single-file-note-refs~="1"]')!.getBoundingClientRect();
+			const text = doc.querySelector("#row2 p")!.getBoundingClientRect();
+			return { dx: rect.left - anchor.left, dy: rect.top - anchor.top, gap: rect.left - text.right };
+		});
+		const before = await measure();
+		const saved = await read();
+		await frame.locator("html").evaluate((root) => {
+			const win = root.ownerDocument.defaultView!;
+			root.dispatchEvent(new win.WheelEvent("wheel", {
+				bubbles: true, cancelable: true, ctrlKey: true, deltaY: -Math.log(2) / 0.002,
+				clientX: 280, clientY: 150,
+			}));
+		});
+		await expect(frame.locator("html")).toHaveAttribute("data-hpp-zoom", "100");
+		const after = await measure();
+		for (const key of ["dx", "dy", "gap"] as const) expect(Math.abs(after[key] - before[key] * 2)).toBeLessThan(2);
+		expect(await read()).toBe(saved);
+	} finally {
+		if (!run.page.isClosed()) {
+			await run.page.evaluate(async (path) => {
+				const app = Reflect.get(window, "app") as App;
+				const snapshot = app.vault.getFileByPath("Snapshot.html");
+				if (snapshot) await app.workspace.getLeaf(false).openFile(snapshot);
+				const file = app.vault.getFileByPath(path);
+				if (file) await app.vault.delete(file);
+			}, filePath);
+		}
+	}
+});
+
 test("undoing mixed note and highlight edits restores the original snapshot", async () => {
 	const filePath = "Mixed-undo.html";
 	const original = '<html><head></head><body><p><a href="https://example.test/">Link</a></p><p>Alpha beta gamma delta epsilon</p></body></html>';

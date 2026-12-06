@@ -99,7 +99,8 @@ import {
 	type NativeFindBar,
 } from "./native-find";
 import {
-	findUnanchoredNativeNotes, nativeNoteCite, splitNativeNoteRefs,
+	findUnanchoredNativeNotes, nativeNoteCite, positionNativeNote, reflowNativeNoteOffsets,
+	saveNativeNoteOffset, scaleMovingNativeNote, snapshotNoteScale, splitNativeNoteRefs,
 } from "./native-notes";
 import { resolveNativeNote, resolveSubpathRange, setDocumentHighlight, targetHighlightColor, type NavigableNote } from "./navigation";
 import {
@@ -1157,11 +1158,19 @@ export class HtmlPlusPlusView extends EditableFileView {
 			}
 			return;
 		}
+		let dropping: { host: HTMLElement; x: number; y: number } | null = null;
 		const controller = initSingleFileNotes(doc, {
 			editable: true,
-			onUpdate: () => this.handleNoteControllerUpdate(doc),
+			onUpdate: () => {
+				if (dropping) {
+					const panel = dropping.host.shadowRoot!.querySelector<HTMLElement>(".note")!;
+					positionNativeNote(panel, dropping.x, dropping.y);
+				}
+				for (const host of Array.from(doc.querySelectorAll<HTMLElement>("single-file-note"))) saveNativeNoteOffset(host);
+				this.handleNoteControllerUpdate(doc);
+			},
 		});
-		this.reflowNativeNotes = () => controller.reflowNotes();
+		this.reflowNativeNotes = () => reflowNativeNoteOffsets(doc);
 		for (const host of Array.from(doc.querySelectorAll<HTMLElement>("single-file-note"))) {
 			controller.attachNoteListeners(host, true);
 			this.installNoteEditor(host);
@@ -1208,9 +1217,20 @@ export class HtmlPlusPlusView extends EditableFileView {
 			const touch = event.touches[0];
 			if (touch) updateAutoScroll(touch.clientY);
 		};
-		const onMouseUp = (event: MouseEvent): void => controller.onMouseUp(event);
+		const finishMove = (event: MouseEvent | TouchEvent): void => {
+			const moving = Array.from(doc.querySelectorAll<HTMLElement>("single-file-note"))
+				.find((host) => host.shadowRoot?.querySelector(".note-moving"));
+			const rect = moving?.shadowRoot?.querySelector<HTMLElement>(".note")?.getBoundingClientRect();
+			dropping = moving && rect ? { host: moving, x: rect.left, y: rect.top } : null;
+			try {
+				controller.onMouseUp(event);
+			} finally {
+				dropping = null;
+			}
+		};
+		const onMouseUp = (event: MouseEvent): void => finishMove(event);
 		const onTouchEnd = (event: TouchEvent): void => {
-			controller.onMouseUp(event);
+			finishMove(event);
 			stopAutoScroll();
 		};
 		doc.addEventListener("mousemove", onMouseMove);
@@ -1227,7 +1247,10 @@ export class HtmlPlusPlusView extends EditableFileView {
 		const onMouseUpCleanup = (): void => stopAutoScroll();
 		win.addEventListener("mouseup", onMouseUpCleanup);
 		this.frameCleanups.push(() => win.removeEventListener("mouseup", onMouseUpCleanup));
-		const updateMargin = (): void => this.updateNoteMargin();
+		const updateMargin = (): void => {
+			this.reflowNativeNotes?.();
+			this.updateNoteMargin();
+		};
 		doc.addEventListener("scroll", updateMargin, true);
 		win.addEventListener("resize", updateMargin);
 		this.frameCleanups.push(() => {
@@ -1235,8 +1258,17 @@ export class HtmlPlusPlusView extends EditableFileView {
 			win.removeEventListener("resize", updateMargin);
 			this.reflowNativeNotes = null;
 		});
-		controller.watchNotesLayout();
-		controller.reflowNotes();
+		if (win.ResizeObserver) {
+			const layoutObserver = new win.ResizeObserver(updateMargin);
+			layoutObserver.observe(doc.documentElement);
+			this.frameCleanups.push(() => layoutObserver.disconnect());
+		}
+		void doc.fonts?.ready.then(() => {
+			if (doc === this.frame?.contentDocument) updateMargin();
+		});
+		// Retain stock initial placement at 100%; later reflows preserve scaled anchor offsets.
+		if (snapshotNoteScale(doc) === 1) controller.reflowNotes();
+		this.reflowNativeNotes();
 		for (const host of Array.from(doc.querySelectorAll<HTMLElement>("single-file-note"))) {
 			this.constrainNoteToReach(host);
 		}
@@ -1402,6 +1434,8 @@ export class HtmlPlusPlusView extends EditableFileView {
 					clientY: startY,
 					view: doc.defaultView,
 				}));
+				this.scaleNativeNoteMoveHandlers(host);
+				doc.documentElement.onmousemove?.call(doc.documentElement, event);
 			};
 			const finish = (): void => {
 				cleanup();
@@ -1443,6 +1477,8 @@ export class HtmlPlusPlusView extends EditableFileView {
 					targetTouches: Array.from(startEvent.targetTouches),
 					changedTouches: Array.from(startEvent.changedTouches),
 				}));
+				this.scaleNativeNoteMoveHandlers(host);
+				doc.documentElement.ontouchmove?.call(doc.documentElement, event);
 			};
 			const finish = (): void => {
 				cleanup();
@@ -1459,6 +1495,21 @@ export class HtmlPlusPlusView extends EditableFileView {
 		}, true);
 
 		this.frameCleanups.push(clearGesture);
+	}
+
+	private scaleNativeNoteMoveHandlers(host: HTMLElement): void {
+		const root = host.ownerDocument.documentElement;
+		scaleMovingNativeNote(host);
+		const mouse = root.onmousemove;
+		const touch = root.ontouchmove;
+		if (mouse) root.onmousemove = function (event) {
+			mouse.call(this, event);
+			scaleMovingNativeNote(host);
+		};
+		if (touch) root.ontouchmove = function (event) {
+			touch.call(this, event);
+			scaleMovingNativeNote(host);
+		};
 	}
 
 	private updateNativeNoteAccessibility(host: HTMLElement | null): void {
@@ -1538,10 +1589,10 @@ export class HtmlPlusPlusView extends EditableFileView {
 		const dx = clamp(0, bounds.minX, bounds.maxX);
 		const dy = clamp(0, bounds.minY, bounds.maxY);
 		if (!dx && !dy) return;
-		panel.style.left = `${left + dx}px`;
-		panel.style.top = `${top + dy}px`;
-		host.dataset.noteOffsetX = String(Number(host.dataset.noteOffsetX ?? 0) + dx);
-		host.dataset.noteOffsetY = String(Number(host.dataset.noteOffsetY ?? 0) + dy);
+		const scale = snapshotNoteScale(host.ownerDocument);
+		panel.style.left = `${left + dx / scale}px`;
+		panel.style.top = `${top + dy / scale}px`;
+		saveNativeNoteOffset(host);
 	}
 
 	private handleNoteControllerUpdate(doc: Document, changedHost?: HTMLElement | null): void {
@@ -2767,6 +2818,8 @@ export class HtmlPlusPlusView extends EditableFileView {
 		this.setSnapshotZoom(Math.floor(available / content * 100));
 	}
 
+	private readonly snapshotLayoutWidths = new WeakMap<Document, { viewport: number; width: number }>();
+
 	private applySnapshotZoom(doc = this.frame?.contentDocument, percent = this.toolbarState.zoomPercent): void {
 		const root = doc?.documentElement;
 		if (root) {
@@ -2777,9 +2830,14 @@ export class HtmlPlusPlusView extends EditableFileView {
 				style.dataset.hppUi = "true";
 				doc.head?.append(style);
 			}
-			const width = percent > 100 ? `min-width: ${doc.defaultView!.innerWidth}px !important;` : "";
-			style.textContent = `html[data-hpp-zoom] { zoom: ${percent}% !important; ${width} }`;
+			const viewport = doc.defaultView!.innerWidth;
+			const layout = this.snapshotLayoutWidths.get(doc) ?? { viewport, width: root.clientWidth };
+			layout.width += viewport - layout.viewport;
+			layout.viewport = viewport;
+			this.snapshotLayoutWidths.set(doc, layout);
+			style.textContent = `html[data-hpp-zoom] { zoom: ${percent}% !important; width: ${layout.width}px !important; }`;
 			root.dataset.hppZoom = String(percent);
+			this.reflowNativeNotes?.();
 			if (this.toolbarState.selectedHighlight?.element.ownerDocument === doc) this.drawSelectedHighlightRegion();
 		}
 		this.updateTopToolbarState();
@@ -3054,8 +3112,8 @@ export class HtmlPlusPlusView extends EditableFileView {
 		if (this.notePlacementStatus) this.notePlacementStatus.textContent = "Saving note at the selected paragraph.";
 		const rect = anchor.getBoundingClientRect();
 		const position = {
-			x: Math.max(0, Math.round(rect.left + doc.defaultView.scrollX + 16)),
-			y: Math.max(0, Math.round(rect.top + doc.defaultView.scrollY)),
+			x: Math.max(0, Math.round((rect.left + doc.defaultView.scrollX) / snapshotNoteScale(doc) + 16)),
+			y: Math.max(0, Math.round((rect.top + doc.defaultView.scrollY) / snapshotNoteScale(doc))),
 		};
 		let createdId = "";
 		const saved = await this.saveNativeEditor(
