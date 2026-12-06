@@ -110,6 +110,9 @@ import {
 	type NoteDraft,
 } from "./note-draft-recovery";
 import { createSandboxedDocumentHtml } from "./sandbox";
+import {
+	installSnapshotGestures, MAX_SNAPSHOT_ZOOM, MIN_SNAPSHOT_ZOOM, type SnapshotZoomAnchor,
+} from "./snapshot-gestures";
 
 const VIEW_TYPE = "html-plus-plus";
 const PAGE_PREVIEW_SOURCE = "html-plus-plus";
@@ -2735,9 +2738,16 @@ export class HtmlPlusPlusView extends EditableFileView {
 		this.refreshBacklinks();
 	}
 
-	private setSnapshotZoom(percent: number): void {
-		this.toolbarState.zoomPercent = Math.min(200, Math.max(50, Math.round(percent / 10) * 10));
+	private setSnapshotZoom(percent: number, anchor?: SnapshotZoomAnchor): void {
+		const win = this.frame?.contentWindow;
+		const previous = this.toolbarState.zoomPercent;
+		const point = win && anchor ? { x: win.scrollX + anchor.x, y: win.scrollY + anchor.y } : null;
+		this.toolbarState.zoomPercent = Math.min(MAX_SNAPSHOT_ZOOM, Math.max(MIN_SNAPSHOT_ZOOM, Math.round(percent)));
 		this.applySnapshotZoom();
+		if (win && anchor && point) {
+			const ratio = this.toolbarState.zoomPercent / previous;
+			win.scrollTo({ left: point.x * ratio - anchor.x, top: point.y * ratio - anchor.y, behavior: "instant" });
+		}
 		this.updateNoteMargin();
 	}
 
@@ -2765,12 +2775,10 @@ export class HtmlPlusPlusView extends EditableFileView {
 				style = doc.createElement("style");
 				style.dataset.hppZoomStyles = "true";
 				style.dataset.hppUi = "true";
-				style.textContent = Array.from({ length: 16 }, (_, index) => {
-					const zoom = 50 + index * 10;
-					return `html[data-hpp-zoom="${zoom}"] { zoom: ${zoom}% !important; }`;
-				}).join("\n");
 				doc.head?.append(style);
 			}
+			const width = percent > 100 ? `min-width: ${doc.defaultView!.innerWidth}px !important;` : "";
+			style.textContent = `html[data-hpp-zoom] { zoom: ${percent}% !important; ${width} }`;
 			root.dataset.hppZoom = String(percent);
 			if (this.toolbarState.selectedHighlight?.element.ownerDocument === doc) this.drawSelectedHighlightRegion();
 		}
@@ -3342,9 +3350,12 @@ export class HtmlPlusPlusView extends EditableFileView {
 		const theme = isDark ? "dark" : "light";
 		const accent = targetHighlightColor(this.containerEl);
 		style.textContent = [
+			"html { overflow: auto !important; }",
+			"body { overflow: visible !important; }",
 			"@property --hpp-navigation-flash-opacity { syntax: '<number>'; inherits: true; initial-value: 0.55; }",
 			".hpp-selected-highlight:focus { outline: none !important; }",
 			"html.hpp-highlight-mode-active body { cursor: text !important; }",
+			"html.hpp-panning, html.hpp-panning body, html.hpp-panning body * { cursor: grabbing !important; user-select: none !important; }",
 			"html.hpp-annotations-hidden .single-file-highlight { background-color: transparent !important; color: inherit !important; text-decoration-color: transparent !important; }",
 			"html.hpp-annotations-hidden single-file-note { visibility: hidden !important; pointer-events: none !important; }",
 			...HIGHLIGHT_PALETTE.flatMap((color) => [
@@ -3389,6 +3400,12 @@ export class HtmlPlusPlusView extends EditableFileView {
 			new Notice("HTML++ could not access the snapshot's containing window.");
 			return;
 		}
+		const onResize = (): void => {
+			this.applySnapshotZoom(doc);
+			this.updateNoteMargin();
+		};
+		win.addEventListener("resize", onResize);
+		this.frameCleanups.push(() => win.removeEventListener("resize", onResize));
 		let highlightDragStart: { pointerId: number; x: number; y: number } | null = null;
 		let highlightDragDetected = false;
 		const onKeydown = (event: KeyboardEvent): void => {
@@ -3562,6 +3579,11 @@ export class HtmlPlusPlusView extends EditableFileView {
 		doc.addEventListener("scroll", onCleanupScroll, true);
 		doc.addEventListener("dragover", onDragOver);
 		doc.addEventListener("drop", onDrop);
+		this.frameCleanups.push(installSnapshotGestures(
+			doc, win,
+			() => this.toolbarState.zoomPercent,
+			(percent, anchor) => this.setSnapshotZoom(percent, anchor),
+		));
 		this.frameCleanups.push(
 			() => doc.removeEventListener("keydown", onKeydown),
 			() => doc.removeEventListener("pointerdown", onPointerDown, true),

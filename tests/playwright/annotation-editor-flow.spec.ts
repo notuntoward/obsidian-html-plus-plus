@@ -351,6 +351,177 @@ async function simulateSnapshotTextDrag(page: Page, selector = "span"): Promise<
 	});
 }
 
+const gestureSource = `<html style="overflow:hidden"><head><style>
+	body { margin: 0; width: 1800px; height: 2400px; overflow: hidden; }
+	#point { position: absolute; left: 500px; top: 600px; width: 40px; height: 40px; background: blue; }
+	p { position: absolute; left: 320px; top: 480px; }
+	textarea { position: absolute; left: 320px; top: 530px; }
+</style></head><body><div id="point"></div><p>Ordinary selection remains available.</p><textarea></textarea></body></html>`;
+
+test("snapshot gestures zoom at the pointer and scroll horizontally without writing", async ({ page }) => {
+	await mountHighlightFixture(page, gestureSource, true);
+	const frame = page.frameLocator("iframe");
+	await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollTo(300, 450));
+	const point = frame.locator("#point");
+	const before = await point.evaluate((element) => {
+		const rect = element.getBoundingClientRect();
+		return { x: rect.x, y: rect.y, width: rect.width };
+	});
+	const box = await page.locator("iframe").boundingBox();
+	await page.mouse.move(box!.x + before.x, box!.y + before.y);
+	await page.keyboard.down("Control");
+	await page.mouse.wheel(0, -100);
+	await page.keyboard.up("Control");
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.zoomPercent())).toBe(122);
+	const after = await point.evaluate((element) => {
+		const rect = element.getBoundingClientRect();
+		return { x: rect.x, y: rect.y, width: rect.width };
+	});
+	expect(after.width / before.width).toBeCloseTo(1.22, 2);
+	expect(Math.abs(after.x - before.x)).toBeLessThan(2);
+	expect(Math.abs(after.y - before.y)).toBeLessThan(2);
+	const scrollX = await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollX);
+	await page.mouse.wheel(120, 0);
+	await expect.poll(() => frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollX))
+		.toBeGreaterThan(scrollX + 100);
+	const shifted = await frame.locator("html").evaluate((root) => {
+		const win = root.ownerDocument.defaultView!;
+		const before = win.scrollX;
+		root.dispatchEvent(new win.WheelEvent("wheel", { bubbles: true, cancelable: true, shiftKey: true, deltaY: 80 }));
+		return win.scrollX - before;
+	});
+	expect(shifted).toBe(80);
+	expect(await page.evaluate(() => window.htmlEditorFlow.writes())).toBe(0);
+	expect(await page.evaluate(() => window.htmlEditorFlow.source)).toBe(gestureSource);
+});
+
+test("zoom magnifies a responsive snapshot instead of shrinking its reading width", async ({ page }) => {
+	await mountHighlightFixture(page, `<html><head><style>
+		body { margin: 0; } article { width: 100%; height: 1800px; background: #eee; }
+	</style></head><body><article>Responsive article</article></body></html>`, true);
+	const article = page.frameLocator("iframe").locator("article");
+	const before = await article.evaluate((element) => element.getBoundingClientRect().width);
+	await page.evaluate(() => window.htmlEditorFlow.setZoom(150));
+	const after = await article.evaluate((element) => element.getBoundingClientRect().width);
+	expect(after / before).toBeCloseTo(1.5, 1);
+	const width = await article.evaluate((element) => ({
+		content: element.ownerDocument.documentElement.scrollWidth,
+		viewport: element.ownerDocument.documentElement.clientWidth,
+	}));
+	expect(width.content).toBeGreaterThan(width.viewport);
+	await page.locator(".hpp-view").evaluate((element) => { (element as HTMLElement).style.width = "480px"; });
+	await expect.poll(() => article.evaluate((element) => element.getBoundingClientRect().width)).toBe(720);
+	await page.evaluate(() => window.htmlEditorFlow.setZoom(100));
+	await expect.poll(() => article.evaluate((element) => element.getBoundingClientRect().width)).toBe(480);
+});
+
+test("middle-button and Space-drag pan while ordinary selection and note typing remain available", async ({ page, context }) => {
+	await mountHighlightFixture(page, gestureSource, true);
+	const frame = page.frameLocator("iframe");
+	await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollTo(300, 450));
+	const box = await page.locator("iframe").boundingBox();
+	await page.mouse.click(box!.x + 280, box!.y + 230);
+	for (const mode of ["middle", "space"] as const) {
+		if (mode === "space") {
+			await page.getByRole("button", { name: "Toggle Highlighter" }).click();
+			await page.mouse.click(box!.x + 280, box!.y + 230);
+		}
+		const before = await frame.locator("html").evaluate((root) => {
+			const win = root.ownerDocument.defaultView!;
+			return { x: win.scrollX, y: win.scrollY };
+		});
+		await page.mouse.move(box!.x + 280, box!.y + 230);
+		if (mode === "space") await page.keyboard.down("Space");
+		await page.mouse.down({ button: mode === "middle" ? "middle" : "left" });
+		await expect(frame.locator("body")).toHaveCSS("cursor", "grabbing");
+		await page.mouse.move(box!.x + 200, box!.y + 170, { steps: 4 });
+		await page.mouse.up({ button: mode === "middle" ? "middle" : "left" });
+		if (mode === "space") await page.keyboard.up("Space");
+		const after = await frame.locator("html").evaluate((root) => {
+			const win = root.ownerDocument.defaultView!;
+			return { x: win.scrollX, y: win.scrollY };
+		});
+		expect(after.x - before.x).toBe(80);
+		expect(after.y - before.y).toBe(60);
+		await expect(frame.locator("html")).not.toHaveClass(/hpp-panning/);
+	}
+	await page.getByRole("button", { name: "Toggle Highlighter" }).click();
+	await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollTo(300, 450));
+	const text = await frame.locator("p").boundingBox();
+	// Send native input directly: Playwright's drag interception injects scripts into the scriptless frame.
+	const session = await context.newCDPSession(page);
+	const y = text!.y + text!.height / 2;
+	await session.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: text!.x + 1, y });
+	await session.send("Input.dispatchMouseEvent", { type: "mousePressed", x: text!.x + 1, y, button: "left", buttons: 1, clickCount: 1 });
+	await session.send("Input.dispatchMouseEvent", {
+		type: "mouseMoved", x: text!.x + text!.width - 1, y, button: "left", buttons: 1,
+	});
+	await session.send("Input.dispatchMouseEvent", {
+		type: "mouseReleased", x: text!.x + text!.width - 1, y, button: "left", buttons: 0, clickCount: 1,
+	});
+	await session.detach();
+	await expect.poll(() => frame.locator("p").evaluate((element) => element.ownerDocument.defaultView!.getSelection()!.toString()))
+		.toContain("Ordinary selection");
+	await frame.locator("textarea").fill("note");
+	await frame.locator("textarea").press("End");
+	await frame.locator("textarea").press("Space");
+	await expect(frame.locator("textarea")).toHaveValue("note ");
+	expect(await page.evaluate(() => window.htmlEditorFlow.writes())).toBe(0);
+});
+
+test("touchscreen pinch zooms and two-finger movement pans the snapshot", async ({ page, context }) => {
+	await mountHighlightFixture(page, gestureSource, true);
+	const frame = page.frameLocator("iframe");
+	await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollTo(300, 450));
+	const box = await page.locator("iframe").boundingBox();
+	const session = await context.newCDPSession(page);
+	await session.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+	const points = (spread: number, dx = 0, dy = 0) => [
+		{ x: box!.x + 250 - spread + dx, y: box!.y + 200 + dy, id: 1 },
+		{ x: box!.x + 250 + spread + dx, y: box!.y + 200 + dy, id: 2 },
+	];
+	await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: points(50) });
+	await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: points(75) });
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.zoomPercent())).toBe(150);
+	const before = await frame.locator("html").evaluate((root) => {
+		const win = root.ownerDocument.defaultView!;
+		return { x: win.scrollX, y: win.scrollY };
+	});
+	await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: points(75, -40, -30) });
+	const after = await frame.locator("html").evaluate((root) => {
+		const win = root.ownerDocument.defaultView!;
+		return { x: win.scrollX, y: win.scrollY };
+	});
+	expect(after.x - before.x).toBe(40);
+	expect(after.y - before.y).toBe(30);
+	await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+	await session.detach();
+	expect(await page.evaluate(() => window.htmlEditorFlow.writes())).toBe(0);
+});
+
+test("gesture zoom stays bounded and is installed once after snapshot reload", async ({ page }) => {
+	await mountHighlightFixture(page, gestureSource, true);
+	const frame = page.frameLocator("iframe");
+	const wheel = async (deltaY: number) => frame.locator("html").evaluate((root, delta) => {
+		const win = root.ownerDocument.defaultView!;
+		root.dispatchEvent(new win.WheelEvent("wheel", {
+			bubbles: true, cancelable: true, ctrlKey: true, deltaY: delta, clientX: 200, clientY: 150,
+		}));
+	}, deltaY);
+	await wheel(-10000);
+	expect(await page.evaluate(() => window.htmlEditorFlow.zoomPercent())).toBe(200);
+	await expect(frame.locator("html")).toHaveCSS("zoom", "2");
+	await wheel(10000);
+	expect(await page.evaluate(() => window.htmlEditorFlow.zoomPercent())).toBe(50);
+	await expect(frame.locator("html")).toHaveCSS("zoom", "0.5");
+	await page.evaluate(() => window.htmlEditorFlow.setZoom(100));
+	await page.evaluate(() => window.htmlEditorFlow.refresh());
+	await wheel(-100);
+	expect(await page.evaluate(() => window.htmlEditorFlow.zoomPercent())).toBe(122);
+	await expect(frame.locator("html")).toHaveCSS("zoom", "1.22");
+	expect(await page.evaluate(() => window.htmlEditorFlow.writes())).toBe(0);
+});
+
 async function startCleanup(page: Page, mode: "Remove element" | "Keep only this content"): Promise<void> {
 	const clean = page.getByRole("button", { name: "Clean snapshot" });
 	if (await clean.isVisible()) {
