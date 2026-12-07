@@ -1,5 +1,6 @@
 import { Modal, type App, type TFile } from "obsidian";
 import { applyBytePatches, type BytePatch } from "./byte-patches";
+import type { PreparedAnnotationWrite } from "./annotation-write";
 
 export const MAX_ANNOTATION_HISTORY_DEPTH = 10;
 export const MAX_ANNOTATION_HISTORY_BYTES = 16 * 1024 * 1024;
@@ -32,12 +33,6 @@ export interface HistoryCapacitySummary {
 	remainingUndoSteps: number;
 	clearAllSteps: number;
 	clearAllBytes: number;
-}
-
-export interface PreparedHistoryWrite {
-	begin?(): void;
-	abort?(): void;
-	commit(): boolean;
 }
 
 type CapacityDecision = (
@@ -252,7 +247,7 @@ export class AnnotationHistory {
 		after: string,
 		patches: BytePatch[] | undefined,
 		requireUndo = false,
-	): Promise<PreparedHistoryWrite | null> {
+	): Promise<PreparedAnnotationWrite | null> {
 		if (before === after) return { commit: () => true };
 		if (!patches?.length || applyHistoryPatches(before, patches, "redo") !== after) {
 			throw new Error("The annotation change could not be recorded safely for undo.");
@@ -342,7 +337,7 @@ export class AnnotationHistory {
 		entry: AnnotationHistoryEntry,
 		before: string,
 		after: string,
-	): PreparedHistoryWrite {
+	): PreparedAnnotationWrite {
 		const state = this.files.get(file);
 		const sourceStack = state?.[direction];
 		if (!state || sourceStack?.[sourceStack.length - 1] !== entry ||

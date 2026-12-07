@@ -21,7 +21,7 @@ describe("HTML++ quote navigation", () => {
 		const doc = frame.contentDocument!;
 		const win = doc.defaultView!;
 		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
-			settings: { linkTemplate: "{{link}}", debugLogging: false },
+			settings: { linkTemplate: "{{link}}" },
 		});
 		view.contentEl = popout.createElement("div");
 		const link = doc.createElement("a");
@@ -64,7 +64,7 @@ describe("HTML++ quote navigation", () => {
 		vi.stubGlobal("activeWindow", popout.defaultView);
 		const view = new HtmlPlusPlusView(
 			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		view.containerEl = popout.createElement("div");
 		try {
@@ -155,6 +155,26 @@ describe("HTML++ quote navigation", () => {
 		expect(forwardIframeKeydown(popout, event)).toBe(false);
 	});
 
+	it("reads the source URL from SingleFile metadata after a doctype", () => {
+		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
+			settings: { linkTemplate: "{{url}}", linkTemplatePreset: "custom" },
+		});
+		view.file = Object.assign(new TFile(), { path: "page.html", basename: "page" });
+		view["sourceHtml"] = '<!doctype html><!--\n Page saved with SingleFile \n url: https://example.test/source \n saved date: Mon Dec 01 2026\n--><html><head></head><body>Page</body></html>';
+
+		expect(view["renderAnnotationLink"]("#hl=7", "phrase", "blue", "7")).toBe("https://example.test/source");
+	});
+
+	it("copies ordinary links without requiring well-formed SingleFile metadata", () => {
+		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
+			settings: { linkTemplate: "{{link}}", linkTemplatePreset: "custom" },
+		});
+		view.file = Object.assign(new TFile(), { path: "page.html", basename: "page" });
+		view["sourceHtml"] = "<!-- Page saved with SingleFile --><html><body>Page</body></html>";
+
+		expect(view["renderAnnotationLink"]("#hl=7", "phrase", "blue", "7")).toBe("[[page.html#hl=7]]");
+	});
+
 	it.each([
 		["Control+z", "undo"],
 		["Meta+z", "undo"],
@@ -208,7 +228,7 @@ describe("HTML++ quote navigation", () => {
 		vi.stubGlobal("activeDocument", popout);
 		vi.stubGlobal("activeWindow", popout.defaultView);
 		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
-			settings: { linkTemplate: "{{link}}", debugLogging: false },
+			settings: { linkTemplate: "{{link}}" },
 		});
 		const undo = vi.spyOn(view, "undoLastAnnotationWrite").mockResolvedValue();
 		const redo = vi.spyOn(view, "redoLastAnnotationWrite").mockResolvedValue();
@@ -325,7 +345,7 @@ describe("HTML++ quote navigation", () => {
 
 	it("saves a native highlight for a color choice and reports a missing selection", async () => {
 		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
-			settings: { linkTemplate: "{{link}}", debugLogging: false },
+			settings: { linkTemplate: "{{link}}" },
 		});
 		const save = vi.fn(view["addNativeSelectionHighlight"]).mockImplementation(async () => {});
 		view["addNativeSelectionHighlight"] = save;
@@ -342,7 +362,7 @@ describe("HTML++ quote navigation", () => {
 
 	it("shows the color picker for a valid snapshot selection", () => {
 		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
-			settings: { linkTemplate: "{{link}}", debugLogging: false },
+			settings: { linkTemplate: "{{link}}" },
 		});
 		const frame = document.createElement("iframe");
 		document.body.append(frame);
@@ -375,7 +395,7 @@ describe("HTML++ quote navigation", () => {
 	it("applies the active color after a drag selection in highlight mode", async () => {
 		vi.useFakeTimers();
 		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
-			settings: { linkTemplate: "{{link}}", debugLogging: false },
+			settings: { linkTemplate: "{{link}}" },
 		});
 		const root = document.createElement("p");
 		root.textContent = "drag selection";
@@ -428,7 +448,7 @@ describe("HTML++ quote navigation", () => {
 
 	it("navigates active saved marks in document order and wraps without visiting orphans", () => {
 		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
-			settings: { linkTemplate: "{{link}}", debugLogging: false },
+			settings: { linkTemplate: "{{link}}" },
 		});
 		const root = document.createElement("div");
 		root.textContent = "first second third";
@@ -456,7 +476,7 @@ describe("HTML++ quote navigation", () => {
 	] as const)("renders the %s link preset", (preset, expected) => {
 		const view = new HtmlPlusPlusView(
 			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "custom", linkTemplatePreset: preset, debugLogging: false } },
+			{ settings: { linkTemplate: "custom", linkTemplatePreset: preset } },
 		);
 		view.file = new TFile();
 		view.file.path = "page.html";
@@ -471,7 +491,7 @@ describe("HTML++ quote navigation", () => {
 	])("reports the missing %s target accurately", (subpath, kind) => {
 		const view = new HtmlPlusPlusView(
 			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		const root = document.createElement("div");
 		root.textContent = "ordinary text";
@@ -490,7 +510,7 @@ describe("HTML++ quote navigation", () => {
 		const app = new App();
 		const view = new HtmlPlusPlusView(
 			{ app } as unknown as WorkspaceLeaf,
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		const result: ViewStateResult = { history: false };
 		const subpath = "#q=phrase&p=before%20&s=%20after";
@@ -508,7 +528,7 @@ describe("HTML++ quote navigation", () => {
 		Object.defineProperty(popout, "defaultView", { value: { setTimeout, clearTimeout } });
 		const view = new HtmlPlusPlusView(
 			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		view.contentEl = popout.createElement("div");
 		const frameDoc = document.implementation.createHTMLDocument("snapshot");
@@ -528,7 +548,7 @@ describe("HTML++ quote navigation", () => {
 		vi.stubGlobal("activeDocument", popout);
 		vi.stubGlobal("activeWindow", window);
 		const leaf = new App().workspace.getLeaf("tab");
-		const view = new HtmlPlusPlusView(leaf, { settings: { linkTemplate: "{{link}}", debugLogging: false } });
+		const view = new HtmlPlusPlusView(leaf, { settings: { linkTemplate: "{{link}}" } });
 		const app = view.app;
 		view.contentEl = popout.createElement("div");
 		Object.defineProperty(app.workspace, "getActiveViewOfType", {
@@ -565,7 +585,7 @@ describe("HTML++ quote navigation", () => {
 			const frame = document.createElement("iframe");
 			Object.defineProperty(frame, "contentDocument", { value: frameDoc });
 			const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
-				settings: { linkTemplate: "{{link}}", debugLogging: false },
+				settings: { linkTemplate: "{{link}}" },
 			});
 			view.contentEl = popout.createElement("div");
 			view["frame"] = frame;
@@ -593,7 +613,7 @@ describe("HTML++ quote navigation", () => {
 	it("tracks the Markdown sources of resolved backlink highlights", () => {
 		const view = new HtmlPlusPlusView(
 			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		const snapshot = new TFile();
 		snapshot.path = "page.html";
@@ -640,7 +660,7 @@ describe("HTML++ quote navigation", () => {
 	it("lists active and orphan selectors in a pop-out and only jumps to resolved text", () => {
 		const view = new HtmlPlusPlusView(
 			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		const popout = document.implementation.createHTMLDocument("pop-out");
 		view.contentEl = popout.createElement("div");
@@ -700,7 +720,7 @@ describe("HTML++ quote navigation", () => {
 	it("opens a double-clicked backlink and offers a choice for overlapping sources in a pop-out", () => {
 		const view = new HtmlPlusPlusView(
 			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		const doc = document.implementation.createHTMLDocument("pop-out snapshot");
 		const text = doc.createTextNode("linked text");
@@ -756,7 +776,7 @@ describe("HTML++ quote navigation", () => {
 		const app = new App();
 		const view = new HtmlPlusPlusView(
 			app.workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		const frameDoc = document.implementation.createHTMLDocument("snapshot");
 		Object.defineProperty(frameDoc, "defaultView", { value: window });

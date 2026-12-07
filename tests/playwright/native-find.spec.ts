@@ -3,7 +3,6 @@ import { buildSync } from "esbuild";
 import path from "node:path";
 import type {
 	createNativeFindBar,
-	findTextInDocument,
 	NativeFindBar,
 	SnapshotFind,
 } from "../../src/view/native-find";
@@ -18,7 +17,7 @@ declare global {
 	interface Window {
 		htmlFindTest: {
 			createNativeFindBar: typeof createNativeFindBar;
-			findTextInDocument: typeof findTextInDocument;
+			selectFixtureText: (doc: Document, query: string, backwards: boolean) => boolean;
 			SnapshotFind: typeof SnapshotFind;
 		};
 	}
@@ -27,8 +26,12 @@ declare global {
 const bundle = buildSync({
 	stdin: {
 		contents: `
-			import { createNativeFindBar, findTextInDocument, SnapshotFind } from "./src/view/native-find";
-			globalThis.htmlFindTest = { createNativeFindBar, findTextInDocument, SnapshotFind };
+			import { createNativeFindBar, SnapshotFind } from "./src/view/native-find";
+			globalThis.htmlFindTest = {
+				createNativeFindBar, SnapshotFind,
+				selectFixtureText: (doc, query, backwards) =>
+					doc.defaultView.find(query.trim(), false, backwards, true, false, false, false),
+			};
 		`,
 		resolveDir: process.cwd(),
 	},
@@ -39,7 +42,7 @@ const bundle = buildSync({
 }).outputFiles[0].text;
 
 for (const [width, theme] of [[280, "dark"], [760, "light"]] as const) {
-	test(`standalone HTML find works in a sandboxed frame at ${width}px`, async ({ page }, testInfo) => {
+	test(`HTML find controls fit a native-selection fixture at ${width}px`, async ({ page }, testInfo) => {
 		await page.setViewportSize({ width, height: 480 });
 		await page.setContent(`
 			<style>
@@ -115,19 +118,12 @@ for (const [width, theme] of [[280, "dark"], [760, "light"]] as const) {
 			bar = window.htmlFindTest.createNativeFindBar(
 				document.querySelector<HTMLElement>("#view")!,
 				(query, backwards) => {
-					const result = window.htmlFindTest.findTextInDocument(
+					const found = window.htmlFindTest.selectFixtureText(
 						frame.contentDocument!,
 						query,
 						backwards,
 					);
-					bar.status.textContent =
-						result === "found"
-							? "Match found"
-							: result === "not-found"
-								? "No matches"
-								: result === "unavailable"
-									? "Native find is unavailable in this window."
-									: "";
+					bar.status.textContent = found ? "Match found" : "No matches";
 				},
 				() => bar.element.remove(),
 			);
@@ -238,10 +234,12 @@ test("standalone HTML find restarts from the first match when the query changes"
 	await page.frameLocator("#frame").locator("main").waitFor();
 	await page.evaluate(() => {
 		const frame = document.querySelector<HTMLIFrameElement>("#frame")!;
-		window.htmlFindTest.createNativeFindBar(
+		const find = new window.htmlFindTest.SnapshotFind(frame.contentDocument!);
+		let bar: NativeFindBar;
+		bar = window.htmlFindTest.createNativeFindBar(
 			document.querySelector<HTMLElement>("#view")!,
 			(query, backwards, restart) => {
-				window.htmlFindTest.findTextInDocument(frame.contentDocument!, query, backwards, restart);
+				bar.status.textContent = find.search(query, backwards, restart ?? false);
 			},
 			() => {},
 		);
@@ -249,12 +247,18 @@ test("standalone HTML find restarts from the first match when the query changes"
 
 	const input = page.getByRole("searchbox", { name: "Find in HTML snapshot" });
 	await input.fill("beta");
+	await page.getByRole("button", { name: "Next match" }).click();
+	await expect(page.getByRole("status")).toHaveText("2 of 2 matches");
 	await input.fill("alpha");
-	await expect(page.locator("#frame").evaluate((frame) =>
-		frame instanceof HTMLIFrameElement
-			? frame.contentWindow?.getSelection()?.anchorNode?.parentElement?.closest("p")?.textContent
-			: null,
-	)).resolves.toBe("alpha beta");
+	await expect(page.getByRole("status")).toHaveText("1 of 2 matches");
+	await expect(page.locator("#frame").evaluate((frame) => {
+		if (!(frame instanceof HTMLIFrameElement)) throw new Error("Expected an iframe");
+		const doc = frame.contentDocument!;
+		const marker = doc.querySelector("[data-hpp-find-overlay]")!.shadowRoot!
+			.querySelector("[data-current]")!.getBoundingClientRect();
+		const first = doc.querySelector("p")!.getBoundingClientRect();
+		return marker.top < first.bottom && marker.bottom > first.top;
+	})).resolves.toBe(true);
 });
 
 test("basic search counts visible matches, wraps, and clears frame-local markers", async ({ page }) => {

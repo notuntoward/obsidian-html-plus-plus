@@ -12,11 +12,6 @@ export function readInfobarContentFromDocument(doc: Document): string | null {
 	return info.infobarContent;
 }
 
-export function readInfobarContent(source: string, Parser: typeof DOMParser): string | null {
-	const parsed = new Parser().parseFromString(source, "text/html");
-	return readInfobarContentFromDocument(parsed);
-}
-
 export function patchInfobarContent(
 	source: string,
 	content: string,

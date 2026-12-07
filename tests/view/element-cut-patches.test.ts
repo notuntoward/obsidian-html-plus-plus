@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyBytePatches } from "../../src/view/byte-patches";
-import { planKeepOnlyElement, planRemoveElement, planRemoveElements } from "../../src/view/element-cut-patches";
+import { planKeepOnlyElements, planRemoveElement, planRemoveElements } from "../../src/view/element-cut-patches";
 import { cleanupNodesRemovedByKeep } from "../../src/view/element-target";
 
 describe("source-mapped element cleanup", () => {
@@ -63,7 +63,7 @@ describe("source-mapped element cleanup", () => {
 		const source = '<!doctype html>\n<html>\n<head><style>.article{color:blue}</style></head>\n<body>\n  <header>Header</header>\n  <main>\n    <aside>Sidebar</aside>\n    <article class="article"><p>Keep this</p></article>\n    <footer>Footer</footer>\n  </main>\n</body>\n</html>';
 		const doc = new DOMParser().parseFromString(source, "text/html");
 		const target = doc.querySelector("article")!;
-		const plan = planKeepOnlyElement(source, target);
+		const plan = planKeepOnlyElements(source, [target]);
 		const result = new DOMParser().parseFromString(plan.after, "text/html");
 
 		expect(result.doctype?.name).toBe("html");

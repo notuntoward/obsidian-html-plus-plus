@@ -84,7 +84,9 @@ export class AnnotationSuggest {
 			return;
 		}
 		try {
-			if (context.editor.getLine(context.start.line).slice(context.start.ch, context.end.ch) !== parseLinktext(context.query).subpath) {
+			const current = this.onTrigger(context.end, context.editor, context.file);
+			if (!current || current.query !== context.query ||
+				current.start.line !== context.start.line || current.start.ch !== context.start.ch) {
 				new Notice("HTML++ could not insert the annotation link because the editor text changed.");
 				return;
 			}

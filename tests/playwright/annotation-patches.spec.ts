@@ -47,7 +47,7 @@ const viewBundle = buildSync({
 			globalThis.htmlEditorTest = {
 				events,
 				mount(frame) {
-					const view = new HtmlPlusPlusView({ app: {} }, { settings: { linkTemplate: "{{link}}", debugLogging: false } });
+					const view = new HtmlPlusPlusView({ app: {} }, { settings: { linkTemplate: "{{link}}" } });
 					view.frame = frame;
 					view.file = {};
 					view.searchableContentRequested = true;

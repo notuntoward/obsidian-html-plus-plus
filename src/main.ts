@@ -90,7 +90,6 @@ export interface HtmlPlusPlusSettings
 	tintOpenNoteAnchor: boolean;
 	noteHighlightFlash: NoteHighlightFlash;
 	cleanupDesktopPreview: boolean;
-	debugLogging: boolean;
 	captureFolder: string;
 	autoPrepareCapture: boolean;
 	companionNote: boolean;
@@ -124,7 +123,6 @@ export const DEFAULT_SETTINGS: HtmlPlusPlusSettings = {
 	tintOpenNoteAnchor: true,
 	noteHighlightFlash: "both",
 	cleanupDesktopPreview: true,
-	debugLogging: false,
 	captureFolder: "HTML++ Captures",
 	autoPrepareCapture: false,
 	companionNote: false,
@@ -821,17 +819,6 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 						name: "Create companion Markdown note",
 						desc: "Add frontmatter linking the capture to its source URL.",
 						control: { type: "toggle", key: "companionNote" },
-					},
-				],
-			},
-			{
-				type: "group",
-				heading: "Advanced",
-				items: [
-					{
-						name: "Debug logging",
-						desc: "Enable additional HTML++ diagnostics.",
-						control: { type: "toggle", key: "debugLogging" },
 					},
 				],
 			},

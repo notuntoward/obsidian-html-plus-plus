@@ -60,7 +60,7 @@ describe("annotation link picker", () => {
 		expect(replaceRange).toHaveBeenCalledWith("#q=quote&p=&s=]]", trigger.start, trigger.end);
 	});
 
-	it("does not replace a link fragment that changed while the picker was open", () => {
+	it.each(["[[page.html#Other]]", "[[else.html#Match]]"])("does not insert into a link that changed while the picker was open: %s", (changedLine) => {
 		const app = new App();
 		const snapshot = new TFile();
 		snapshot.path = "page.html";
@@ -76,7 +76,7 @@ describe("annotation link picker", () => {
 		const suggest = new AnnotationSuggest(app);
 		const trigger = suggest.onTrigger({ line: 0, ch: line.length - 2 }, editor, note)!;
 		suggest.context = { ...trigger, editor, file: note };
-		line = "[[page.html#Other]]";
+		line = changedLine;
 		suggest.selectSuggestion({
 			kind: "highlight", id: "1", status: "active", positionHint: 0,
 			selector: { exact: "Matching phrase", prefix: "", suffix: "" },

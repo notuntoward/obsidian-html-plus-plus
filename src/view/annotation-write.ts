@@ -13,7 +13,7 @@ export class AnnotationWriteCancelledError extends Error {
 	}
 }
 
-interface PreparedAnnotationWrite {
+export interface PreparedAnnotationWrite {
 	begin?(): void;
 	abort?(): void;
 	commit(): boolean;

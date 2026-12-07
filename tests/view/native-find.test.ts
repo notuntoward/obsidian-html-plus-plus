@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { App } from "obsidian";
-import { createNativeFindBar, findTextInDocument, SnapshotFind } from "../../src/view/native-find";
+import { createNativeFindBar, SnapshotFind } from "../../src/view/native-find";
 
 describe("HTML++ native find", () => {
 	it("schedules and clears search markers in the snapshot's window, not the active pop-out", () => {
@@ -74,58 +74,6 @@ describe("HTML++ native find", () => {
 			canvas.mockRestore();
 			vi.unstubAllGlobals();
 		}
-	});
-
-	it("uses the frame's native find with literal, case-insensitive, wrapping options", () => {
-		const frame = window.document.createElement("iframe");
-		window.document.body.appendChild(frame);
-		const document = frame.contentDocument!;
-		const find = vi.fn(() => true);
-		Object.defineProperty(document.defaultView, "find", {
-			configurable: true,
-			value: find,
-		});
-
-		expect(findTextInDocument(document, "  target phrase  ", true)).toBe("found");
-		expect(find).toHaveBeenCalledWith("target phrase", false, true, true, false, false, false);
-		frame.remove();
-	});
-
-	it("reports empty, unavailable, and unsuccessful searches distinctly", () => {
-		const frame = window.document.createElement("iframe");
-		window.document.body.appendChild(frame);
-		const emptyDocument = frame.contentDocument!;
-		const find = vi.fn(() => false);
-		Object.defineProperty(emptyDocument.defaultView, "find", {
-			configurable: true,
-			value: find,
-		});
-
-		expect(findTextInDocument(emptyDocument, " \n ")).toBe("empty");
-		expect(find).not.toHaveBeenCalled();
-		expect(findTextInDocument(window.document, "target")).toBe("unavailable");
-		expect(findTextInDocument(emptyDocument, "missing")).toBe("not-found");
-		frame.remove();
-	});
-
-	it("restarts a changed query from the start of the snapshot", () => {
-		const frame = window.document.createElement("iframe");
-		window.document.body.appendChild(frame);
-		const document = frame.contentDocument!;
-		document.body.innerHTML = "<p>alpha beta</p><p>beta alpha</p>";
-		const find = vi.fn(() => true);
-		Object.defineProperty(document.defaultView, "find", {
-			configurable: true,
-			value: find,
-		});
-		const removeAllRanges = vi.spyOn(document.defaultView!.getSelection()!, "removeAllRanges");
-		const addRange = vi.spyOn(document.defaultView!.getSelection()!, "addRange");
-
-		expect(findTextInDocument(document, "alpha", false, true)).toBe("found");
-		expect(removeAllRanges).toHaveBeenCalled();
-		expect(addRange).toHaveBeenCalledOnce();
-		expect(find).toHaveBeenCalledWith("alpha", false, false, true, false, false, false);
-		frame.remove();
 	});
 
 	it("wires the accessible find controls to search direction and close actions", () => {

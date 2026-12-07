@@ -175,7 +175,7 @@ describe("HTML++ plugin", () => {
 			value: () => file,
 		});
 		const view = new HtmlPlusPlusView(app.workspace.getLeaf("tab"), {
-			settings: { linkTemplate: "{{link}}", debugLogging: false },
+			settings: { linkTemplate: "{{link}}" },
 		});
 		view.file = file;
 		const restore = vi.spyOn(view, "restoreUnsavedNoteDraft").mockResolvedValue();
@@ -208,7 +208,7 @@ describe("HTML++ plugin", () => {
 		vi.spyOn(app, "loadLocalStorage").mockImplementation(() => storage);
 		vi.spyOn(app, "saveLocalStorage").mockImplementation((_key, value) => { storage = value; });
 		const view = new HtmlPlusPlusView(app.workspace.getLeaf("tab"), {
-			settings: { linkTemplate: "{{link}}", debugLogging: false },
+			settings: { linkTemplate: "{{link}}" },
 		});
 		view.file = Object.assign(new TFile(), { path: "page.html" });
 		const restore = vi.spyOn(view, "restoreUnsavedNoteDraft").mockResolvedValue();
@@ -271,7 +271,7 @@ describe("HTML++ plugin", () => {
 		setEmptyViewRegistry(app);
 		const view = new HtmlPlusPlusView(
 			{ app } as unknown as WorkspaceLeaf,
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		const openFind = vi.spyOn(view, "openFind").mockImplementation(() => {});
 		let activeView: HtmlPlusPlusView | null = null;
@@ -303,7 +303,7 @@ describe("HTML++ plugin", () => {
 		const htmlLeaf = app.workspace.getLeaf("tab");
 		const view = new HtmlPlusPlusView(
 			htmlLeaf,
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		htmlLeaf.view = view;
 		const zoomIn = vi.spyOn(view.annotationActions, "zoomIn");
@@ -346,7 +346,7 @@ describe("HTML++ plugin", () => {
 		setEmptyViewRegistry(app);
 		const view = new HtmlPlusPlusView(
 			app.workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		const undo = vi.spyOn(view, "undoLastAnnotationWrite").mockResolvedValue();
 		const redo = vi.spyOn(view, "redoLastAnnotationWrite").mockResolvedValue();
@@ -384,7 +384,7 @@ describe("HTML++ plugin", () => {
 		const app = new App();
 		setEmptyViewRegistry(app);
 		const view = new HtmlPlusPlusView(app.workspace.getLeaf("tab"), {
-			settings: { linkTemplate: "{{link}}", debugLogging: false },
+			settings: { linkTemplate: "{{link}}" },
 		});
 		const highlight = vi.spyOn(view, "highlightSelection").mockResolvedValue();
 		const navigate = vi.spyOn(view, "navigateAnnotation").mockImplementation(() => {});
@@ -466,7 +466,7 @@ describe("HTML++ plugin", () => {
 		const defs = tab.getSettingDefinitions();
 		const groups = defs as SettingDefinitionGroup[];
 		expect(groups.map(({ heading }) => heading)).toEqual([
-			"Viewing", "Notes and highlights", "Copying and links", "Highlight palette", "Page capture", "Advanced",
+			"Viewing", "Notes and highlights", "Copying and links", "Highlight palette", "Page capture",
 		]);
 		expect(groups.flatMap(({ items }) => items ?? []).some(({ name }) => name === "Zoom keyboard shortcuts")).toBe(false);
 		const group = groups.find(({ heading }) => heading === "Copying and links")!;

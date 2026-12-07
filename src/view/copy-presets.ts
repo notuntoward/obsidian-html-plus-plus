@@ -148,7 +148,8 @@ export function renderCopyPayload(settings: CopyPresetSettings, target: CopyTarg
 		colorLabel: target.colorLabel,
 		"file.basename": target.basename,
 		title: target.title,
-		url: target.url,
+		// Avoid parsing snapshot metadata unless a template actually requests it.
+		get url() { return target.url; },
 		id: target.id,
 	};
 	const displayTemplate = displayTemplateFor(settings, preset) ?? "{{text}}";

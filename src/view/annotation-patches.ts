@@ -3,7 +3,7 @@ import { DecodingMode, EntityDecoder, htmlDecodeTree } from "entities/decode";
 import { init as initSingleFileNotes, insertHighlightsStylesheet } from "single-file-core/core/notes.js";
 import type { HighlightColorName } from "commons/color";
 import type { BytePatch } from "./byte-patches";
-import { nativeNoteCite, splitNativeNoteRefs } from "./native-notes";
+import { nativeNoteCite, snapshotNoteScale, splitNativeNoteRefs } from "./native-notes";
 import { NOTE_ANCHOR_SELECTOR } from "./element-target";
 import {
 	applySourcePatches,
@@ -387,41 +387,6 @@ export function patchNoteColor(
 	return applySourcePatches(source, patches, onPatches);
 }
 
-export function patchNotePosition(
-	source: string,
-	id: string,
-	x: number,
-	y: number,
-	ownerDocument: Document,
-	onPatches?: (patches: BytePatch[]) => void,
-): string {
-	if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error("The note position is invalid.");
-	const { doc, duplicates } = parseLocated(source);
-	const note = findNote(elements(doc), id);
-	ensureUniqueAttributes(note, duplicates);
-	const panel = elements(note).find((element) => element.tagName === "div" &&
-		element.attrs.some((attr) => attr.name === "class" && attr.value.split(/\s+/).includes("note")));
-	const panelStyle = panel?.attrs.find((attr) => attr.name === "style")?.value;
-	if (!panel || !panelStyle) throw new Error("The note position cannot be mapped safely.");
-	ensureUniqueAttributes(panel, duplicates);
-	const style = ownerDocument.createElement("div").style;
-	style.cssText = panelStyle;
-	if (!style.left.endsWith("px") || !style.top.endsWith("px")) {
-		throw new Error("The note position cannot be mapped safely.");
-	}
-	const oldX = Number(note.attrs.find((attr) => attr.name === "data-note-offset-x")?.value ?? 0);
-	const oldY = Number(note.attrs.find((attr) => attr.name === "data-note-offset-y")?.value ?? 0);
-	if (!Number.isFinite(oldX) || !Number.isFinite(oldY)) throw new Error("The note position is invalid.");
-	if (x === oldX && y === oldY) return source;
-	style.left = `${parseFloat(style.left) + x - oldX}px`;
-	style.top = `${parseFloat(style.top) + y - oldY}px`;
-	return applySourcePatches(source, [
-		setAttribute(note, "data-note-offset-x", String(x), source),
-		setAttribute(note, "data-note-offset-y", String(y), source),
-		replaceAttribute(panel, "style", style.cssText),
-	], onPatches);
-}
-
 function isTransientNoteElement(element: Element): boolean {
 	return element.tagName === "single-file-note" ||
 		element.attrs.some((attr) => attr.name === "class" && attr.value.split(/\s+/).includes("single-file-mask"));
@@ -650,6 +615,7 @@ export function patchNativeNoteState(
 /** Build a new note with SingleFile's own note markup and stylesheet, serialized as a declarative shadow root. */
 function createSingleFileNoteMarkup(
 	displayDocument: Document, id: number, x: number, y: number, color: HighlightColorName, highlightId?: string,
+	anchor?: HTMLElement,
 ): string {
 	const win = displayDocument.defaultView;
 	if (!win) throw new Error("The note can only be created for a displayed snapshot.");
@@ -666,8 +632,10 @@ function createSingleFileNoteMarkup(
 	const panel = shadow?.querySelector<HTMLElement>(".note");
 	if (!shadow || !panel || host.dataset.noteId !== String(id)) throw new Error("SingleFile could not create the note.");
 	panel.setAttribute("style", `position: absolute; left: ${x}px; top: ${y}px;`);
-	host.dataset.noteOffsetX = String(x);
-	host.dataset.noteOffsetY = String(y);
+	const rect = anchor?.getBoundingClientRect();
+	const scale = snapshotNoteScale(displayDocument);
+	host.dataset.noteOffsetX = String(rect ? x - (rect.left + win.scrollX) / scale : x);
+	host.dataset.noteOffsetY = String(rect ? y - (rect.top + win.scrollY) / scale : y);
 	if (highlightId !== undefined) host.dataset.hppHighlightId = highlightId;
 	const template = scratch.createElement("template");
 	template.setAttribute("shadowrootmode", "open");
@@ -776,7 +744,7 @@ export function patchNewNote(
 	const refs = splitNativeNoteRefs(anchor.attrs.find((attr) => attr.name === "data-single-file-note-refs")?.value ?? "");
 	if (refs.includes(String(id))) throw new Error("The new note ID is already referenced.");
 	refs.push(String(id));
-	const note = createSingleFileNoteMarkup(displayDocument, id, x, y, color, highlightId);
+	const note = createSingleFileNoteMarkup(displayDocument, id, x, y, color, highlightId, anchorElement);
 	const refPatch = setAttribute(anchor, "data-single-file-note-refs", refs.join(" "), source);
 	const result = applySourcePatches(source, [
 		refPatch,

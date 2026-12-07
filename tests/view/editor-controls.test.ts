@@ -22,7 +22,7 @@ describe("editor controls in a second document", () => {
 		doc.body.append(stale);
 		const view = new HtmlPlusPlusView(
 			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		const open = vi.fn();
 		view["openHighlightActions"] = open;
@@ -42,7 +42,7 @@ describe("editor controls in a second document", () => {
 		doc.body.append(highlight);
 		const view = new HtmlPlusPlusView(
 			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		const recolor = vi.fn();
 		const note = vi.fn();
@@ -100,7 +100,7 @@ describe("editor controls in a second document", () => {
 		doc.body.append(host);
 		const view = new HtmlPlusPlusView(
 			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 
 		expect(view["findNativeNoteForHighlight"](doc.querySelectorAll<HTMLElement>("span")[1])).toBe(host);
@@ -113,7 +113,7 @@ describe("editor controls in a second document", () => {
 		range.selectNodeContents(doc.querySelector("p")!);
 		const view = new HtmlPlusPlusView(
 			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false, autoCopyHighlightLink: true } },
+			{ settings: { linkTemplate: "{{link}}", autoCopyHighlightLink: true } },
 		);
 		view["selectedRange"] = range;
 		view.file = new TFile();
@@ -138,7 +138,7 @@ describe("editor controls in a second document", () => {
 		doc.body.innerHTML = '<span class="single-file-highlight single-file-highlight-blue" data-singlefile-highlight-id="7">first</span><span class="single-file-highlight single-file-highlight-blue" data-singlefile-highlight-id="7"> second</span>';
 		const view = new HtmlPlusPlusView(
 			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		view["textIndex"] = createDocumentTextIndex(doc.body);
 		const copy = vi.fn(async () => true);
@@ -160,7 +160,7 @@ describe("editor controls in a second document", () => {
 		doc.body.append(highlight);
 		const view = new HtmlPlusPlusView(
 			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", linkTemplatePreset: "quote", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}", linkTemplatePreset: "quote" } },
 		);
 		view.file = Object.assign(new TFile(), { path: "captures/page.html" });
 		view["frame"] = frame;
@@ -194,7 +194,7 @@ describe("editor controls in a second document", () => {
 		doc.body.append(highlight);
 		const view = new HtmlPlusPlusView(
 			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		view.file = Object.assign(new TFile(), { path: "captures/page.html" });
 		view["frame"] = frame;
@@ -233,7 +233,7 @@ describe("editor controls in a second document", () => {
 		doc.body.append(host);
 		const view = new HtmlPlusPlusView(
 			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		view["installNativeNoteAccessibility"](host);
 
@@ -265,7 +265,7 @@ describe("editor controls in a second document", () => {
 		Object.defineProperty(frame, "contentDocument", { value: doc });
 		const view = new HtmlPlusPlusView(
 			app.workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		view.app = app;
 		view.file = Object.assign(new TFile(), { path: draft.path });
@@ -312,7 +312,7 @@ describe("editor controls in a second document", () => {
 		Object.defineProperty(frame, "contentDocument", { value: doc });
 		const view = new HtmlPlusPlusView(
 			app.workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		view.app = app;
 		view.file = Object.assign(new TFile(), { path: draft.path });
@@ -337,7 +337,7 @@ describe("editor controls in a second document", () => {
 		Object.defineProperty(frame, "contentDocument", { value: doc });
 		const view = new HtmlPlusPlusView(
 			app.workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		view.file = Object.assign(new TFile(), { path: draft.path });
 		view["frame"] = frame;
@@ -365,7 +365,7 @@ describe("editor controls in a second document", () => {
 		doc.body.append(host);
 		const view = new HtmlPlusPlusView(
 			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		view.contentEl = popout.createElement("div");
 		const save = vi.fn(async () => true);
@@ -401,7 +401,7 @@ describe("editor controls in a second document", () => {
 		Object.defineProperty(frame, "contentDocument", { value: doc });
 		const view = new HtmlPlusPlusView(
 			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		view.contentEl = popout.createElement("div");
 		view.containerEl = view.contentEl;
@@ -424,7 +424,7 @@ describe("copy presets and highlight automation", () => {
 		const range = doc.createRange();
 		range.selectNodeContents(doc.querySelector("p")!);
 		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
-			settings: { linkTemplate: "{{link}}", linkTemplatePreset: "callout", debugLogging: false, autoCopyHighlightLink: true, ...settings },
+			settings: { linkTemplate: "{{link}}", linkTemplatePreset: "callout", autoCopyHighlightLink: true, ...settings },
 			...plugin,
 		});
 		view["selectedRange"] = range;
@@ -436,7 +436,7 @@ describe("copy presets and highlight automation", () => {
 	it("changes the preset from the Copy chooser without writing the clipboard", async () => {
 		const saveSettings = vi.fn(async () => {});
 		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
-			settings: { linkTemplate: "{{link}}", linkTemplatePreset: "destination", debugLogging: false }, saveSettings,
+			settings: { linkTemplate: "{{link}}", linkTemplatePreset: "destination" }, saveSettings,
 		});
 		const writeText = vi.fn(async (_text: string) => {});
 		const restoreClipboard = installClipboard(writeText);
@@ -501,7 +501,13 @@ describe("copy presets and highlight automation", () => {
 		const markdown = Object.assign(new (MarkdownView as unknown as new () => object)(), {
 			file: { path: "Notes/Reading.md" }, editor: { replaceSelection, focus: vi.fn() },
 		});
-		let target: { leaf: { view: unknown }; path: string } = { leaf: { view: markdown }, path: "Notes/Reading.md" };
+		const leaf = {
+			view: markdown,
+			containerEl: document.createElement("div"),
+			parent: { children: [] as object[] },
+		};
+		leaf.parent.children.push(leaf);
+		let target: { leaf: typeof leaf; path: string } = { leaf, path: "Notes/Reading.md" };
 		const view = highlightView({ autoPasteHighlightLink: true }, { recentMarkdownTarget: () => target });
 		view["writeCopyPayload"] = vi.fn(async () => true);
 		MockNotice.notices.length = 0;
@@ -510,11 +516,17 @@ describe("copy presets and highlight automation", () => {
 		expect(replaceSelection).toHaveBeenCalledWith("> [!HTML|blue] [[captures/page.html#hl=1&color=blue|selected text]]");
 		expect(notices().map((notice) => notice.message)).toContain("Highlight saved · Callout copied.");
 
-		target = { leaf: { view: markdown }, path: "Notes/Other.md" };
+		target = { leaf, path: "Notes/Other.md" };
 		view["selectedRange"] = highlightView({})["selectedRange"];
 		await view["addNativeSelectionHighlight"]("blue");
 		expect(replaceSelection).toHaveBeenCalledOnce();
 		expect(notices().map((notice) => String(notice.message)).some((message) => message.includes("left Markdown untouched"))).toBe(true);
+
+		target = { leaf, path: "Notes/Reading.md" };
+		leaf.parent.children.length = 0;
+		view["selectedRange"] = highlightView({})["selectedRange"];
+		await view["addNativeSelectionHighlight"]("blue");
+		expect(replaceSelection, "closed Markdown editors must not receive auto-paste").toHaveBeenCalledOnce();
 	});
 });
 
@@ -529,7 +541,7 @@ describe("note links", () => {
 		const frame = document.createElement("iframe");
 		Object.defineProperty(frame, "contentDocument", { value: doc });
 		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
-			settings: { linkTemplate: "{{link}}", linkTemplatePreset: "inline", debugLogging: false },
+			settings: { linkTemplate: "{{link}}", linkTemplatePreset: "inline" },
 		});
 		view.file = Object.assign(new TFile(), { path: "captures/page.html", basename: "page" });
 		view["frame"] = frame;

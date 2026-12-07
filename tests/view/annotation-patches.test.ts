@@ -14,7 +14,6 @@ import {
 	patchNewNote,
 	patchNativeNoteState,
 	patchNativeNoteStates,
-	patchNotePosition,
 	patchNoteColor,
 	patchNoteText,
 } from "../../src/view/annotation-patches";
@@ -274,26 +273,15 @@ describe("source-positioned highlight edits", () => {
 		expect(() => patchNoteText(source, "1", "new")).toThrow("ambiguous source attributes");
 	});
 
-	it("updates note offsets and deletes only the selected note and its references", () => {
+	it("deletes only the selected note and its references", () => {
 		const source = readFileSync(resolve("tests", "fixtures", "singlefile-structure.html"), "utf8")
 			.replace('class="note note-anchored note-blue note-selected"', 'class="note note-anchored note-blue note-selected" style="left: 100px; top: 200px; position: absolute;"');
-		const moved = patchNotePosition(source, "2", -5, 40, document);
-		const movedDoc = new DOMParser().parseFromString(moved, "text/html");
-		const host = movedDoc.querySelector<HTMLElement>('single-file-note[data-note-id="2"]')!;
-		const panel = host.querySelector<HTMLTemplateElement>("template")!.content.querySelector<HTMLElement>(".note")!;
-		expect([host.dataset.noteOffsetX, host.dataset.noteOffsetY, panel.style.left, panel.style.top])
-			.toEqual(["-5", "40", "85px", "220px"]);
 		const deleted = patchDeleteNote(source, "2");
 		const doc = new DOMParser().parseFromString(deleted, "text/html");
 		expect(doc.querySelector('single-file-note[data-note-id="2"]')).toBeNull();
 		expect(doc.querySelector('[data-single-file-note-refs="2"]')).toBeNull();
 		expect(doc.querySelectorAll("single-file-note")).toHaveLength(2);
 		expect(deleted).toContain("data-hpp-probe=\"htmlpp-roundtrip\"");
-	});
-
-	it("leaves a note at its existing position byte-identical", () => {
-		const source = "<single-file-note data-note-id='2' data-note-offset-x='10' data-note-offset-y='20'><template><div class='note' style='left:100px;top:200px'></div></template></single-file-note>";
-		expect(patchNotePosition(source, "2", 10, 20, document)).toBe(source);
 	});
 
 	it("records SingleFile note movement, anchoring, collapse and text as reversible byte patches", () => {
@@ -459,6 +447,26 @@ describe("source-positioned highlight edits", () => {
 		expect(saved.querySelectorAll("[data-single-file-note-refs~='1']")).toHaveLength(1);
 		expect(saved.querySelector("p[data-single-file-note-refs~='1']")?.textContent).toBe("Second paragraph");
 		expect(saved.documentElement.hasAttribute("data-single-file-note-refs")).toBe(false);
+	});
+
+	it.each([
+		{ zoom: 100, x: 116, y: 1500 },
+		{ zoom: 50, x: 216, y: 3000 },
+	])("saves anchor-relative note offsets at $zoom% zoom", ({ zoom, x, y }) => {
+		const source = "<html><head></head><body><p>Paragraph</p></body></html>";
+		const display = new DOMParser().parseFromString(source, "text/html");
+		Object.defineProperty(display, "defaultView", { value: window });
+		display.documentElement.dataset.hppZoom = String(zoom);
+		const anchor = display.querySelector<HTMLElement>("p")!;
+		anchor.getBoundingClientRect = () => DOMRect.fromRect({ x: 100, y: 1500, width: 200, height: 40 });
+
+		const updated = patchNewNote(source, display, undefined, undefined, { x, y }, anchor);
+		const saved = new DOMParser().parseFromString(updated, "text/html");
+		const host = saved.querySelector<HTMLElement>("single-file-note")!;
+		expect([host.dataset.noteOffsetX, host.dataset.noteOffsetY],
+			"anchored notes must not save document coordinates as relative offsets").toEqual(["16", "0"]);
+		const panel = host.querySelector("template")!.content.querySelector<HTMLElement>(".note")!;
+		expect([panel.style.left, panel.style.top]).toEqual([`${x}px`, `${y}px`]);
 	});
 
 	it("refuses a detached paragraph note anchor", () => {

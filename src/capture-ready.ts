@@ -1,5 +1,7 @@
 import { readCaptureTitle } from "./capture-title";
 
+const LOADING_CONTENT = "._dash-loading, [aria-busy='true']";
+
 export function waitForRenderedPage(doc: Document): Promise<string> {
 	const win = doc.defaultView;
 	if (!win) return Promise.reject(new Error("The capture page has no window."));
@@ -11,14 +13,14 @@ export function waitForRenderedPage(doc: Document): Promise<string> {
 			observer.disconnect();
 			win.clearTimeout(quietTimer);
 			win.clearTimeout(deadline);
-			if (doc.querySelector("._dash-loading")) {
+			if (doc.querySelector(LOADING_CONTENT)) {
 				reject(new Error("The page is still loading its content. Try preparing it again."));
 			} else {
 				resolve(readCaptureTitle(doc, title));
 			}
 		};
 		const check = (): void => {
-			if (doc.querySelector("._dash-loading, [aria-busy='true']")) {
+			if (doc.querySelector(LOADING_CONTENT)) {
 				quietTimer = win.setTimeout(check, 1000);
 			} else {
 				finish();

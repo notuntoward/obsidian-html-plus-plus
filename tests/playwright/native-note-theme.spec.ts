@@ -10,7 +10,7 @@ const bundle = buildSync({
 			globalThis.noteThemeTest = {
 				makeSource(source) { return patchNoteText(patchNewNote(source, document), "1", "An Obsidian note"); },
 				mount(frame) {
-					const view = new HtmlPlusPlusView({ app: {} }, { settings: { linkTemplate: "{{link}}", debugLogging: false } });
+					const view = new HtmlPlusPlusView({ app: {} }, { settings: { linkTemplate: "{{link}}" } });
 					view.contentEl = document.querySelector(".hpp-view");
 					view.containerEl = view.contentEl;
 					view.frame = frame;

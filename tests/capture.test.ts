@@ -67,12 +67,15 @@ describe("rendered capture readiness", () => {
 		expect(vi.getTimerCount()).toBe(0);
 	});
 
-	it("reports a page that never renders instead of saving its loading shell", async () => {
+	it.each(['<div class="_dash-loading">Loading...</div>', '<main aria-busy="true">Loading...</main>'])("reports a page that never renders instead of saving its loading shell: %s", async (html) => {
 		vi.useFakeTimers();
-		document.body.innerHTML = '<div class="_dash-loading">Loading...</div>';
-		const result = expect(waitForRenderedPage(document)).rejects.toThrow("still loading its content");
+		document.body.innerHTML = html;
+		const result = waitForRenderedPage(document).then(
+			() => null,
+			(error: unknown) => error,
+		);
 		await vi.advanceTimersByTimeAsync(15_000);
-		await result;
+		expect(await result).toMatchObject({ message: expect.stringContaining("still loading its content") });
 		expect(vi.getTimerCount()).toBe(0);
 	});
 });

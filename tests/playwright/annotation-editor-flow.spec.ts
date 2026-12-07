@@ -65,8 +65,6 @@ const bundle = buildSync({
 	stdin: {
 		contents: `${viewSource}
 			import { createSandboxedDocumentHtml } from "./sandbox";
-			import { canRetryCreation, patchNewNote } from "./annotation-patches";
-			import { newNativeNotePosition } from "./native-notes";
 			const state = {
 				source: "",
 				view: null,
@@ -179,7 +177,7 @@ const bundle = buildSync({
 							else state.storage.set(key, value);
 						},
 					};
-					const view = new HtmlPlusPlusView({ app }, { settings: { linkTemplate: "{{link}}", debugLogging: false } });
+					const view = new HtmlPlusPlusView({ app }, { settings: { linkTemplate: "{{link}}" } });
 					state.view = view;
 					view["copyAnnotationLink"] = async () => {
 						state.copyCount++;
@@ -229,11 +227,12 @@ const bundle = buildSync({
 				},
 				async addNote() {
 					const doc = state.view.frame.contentDocument;
-					const position = newNativeNotePosition(doc);
-					await state.view.saveNativeEditor(
-						(source, recordPatches) => patchNewNote(source, document, undefined, recordPatches, position),
-						undefined, true, canRetryCreation,
-					);
+					const anchor = Array.from(doc.querySelectorAll("p")).find((element) => {
+						const rect = element.getBoundingClientRect();
+						return rect.bottom > 0 && rect.top < doc.defaultView.innerHeight;
+					});
+					if (!anchor) throw new Error("The note fixture needs a visible paragraph.");
+					await state.view.placeEditorNote(anchor);
 				},
 				async recolorHighlight(color) { await state.view.changeNativeHighlight("1", color); },
 				async removeHighlight() { await state.view.removeNativeHighlight("1"); },
@@ -2244,9 +2243,15 @@ test(`off-screen note pins follow note position rather than creation order and n
 		await frame.locator(`[data-singlefile-highlight-id="${id}"]`).click();
 		await page.getByRole("button", { name: "Add note", exact: true }).click();
 		await expect(frame.locator("single-file-note")).toHaveCount(5 - id);
+		await expect(frame.locator("single-file-note").last().locator("textarea")).toBeFocused();
 		await frame.locator("single-file-note").last().locator("header").press("Enter");
 		await expect(page.getByRole("button", { name: `Open note ${5 - id}`, exact: true })).toBeVisible();
 	}
+	await expect.poll(() => page.evaluate(() => {
+		const doc = new DOMParser().parseFromString(window.htmlEditorFlow.source, "text/html");
+		return Array.from(doc.querySelectorAll<HTMLTemplateElement>("single-file-note template"))
+			.filter((template) => template.content.querySelector(".note-collapsed")).length;
+	})).toBe(4);
 	await page.evaluate(async () => {
 		const doc = new DOMParser().parseFromString(window.htmlEditorFlow.source, "text/html");
 		doc.querySelectorAll("[data-single-file-note-refs]").forEach((element) => element.removeAttribute("data-single-file-note-refs"));
@@ -2269,6 +2274,7 @@ test(`off-screen note pins follow note position rather than creation order and n
 		.toBeLessThan(bounds!.y + 60);
 	await expect.poll(() => page.getByRole("button", { name: "Open note 3", exact: true }).boundingBox().then((rect) => rect!.y))
 		.toBeLessThan(bounds!.y + 60);
+	await expect(page.locator(".hpp-note-pin")).toHaveCount(4);
 	const pins = await page.locator(".hpp-note-pin").evaluateAll((elements) => elements.map((element) => ({
 		id: element.getAttribute("aria-label"), top: element.getBoundingClientRect().top, bottom: element.getBoundingClientRect().bottom,
 	})).sort((a, b) => a.top - b.top));
@@ -2633,26 +2639,31 @@ for (const action of ["unanchor", "reattach"] as const) {
 	});
 }
 
-test("new notes appear in the visible viewport and use SingleFile's collapse controls", async ({ page }) => {
-	const source = '<html><head></head><body><p>same <b>text</b></p><div style="height:3000px"></div><p id="deep">Deep paragraph</p></body></html>';
+test("new anchored notes stay visible and use SingleFile's collapse controls", async ({ page }) => {
+	const source = '<html><head></head><body><p>same <b>text</b></p><div style="height:3000px"></div><p id="deep">Deep paragraph</p><div style="height:360px"></div></body></html>';
 	await mountHighlightFixture(page, source);
 	await page.locator(".hpp-view").evaluate((element) => { (element as HTMLElement).style.height = "360px"; });
 	const scrollY = () => page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame) => (frame as HTMLIFrameElement).contentWindow!.scrollY);
-	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame) => (frame as HTMLIFrameElement).contentWindow!.scrollTo(0, 2700));
+	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame) =>
+		(frame as HTMLIFrameElement).contentDocument!.querySelector("#deep")!.scrollIntoView());
+	const originalScrollY = await scrollY();
 	await page.evaluate(() => window.htmlEditorFlow.addNote());
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	await expect(frame.locator("single-file-note")).toHaveCount(1);
-	await expect.poll(scrollY).toBe(2700);
-	await page.evaluate(() => window.htmlEditorFlow.addNote());
-	await expect(frame.locator("single-file-note")).toHaveCount(2);
-	await expect.poll(scrollY).toBe(2700);
+	await expect.poll(scrollY).toBe(originalScrollY);
 	const boxes = await frame.locator("single-file-note .note").evaluateAll((panels) =>
 		panels.map((panel) => { const rect = panel.getBoundingClientRect(); return { x: rect.x, y: rect.y }; }));
 	for (const box of boxes) {
 		expect(box.y).toBeGreaterThanOrEqual(0);
 		expect(box.y).toBeLessThan(360);
 	}
-	expect(boxes[1].x !== boxes[0].x || boxes[1].y !== boxes[0].y).toBe(true);
+	await expect(frame.locator("#deep")).toHaveAttribute("data-single-file-note-refs", "1");
+	const persisted = await page.evaluate(() => {
+		const doc = new DOMParser().parseFromString(window.htmlEditorFlow.source, "text/html");
+		const host = doc.querySelector<HTMLElement>("single-file-note")!;
+		return [host.dataset.noteOffsetX, host.dataset.noteOffsetY];
+	});
+	expect(persisted).toEqual(["16", "0"]);
 
 	const first = frame.locator("single-file-note").first();
 	const header = first.getByRole("button", { name: "Move or collapse note" });
@@ -3110,8 +3121,9 @@ test("the guarded editor path saves and reloads annotation actions", async ({ pa
 	await page.evaluate(async () => {
 		const external = window.htmlEditorFlow.source
 			.replace(/single-file-highlight-pink/g, "single-file-highlight-green")
-			.replace("<p>same text</p>", '<p>same <span class="single-file-highlight single-file-highlight-yellow" data-singlefile-highlight-id="2">text</span></p>')
+			.replace(/(<p\b[^>]*>)same text<\/p>/, '$1same <span class="single-file-highlight single-file-highlight-yellow" data-singlefile-highlight-id="2">text</span></p>')
 			.replace('<textarea dir="auto"></textarea>', '<textarea dir="auto">stock edit</textarea>');
+		if (!external.includes('data-singlefile-highlight-id="2"')) throw new Error("The stock-edit fixture did not add its highlight.");
 		window.htmlEditorFlow.setExternalSource(external);
 		await window.htmlEditorFlow.refresh();
 	});
@@ -3153,8 +3165,11 @@ test("the guarded editor path saves and reloads annotation actions", async ({ pa
 		textarea.value = textarea.defaultValue;
 	});
 	const header = frame.getByRole("button", { name: "Move or collapse note" });
-	await header.evaluate((element) => {
+	const dragStart = await header.evaluate((element) => {
 		const doc = element.ownerDocument;
+		const host = doc.querySelector<HTMLElement>("single-file-note")!;
+		const panel = element.closest<HTMLElement>(".note")!;
+		const before = { offsetX: Number(host.dataset.noteOffsetX), left: parseFloat(panel.style.left) };
 		const rect = element.getBoundingClientRect();
 		const startX = rect.left + rect.width / 2;
 		const startY = rect.top + rect.height / 2;
@@ -3164,9 +3179,10 @@ test("the guarded editor path saves and reloads annotation actions", async ({ pa
 		doc.documentElement.dispatchEvent(mouse("mousemove", startX + 20, startY + 15));
 		doc.documentElement.dispatchEvent(mouse("mousemove", startX + 20, startY + 15));
 		doc.dispatchEvent(mouse("mouseup", startX + 20, startY + 15));
+		return before;
 	});
-	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).toContain('data-note-offset-x="32"');
-	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).toContain("left: 40px;");
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).toContain(`data-note-offset-x="${dragStart.offsetX + 20}"`);
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).toContain(`left: ${dragStart.left + 20}px;`);
 	await expect(frame.locator("single-file-note textarea")).toBeVisible();
 	const beforeTyping = await page.evaluate(() => window.htmlEditorFlow.source);
 	const beforeTypingWrites = await page.evaluate(() => window.htmlEditorFlow.writes());

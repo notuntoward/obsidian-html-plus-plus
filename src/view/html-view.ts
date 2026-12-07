@@ -23,7 +23,8 @@ import { buildAnnotationSubpath, parseAnnotationSubpath } from "commons/links";
 import { relativeDirection, type Direction } from "commons/geometry";
 import { createTextQuoteSelector, resolveTextQuoteSelector } from "commons/text-anchor";
 import { ownerWindow, setTimeoutIn, writeClipboardIn } from "commons/windows";
-import { focusLeafAndWindow } from "commons/workspace";
+import { focusLeafAndWindow, isLeafAttached } from "commons/workspace";
+import { extractInfobarData } from "single-file-core/core/infobar.js";
 import { dismissAnnotationOrphan, reconcileAnnotationSelectors, type AnnotationSelectorRecord } from "./annotation-selector-recovery";
 import { createAnnotationSidebar, type AnnotationSidebar, type AnnotationSidebarItem } from "./annotation-sidebar";
 import {
@@ -40,7 +41,6 @@ import {
 import {
 	getAnnotationHistory,
 	type AnnotationHistory,
-	type PreparedHistoryWrite,
 } from "./annotation-history";
 import {
 	canRetryCreation,
@@ -78,7 +78,7 @@ import {
 import { editInfobarMessage } from "./infobar-edit";
 import { patchInfobarContent, readInfobarContentFromDocument } from "./infobar-patch";
 import { init as initSingleFileNotes } from "single-file-core/core/notes.js";
-import { AnnotationWriteCancelledError, writeAnnotationPatch } from "./annotation-write";
+import { AnnotationWriteCancelledError, writeAnnotationPatch, type PreparedAnnotationWrite } from "./annotation-write";
 import { createDocumentTextIndex, type DocumentTextIndex } from "./document-text";
 import { externalAnnotationUrl } from "./external-link";
 import {
@@ -126,7 +126,6 @@ const SCROLL_SETTLE_MS = 100;
 const NOTE_SAVE_DEBOUNCE_MS = 750;
 
 interface HtmlViewSettings extends Partial<Record<HighlightSlotLabelSettingKey, string>>, CopyPresetSettings, SlotActionSettings {
-	debugLogging: boolean;
 	defaultHighlightColor?: HighlightColorName;
 	autoCopyHighlightLink?: boolean;
 	autoFocusPasteTarget?: boolean;
@@ -185,11 +184,6 @@ interface HtmlParserWindow extends Window {
 
 function isColorName(value: string | undefined): value is HighlightColorName {
 	return HIGHLIGHT_PALETTE.some((entry) => entry.name === value);
-}
-
-function getSourceUrl(source: string): string {
-	const header = /^\s*<!--([\s\S]*?)-->/.exec(source)?.[1];
-	return header ? /^\s*url:\s*(\S+)/im.exec(header)?.[1] ?? "" : "";
 }
 
 export function forwardIframeKeydown(ownerDocument: Document, event: KeyboardEvent): boolean {
@@ -494,6 +488,8 @@ export class HtmlPlusPlusView extends EditableFileView {
 		this.closingDrafts = null;
 		this.releaseHistoryFile();
 		this.file = file;
+		this.sourceHtml = "";
+		this.editorReloadRequired = true;
 		this.historyFile = file;
 		this.annotationHistory.registerView(file, this, () => this.hasUnsavedNotes());
 		this.frameReady = false;
@@ -540,8 +536,8 @@ export class HtmlPlusPlusView extends EditableFileView {
 	}
 
 	override async onRename(file: TFile): Promise<void> {
+		if (file !== this.file) return;
 		await super.onRename(file);
-		this.file = file;
 		this.refreshBacklinks();
 	}
 
@@ -1852,7 +1848,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 			before: string,
 			after: string,
 			patches?: BytePatch[],
-		) => Promise<PreparedHistoryWrite | null>,
+		) => Promise<PreparedAnnotationWrite | null>,
 		requireUndo = false,
 	): Promise<boolean> {
 		const file = this.file;
@@ -2157,7 +2153,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 		if (!autoFocusPasteTarget && !autoPasteHighlightLink) return;
 		const target = this.plugin.recentMarkdownTarget?.() ?? null;
 		const view = target?.leaf.view;
-		if (!target || !(view instanceof MarkdownView) || view.file?.path !== target.path) {
+		if (!target || !isLeafAttached(target.leaf) || !(view instanceof MarkdownView) || view.file?.path !== target.path) {
 			new Notice("Highlight saved. Auto-focus and Auto-paste left Markdown untouched: the note you last edited is no longer open.");
 			return;
 		}
@@ -3327,8 +3323,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 		if (!id) return;
 		try {
 			await this.waitForFrameReady();
-			const host = Array.from(this.frame?.contentDocument?.querySelectorAll<HTMLElement>("single-file-note") ?? [])
-				.find((element) => element.dataset.noteId === id);
+			const host = this.nativeNoteById(id);
 			const textarea = host?.shadowRoot?.querySelector<HTMLTextAreaElement>("textarea");
 			if (!textarea) {
 				new Notice("The note was saved, but its editor could not be focused.");
@@ -3930,6 +3925,9 @@ export class HtmlPlusPlusView extends EditableFileView {
 		const file = this.file;
 		if (!file) throw new Error("No snapshot is open.");
 		const settings = this.plugin.settings;
+		const source = this.sourceHtml;
+		const ownerDocument = this.contentEl.ownerDocument;
+		let sourceUrl: string | undefined;
 		return renderCopyPayload(preset ? { ...settings, linkTemplatePreset: preset } : settings, {
 			path: file.path,
 			basename: file.basename,
@@ -3939,7 +3937,13 @@ export class HtmlPlusPlusView extends EditableFileView {
 			color,
 			colorLabel: getHighlightSlotLabel(settings, color),
 			title: this.frame?.contentDocument?.title || file.basename,
-			url: getSourceUrl(this.sourceHtml),
+			get url() {
+				if (sourceUrl !== undefined) return sourceUrl;
+				const Parser = ownerDocument.defaultView?.DOMParser;
+				if (!Parser) throw new Error("The snapshot metadata parser is unavailable.");
+				sourceUrl = extractInfobarData(new Parser().parseFromString(source, "text/html"))?.saveUrl ?? "";
+				return sourceUrl;
+			},
 			id,
 		});
 	}

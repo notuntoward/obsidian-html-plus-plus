@@ -6,6 +6,71 @@ import { HtmlPlusPlusView } from "../../src/view/html-view";
 import { findUnanchoredNativeNotes, nativeNoteCite } from "../../src/view/native-notes";
 
 describe("external snapshot changes", () => {
+	it("blocks editing after a snapshot fails to load instead of using the previous source", async () => {
+		const view = new HtmlPlusPlusView(
+			new App().workspace.getLeaf("tab"),
+			{ settings: { linkTemplate: "{{link}}" } },
+		);
+		const source = "<p>Snapshot</p>";
+		const file = { path: "unreadable.html", stat: { size: source.length } } as TFile;
+		view["sourceHtml"] = source;
+		Object.defineProperties(view.app.vault, {
+			cachedRead: { value: vi.fn().mockRejectedValue(new Error("Read failed")) },
+			readBinary: { value: vi.fn(async () => new TextEncoder().encode(source).buffer) },
+			process: { value: vi.fn(async (_file, callback) => callback(source)) },
+		});
+
+		await view.onLoadFile(file);
+		const saved = await view["saveNativeEditor"]((current) => current.replace("Snapshot", "Changed"), undefined, false);
+
+		expect(saved, "a failed snapshot load must disable annotation writes").toBe(false);
+		expect(view.app.vault.process).not.toHaveBeenCalled();
+		expect(view["sourceHtml"]).toBe("");
+	});
+
+	it("ignores another file's rename and subsequent modification", async () => {
+		const view = new HtmlPlusPlusView(
+			new App().workspace.getLeaf("tab"),
+			{ settings: { linkTemplate: "{{link}}" } },
+		);
+		const snapshot = { path: "snapshot.html", stat: { size: 20 } } as TFile;
+		const note = { path: "lit/renamed.md", stat: { size: 20 } } as TFile;
+		view.file = snapshot;
+		view["sourceHtml"] = "<p>Snapshot annotations</p>";
+		const read = vi.fn().mockResolvedValue("---\ncitekey: renamed\n---");
+		Object.defineProperty(view.app.vault, "cachedRead", { value: read });
+		const render = vi.fn();
+		view["renderSource"] = render;
+		const backlinks = vi.fn();
+		view["refreshBacklinks"] = backlinks;
+
+		await view.onRename(note);
+		if (view.file === note) await view["refreshModifiedSnapshot"](note);
+		expect(view.file, "unrelated rename must preserve the HTML tab's file").toBe(snapshot);
+		expect(read).not.toHaveBeenCalled();
+		expect(render).not.toHaveBeenCalled();
+		expect(backlinks).not.toHaveBeenCalled();
+		expect(view["sourceHtml"]).toBe("<p>Snapshot annotations</p>");
+	});
+
+	it("keeps the snapshot attached and refreshes backlinks after its own rename", async () => {
+		const view = new HtmlPlusPlusView(
+			new App().workspace.getLeaf("tab"),
+			{ settings: { linkTemplate: "{{link}}" } },
+		);
+		const snapshot = { path: "snapshot.html" } as TFile;
+		view.file = snapshot;
+		const backlinks = vi.fn();
+		view["refreshBacklinks"] = backlinks;
+		snapshot.path = "renamed.html";
+
+		await view.onRename(snapshot);
+
+		expect(view.file).toBe(snapshot);
+		expect(view.getState().file).toBe("renamed.html");
+		expect(backlinks).toHaveBeenCalledOnce();
+	});
+
 	it("lists stock-format notes whose anchors were removed without changing their content", () => {
 		const doc = document.implementation.createHTMLDocument("pop-out");
 		doc.documentElement.setAttribute("data-single-file-note-refs", "1 2");
@@ -52,7 +117,7 @@ describe("external snapshot changes", () => {
 	it("warns based on snapshot byte size rather than decoded character count", async () => {
 		const view = new HtmlPlusPlusView(
 			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		const file = { path: "snapshot.html", stat: { size: 50 * 1024 * 1024 + 1 } } as TFile;
 		Object.defineProperty(view.app.vault, "cachedRead", { value: vi.fn().mockResolvedValue("é") });
@@ -69,7 +134,7 @@ describe("external snapshot changes", () => {
 	it("reloads a changed snapshot but not an identical own write", async () => {
 		const view = new HtmlPlusPlusView(
 			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		const file = { path: "snapshot.html", stat: { size: 20 } } as TFile;
 		view.file = file;
@@ -88,7 +153,7 @@ describe("external snapshot changes", () => {
 	it("reconciles device-local selectors when a snapshot frame opens", () => {
 		const view = new HtmlPlusPlusView(
 			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		const file = { path: "snapshot.html" } as TFile;
 		const doc = document.implementation.createHTMLDocument("snapshot");
@@ -137,7 +202,7 @@ describe("external snapshot changes", () => {
 	it("does not discard a note drafted while an external refresh is reading", async () => {
 		const view = new HtmlPlusPlusView(
 			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		const file = { path: "snapshot.html" } as TFile;
 		view.file = file;
@@ -169,7 +234,7 @@ describe("external snapshot changes", () => {
 	it("does not reread after checking for unsaved notes during an external refresh", async () => {
 		const view = new HtmlPlusPlusView(
 			new App().workspace.getLeaf("tab"),
-			{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+			{ settings: { linkTemplate: "{{link}}" } },
 		);
 		const file = { path: "snapshot.html", stat: { size: 20 } } as TFile;
 		view.file = file;

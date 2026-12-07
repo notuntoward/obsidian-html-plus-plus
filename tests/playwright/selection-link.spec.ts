@@ -37,7 +37,7 @@ const bundle = buildSync({
 				mount(frame, toolbar, external = false) {
 					const view = new HtmlPlusPlusView(
 						{ app: { vault: { getName: () => "Test Vault" } } },
-						{ settings: { linkTemplate: "{{link}}", debugLogging: false } },
+						{ settings: { linkTemplate: "{{link}}" } },
 					);
 					view.app.workspace = { getActiveViewOfType: () => view };
 					view.frame = frame;

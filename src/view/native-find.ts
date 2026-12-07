@@ -61,58 +61,10 @@ export class SnapshotFind {
 	}
 }
 
-export type NativeFindResult = "empty" | "found" | "not-found" | "unavailable";
-
-interface NativeFindWindow extends Window {
-	find?: (
-		findString: string,
-		caseSensitive?: boolean,
-		backwards?: boolean,
-		wrap?: boolean,
-		wholeWord?: boolean,
-		searchInFrames?: boolean,
-		showDialog?: boolean
-	) => boolean;
-}
-
 export interface NativeFindBar {
 	element: HTMLDivElement;
 	input: HTMLInputElement;
 	status: HTMLDivElement;
-}
-
-export function clearNativeFindSelection(htmlDocument: Document): void {
-	htmlDocument.defaultView?.getSelection()?.removeAllRanges();
-}
-
-export function findTextInDocument(
-	htmlDocument: Document,
-	query: string,
-	backwards = false,
-	restart = false
-): NativeFindResult {
-	const searchText = query.trim();
-	if (!searchText) {
-		clearNativeFindSelection(htmlDocument);
-		return "empty";
-	}
-
-	const view = htmlDocument.defaultView as NativeFindWindow | null;
-	if (typeof view?.find !== "function") return "unavailable";
-	if (restart) {
-		const selection = view.getSelection();
-		selection?.removeAllRanges();
-		const root = htmlDocument.body ?? htmlDocument.documentElement;
-		if (selection && root) {
-			const range = htmlDocument.createRange();
-			range.setStart(root, 0);
-			range.collapse(true);
-			selection.addRange(range);
-		}
-	}
-	return view.find(searchText, false, backwards, true, false, false, false)
-		? "found"
-		: "not-found";
 }
 
 export function createNativeFindBar(

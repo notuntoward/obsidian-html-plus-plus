@@ -222,10 +222,6 @@ function pushLayoutStylePatch(doc: DefaultTreeAdapterMap["document"], patches: S
 	}
 }
 
-export function planKeepOnlyElement(source: string, target: HTMLElement): ElementCleanupPlan {
-	return planKeepOnlyElements(source, [target]);
-}
-
 export function planKeepOnlyElements(source: string, targets: HTMLElement[]): ElementCleanupPlan {
 	if (!targets.length) throw new Error("Choose at least one element to keep.");
 	const parsed = parseLocated(source);
