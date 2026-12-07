@@ -474,8 +474,10 @@ describe("HTML++ plugin", () => {
 		expect(notesGroup.items?.map((item) => "control" in item ? item.control?.key : undefined))
 			.toEqual(["tintOpenNoteAnchor", "noteHighlightFlash"]);
 		const paletteGroup = groups.find(({ heading }) => heading === "Highlight palette")!;
-		expect(paletteGroup.items).toHaveLength(17);
+		expect(paletteGroup.items).toHaveLength(9);
 		expect(paletteGroup.items?.filter((item) => item.name.endsWith("appearance"))).toHaveLength(4);
+		expect(paletteGroup.items?.some((item) => item.name.includes("copy after highlighting"))).toBe(false);
+		expect(paletteGroup.items?.some((item) => item.name.includes("copy preset"))).toBe(false);
 		const captureGroup = groups.find(({ heading }) => heading === "Page capture")!;
 		expect(captureGroup.heading).toBe("Page capture");
 		expect(plugin.settings).toEqual(DEFAULT_SETTINGS);

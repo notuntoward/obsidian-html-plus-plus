@@ -766,27 +766,6 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 									options: { "singlefile-default": `SingleFile default: ${label}` },
 								},
 							},
-							{
-								name: `${label} · slot ${index + 1} copy after highlighting`,
-								desc: "Override Copy link after highlighting for this slot. Copying from an existing highlight still uses the Copy preset.",
-								control: {
-									type: "dropdown" as const,
-									key: SLOT_AUTO_COPY_KEYS[color],
-									options: { default: "Use global setting", on: "Always copy", off: "Never copy" },
-								},
-							},
-							{
-								name: `${label} · slot ${index + 1} copy preset`,
-								desc: "Preset copied after highlighting with this slot.",
-								control: {
-									type: "dropdown" as const,
-									key: SLOT_COPY_PRESET_KEYS[color],
-									options: {
-										default: "Use the Copy preset",
-										...Object.fromEntries(Object.entries(COPY_PRESETS).map(([id, { label: presetLabel }]) => [id, presetLabel])),
-									},
-								},
-							},
 						];
 					}),
 				],
