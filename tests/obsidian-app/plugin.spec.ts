@@ -5,7 +5,17 @@ import { createServer, type Server } from "node:http";
 import * as path from "node:path";
 import { chromium, expect, test } from "@playwright/test";
 import { launchObsidian, PLUGIN_ID, type ObsidianRun } from "./harness";
-import type { App } from "obsidian";
+import type { App, MarkdownView, Plugin } from "obsidian";
+
+type AutomationPlugin = Plugin & {
+	settings: {
+		linkTemplatePreset: string;
+		autoCopyHighlightLink: boolean;
+		autoFocusPasteTarget: boolean;
+		autoPasteHighlightLink: boolean;
+	};
+};
+type AutomationClipboard = { readText(): string; writeText(text: string): void };
 
 const REPO = path.resolve(__dirname, "..", "..");
 const COMMANDS = [
@@ -13,6 +23,9 @@ const COMMANDS = [
 	"undo-annotation-write", "redo-annotation-write", "save-web-page-as-html", "cancel-save-page", "reveal-last-capture",
 	"highlight-selection-yellow", "highlight-selection-pink", "highlight-selection-blue", "highlight-selection-green",
 	"highlight-selection-default", "next-annotation", "previous-annotation", "zoom-in-html-view", "zoom-out-html-view",
+	"add-note", "arm-highlighter-blue", "arm-highlighter-green", "arm-highlighter-pink", "arm-highlighter-yellow",
+	"cleanup-keep-only", "cleanup-remove-elements", "copy-highlight-link", "fit-snapshot-width", "focus-html-toolbar",
+	"open-link-format-menu", "select-tool", "toggle-annotations", "toggle-highlighter",
 ];
 
 let run: ObsidianRun;
@@ -158,6 +171,365 @@ test("opens a stock SingleFile snapshot in the HTML++ view", async () => {
 	await expect(view.frameLocator(".hpp-frame").locator(".single-file-highlight").first()).toBeVisible();
 });
 
+test("link-format automation toggles change what happens after each new highlight", async () => {
+	try {
+		await run.page.evaluate(async (id) => {
+			const app = (globalThis as typeof globalThis & { app: App }).app;
+			const plugin = Reflect.get(app, "plugins").plugins[id] as AutomationPlugin;
+			Reflect.set(globalThis, "automationSettingsBackup", { ...plugin.settings });
+			Object.assign(plugin.settings, {
+				linkTemplatePreset: "inline",
+				autoCopyHighlightLink: false,
+				autoFocusPasteTarget: false,
+				autoPasteHighlightLink: false,
+			});
+			await plugin.saveData(plugin.settings);
+			const markdown = await app.vault.create("Automation.md", "Notes\n");
+			const target = app.workspace.getLeaf(true);
+			await target.openFile(markdown);
+			target.view.containerEl.setAttribute("data-hpp-automation-probe", "");
+			app.workspace.setActiveLeaf(target, { focus: true });
+			const snapshot = await app.vault.create(
+				"Automation.html",
+				"<html><body>" +
+					["Alpha", "Beta", "Gamma", "Delta", "Epsilon"]
+						.map((word) => `<p>${word}</p>`)
+						.join("") +
+					"</body></html>"
+			);
+			const snapshotLeaf = app.workspace.getLeaf(true);
+			await snapshotLeaf.openFile(snapshot);
+			snapshotLeaf.view.containerEl.setAttribute("data-hpp-automation-probe", "");
+			const clipboard = Reflect.get(globalThis, "require")("electron")
+				.clipboard as AutomationClipboard;
+			Reflect.set(globalThis, "automationClipboardBackup", clipboard.readText());
+			clipboard.writeText("Automation sentinel");
+		}, PLUGIN_ID);
+		const view = run.page.locator("[data-hpp-automation-probe] .hpp-view");
+		const frame = view.frameLocator(".hpp-frame:not(.hpp-frame-pending)");
+		const state = () =>
+			run.page.evaluate(() => {
+				const app = (globalThis as typeof globalThis & { app: App }).app;
+				const target = app.workspace
+					.getLeavesOfType("markdown")
+					.find((leaf) => (leaf.view as MarkdownView).file?.path === "Automation.md");
+				if (!target) throw new Error("Automation target is not open.");
+				return {
+					clipboard: (
+						Reflect.get(globalThis, "require")("electron")
+							.clipboard as AutomationClipboard
+					).readText(),
+					active: app.workspace.getActiveFile()?.path,
+					markdown: (target.view as MarkdownView).editor.getValue(),
+				};
+			});
+		const toggle = async (
+			label: string,
+			key: keyof AutomationPlugin["settings"],
+			value: boolean
+		) => {
+			await view.locator('[data-action="copyMenu"]').click();
+			await run.page.locator(".menu-item").filter({ hasText: label }).click();
+			await expect
+				.poll(() =>
+					run.page.evaluate(
+						async ({ id, key }) => {
+							const app = (globalThis as typeof globalThis & { app: App }).app;
+							const plugin = Reflect.get(app, "plugins").plugins[
+								id
+							] as AutomationPlugin;
+							return (await plugin.loadData())[key] as boolean;
+						},
+						{ id: PLUGIN_ID, key }
+					)
+				)
+				.toBe(value);
+		};
+		const highlight = async (word: string, count: number) => {
+			await frame.getByText(word, { exact: true }).dblclick({ position: { x: 5, y: 8 } });
+			await expect(frame.locator(".single-file-highlight")).toHaveCount(count);
+		};
+		await view.locator('.hpp-highlight-slot[data-highlight-color="pink"]').click();
+		await highlight("Alpha", 1);
+		expect(await state()).toEqual({
+			clipboard: "Automation sentinel",
+			active: "Automation.html",
+			markdown: "Notes\n",
+		});
+
+		await toggle("Copy highlight link", "autoCopyHighlightLink", true);
+		await highlight("Beta", 2);
+		await expect
+			.poll(async () => (await state()).clipboard)
+			.toBe("[[Automation.html#hl=2&color=pink|Beta]]");
+		expect(await state()).toEqual({
+			clipboard: "[[Automation.html#hl=2&color=pink|Beta]]",
+			active: "Automation.html",
+			markdown: "Notes\n",
+		});
+
+		await toggle("Switch to last Markdown note", "autoFocusPasteTarget", true);
+		await highlight("Gamma", 3);
+		await expect.poll(async () => (await state()).active).toBe("Automation.md");
+		expect((await state()).markdown).toBe("Notes\n");
+		await run.page.evaluate(() => {
+			const app = (globalThis as typeof globalThis & { app: App }).app;
+			const leaf = app.workspace.getLeavesOfType("html-plus-plus")
+				.find((leaf) => leaf.view.containerEl.hasAttribute("data-hpp-automation-probe"));
+			if (!leaf) throw new Error("Automation snapshot is not open.");
+			app.workspace.setActiveLeaf(leaf, { focus: true });
+		});
+
+		await toggle("Switch to last Markdown note", "autoFocusPasteTarget", false);
+		await toggle("Paste highlight link there", "autoPasteHighlightLink", true);
+		await highlight("Delta", 4);
+		await expect
+			.poll(async () => (await state()).markdown)
+			.toContain("[[Automation.html#hl=4&color=pink|Delta]]");
+		expect((await state()).active).toBe("Automation.html");
+
+		await toggle("Copy highlight link", "autoCopyHighlightLink", false);
+		const before = await state();
+		await highlight("Epsilon", 5);
+		expect(await state()).toEqual(before);
+	} finally {
+		await run.page.evaluate(async (id) => {
+			const backup = Reflect.get(globalThis, "automationClipboardBackup");
+			if (typeof backup === "string") {
+				(
+					Reflect.get(globalThis, "require")("electron").clipboard as AutomationClipboard
+				).writeText(backup);
+				Reflect.deleteProperty(globalThis, "automationClipboardBackup");
+			}
+			const app = (globalThis as typeof globalThis & { app: App }).app;
+			const plugin = Reflect.get(app, "plugins").plugins[id] as AutomationPlugin;
+			const settings = Reflect.get(globalThis, "automationSettingsBackup");
+			if (settings) {
+				Object.assign(plugin.settings, settings);
+				await plugin.saveData(plugin.settings);
+				Reflect.deleteProperty(globalThis, "automationSettingsBackup");
+			}
+			for (const leaf of [...app.workspace.getLeavesOfType(id), ...app.workspace.getLeavesOfType("markdown")]) {
+				if (leaf.view.containerEl.hasAttribute("data-hpp-automation-probe")) leaf.detach();
+			}
+		}, PLUGIN_ID);
+	}
+});
+
+for (const popout of [false, true]) {
+	test(`Escape keeps highlight actions closed with selected text in the ${popout ? "pop-out" : "main"} window`, async () => {
+		const filePath = `Escape-highlight-${popout}.html`;
+		const source = '<html><body><p><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">Selected text</span></p></body></html>';
+		await run.page.evaluate(async ({ filePath, source, popout }) => {
+			const app = (globalThis as typeof globalThis & { app: App }).app;
+			const file = await app.vault.create(filePath, source);
+			const leaf = app.workspace.getLeaf(popout ? "window" : false);
+			await leaf.openFile(file);
+			app.workspace.setActiveLeaf(leaf, { focus: true });
+		}, { filePath, source, popout });
+		let page = run.page;
+		try {
+			if (popout) {
+				await expect.poll(async () => {
+					for (const candidate of run.page.context().pages()) {
+						if (candidate !== run.page && await candidate.locator(".hpp-view .hpp-frame").count()) {
+							page = candidate;
+							return true;
+						}
+					}
+					return false;
+				}).toBe(true);
+			}
+			const view = page.locator(".workspace-leaf.mod-active .hpp-view");
+			const frame = view.frameLocator(".hpp-frame:not(.hpp-frame-pending)");
+			const mark = frame.locator('[data-singlefile-highlight-id="1"]');
+			await mark.evaluate((element) => {
+				const doc = element.ownerDocument;
+				doc.body.tabIndex = -1;
+				doc.body.focus();
+				const range = doc.createRange();
+				range.setStart(element.firstChild!, 0);
+				range.setEnd(element.firstChild!, element.textContent!.length);
+				const selection = doc.defaultView!.getSelection()!;
+				selection.removeAllRanges();
+				selection.addRange(range);
+				element.dispatchEvent(new doc.defaultView!.MouseEvent("mouseup", { bubbles: true }));
+			});
+			const popup = view.locator(".hpp-saved-highlight-actions");
+			await expect(popup).toBeVisible();
+			await page.keyboard.press("Escape");
+			await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))));
+			await expect(popup).toBeHidden();
+			expect(await mark.evaluate((element) => element.ownerDocument.defaultView!.getSelection()!.toString()))
+				.toBe("Selected text");
+			await mark.evaluate((element) => {
+				element.dispatchEvent(new element.ownerDocument.defaultView!.MouseEvent("mouseup", { bubbles: true }));
+			});
+			await expect(popup).toBeVisible();
+			await popup.getByRole("button", { name: "Copy link as" }).click();
+			await expect(page.locator(".menu:visible")).toBeVisible();
+			await expect(popup).toBeVisible();
+			await page.keyboard.press("Escape");
+			await expect(page.locator(".menu:visible")).toHaveCount(0);
+			await mark.evaluate((element) => {
+				element.dispatchEvent(new element.ownerDocument.defaultView!.MouseEvent("mouseup", { bubbles: true }));
+			});
+			await expect(popup).toBeVisible();
+			await popup.getByRole("button", { name: "Copy highlight link" }).focus();
+			await page.keyboard.press("Escape");
+			await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))));
+			await expect(popup).toBeHidden();
+			expect(readFileSync(path.join(run.vault, filePath), "utf8")).toBe(source);
+		} finally {
+			if (popout && page !== run.page) await page.close();
+		}
+	});
+}
+
+for (const popout of [false, true]) {
+	test(`off-screen element note pin shows an arrow in the ${popout ? "pop-out" : "main"} window`, async () => {
+		const filePath = `Element-pin-direction-${popout}.html`;
+		await run.page.evaluate(async ({ filePath, popout }) => {
+			const app = (globalThis as typeof globalThis & { app: App }).app;
+			const file = await app.vault.create(filePath,
+				"<html><head><style>body{height:2400px}#target{position:absolute;top:80px;left:40px}</style></head><body><p id='target'>Element note anchor</p></body></html>");
+			const leaf = app.workspace.getLeaf(popout ? "window" : false);
+			await leaf.openFile(file);
+			app.workspace.setActiveLeaf(leaf, { focus: true });
+		}, { filePath, popout });
+		let page = run.page;
+		try {
+			if (popout) {
+				await expect.poll(async () => {
+					for (const candidate of run.page.context().pages()) {
+						if (candidate !== run.page && await candidate.locator(".hpp-view .hpp-frame").count()) {
+							page = candidate;
+							return true;
+						}
+					}
+					return false;
+				}).toBe(true);
+			}
+			const view = page.locator(".workspace-leaf.mod-active .hpp-view");
+			await view.evaluate((element) => { (element as HTMLElement).style.maxWidth = "348px"; });
+			const frame = view.frameLocator(".hpp-frame:not(.hpp-frame-pending)");
+			await view.locator('.hpp-top-toolbar [data-action="note"]').click({ timeout: 10000 });
+			await frame.locator("#target").click();
+			await frame.locator("single-file-note textarea").press("Escape");
+			const pin = view.locator('.hpp-note-pin[data-note-id="1"]');
+			await expect(pin).toBeVisible();
+			await expect.poll(async () => run.page.evaluate(async (path) => {
+				const app = (globalThis as typeof globalThis & { app: App }).app;
+				const file = app.vault.getFileByPath(path);
+				if (!file) throw new Error("The note fixture is missing.");
+				return await app.vault.read(file);
+			}, filePath)).toContain("note-collapsed");
+			await frame.locator("#target").evaluate((element) => element.ownerDocument.defaultView!.scrollTo(0, 900));
+			expect(await frame.locator("#target").evaluate((element) => element.getBoundingClientRect().bottom)).toBeLessThan(0);
+			await page.mouse.move(1, 1);
+			const before = await pin.screenshot();
+			const scroll = await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollY);
+			await pin.hover();
+			await expect(pin).toHaveAttribute("data-hpp-note-anchor-direction", "above");
+			await expect(pin.locator(".lucide-arrow-up")).toBeVisible();
+			expect((await pin.screenshot()).equals(before)).toBe(false);
+			expect(await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollY)).toBe(scroll);
+			await view.screenshot({ path: test.info().outputPath(`element-pin-${popout ? "popout" : "main"}.png`) });
+		} finally {
+			if (popout && page !== run.page) await page.close();
+		}
+	});
+}
+
+for (const popout of [false, true]) {
+	test(`annotation controls fit stock Obsidian in the ${popout ? "pop-out" : "main"} window`, async () => {
+		const filePath = `Annotation-controls-${popout}.html`;
+		await run.page.evaluate(async ({ filePath, popout }) => {
+			const app = (globalThis as typeof globalThis & { app: App }).app;
+			const file = await app.vault.create(filePath,
+				'<html><head><style>p{margin:20px 8px}#other{margin-top:180px}</style></head><body><p><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">A linked highlight</span></p><p id="other">A new paragraph anchor</p></body></html>');
+			const leaf = app.workspace.getLeaf(popout ? "window" : false);
+			await leaf.openFile(file);
+			app.workspace.setActiveLeaf(leaf, { focus: true });
+		}, { filePath, popout });
+		let page = run.page;
+		if (popout) {
+			await expect.poll(async () => {
+				const found = await Promise.all(run.page.context().pages().map(async (candidate) =>
+					candidate !== run.page && await candidate.locator(".hpp-view .hpp-frame").count() ? candidate : null));
+				const target = found.find((candidate) => candidate !== null);
+				if (target) page = target;
+				return !!target;
+			}).toBe(true);
+		}
+		const view = page.locator(".workspace-leaf.mod-active .hpp-view");
+		await view.evaluate((element) => { (element as HTMLElement).style.maxWidth = "348px"; });
+		const frame = view.frameLocator(".hpp-frame:not(.hpp-frame-pending)");
+		await frame.locator(".single-file-highlight").click();
+		const popup = view.locator(".hpp-saved-highlight-actions");
+		await expect(popup).toBeVisible();
+		expect(await popup.getByRole("button").evaluateAll((buttons) => {
+			const boxes = buttons.map((button) => button.getBoundingClientRect());
+			return boxes.every((box, index) => boxes.slice(index + 1).every((other) =>
+				Math.min(box.right, other.right) - Math.max(box.left, other.left) <= 1 ||
+				Math.min(box.bottom, other.bottom) - Math.max(box.top, other.top) <= 1));
+		})).toBe(true);
+		await popup.getByRole("button", { name: "Add note", exact: true }).click();
+		const note = frame.locator("single-file-note");
+		await expect(note.getByRole("button", { name: "Show linked highlight" })).toBeVisible();
+		for (const dark of [false, true]) {
+			await page.evaluate((dark) => {
+				document.body.classList.toggle("theme-dark", dark);
+				document.body.classList.toggle("theme-light", !dark);
+				document.body.dispatchEvent(new Event("css-change"));
+			}, dark);
+			// Trigger the plugin's normal theme refresh, without touching vault settings.
+			await run.page.evaluate(() => {
+				const app = (globalThis as typeof globalThis & { app: App }).app;
+				app.workspace.trigger("css-change");
+			});
+			const geometry = await note.locator("header").evaluate((header) => {
+				const rect = header.getBoundingClientRect();
+				const children = Array.from(header.children).map((child) => child.getBoundingClientRect());
+				const icons = Array.from(header.querySelectorAll("svg"));
+				return {
+					fits: children.every((box) => box.left >= rect.left - 1 && box.right <= rect.right + 1),
+					separate: children.every((box, index) => children.slice(index + 1).every((other) =>
+						Math.min(box.right, other.right) - Math.max(box.left, other.left) <= 1)),
+					icons: icons.every((icon) => {
+						const box = icon.getBoundingClientRect();
+						const control = icon.closest("button, .hpp-note-drag-grip")!.getBoundingClientRect();
+						return box.width > 0 && box.height > 0 && box.left >= control.left && box.right <= control.right &&
+							box.top >= control.top && box.bottom <= control.bottom;
+					}),
+					count: icons.length,
+				};
+			});
+			expect(geometry).toEqual({ fits: true, separate: true, icons: true, count: 4 });
+			await expect(note.locator(".note-anchor")).toHaveCount(0);
+			await expect(note.locator(".hpp-note-drag-grip .lucide-grip-vertical")).toBeVisible();
+			expect((await note.locator(".hpp-note-drag-grip").boundingBox())!.width).toBeGreaterThanOrEqual(32);
+			await expect(note.getByRole("button", { name: "Show linked highlight" }).locator(".lucide-highlighter")).toBeVisible();
+			await expect(note.getByRole("button", { name: "Collapse note to margin" }).locator(".lucide-arrow-right-to-line")).toBeVisible();
+			for (const swatch of await view.locator(".hpp-highlight-slot").all()) {
+				await expect(swatch).toHaveCSS("box-shadow", "none");
+				await expect(swatch).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+			}
+			await view.screenshot({ path: test.info().outputPath(`note-${dark ? "dark" : "light"}.png`) });
+		}
+		await expect(note.locator("header")).toHaveAttribute("aria-label", /Move or collapse note/);
+		await note.getByRole("button", { name: "Move or collapse note" }).press("m");
+		await frame.locator("#other").click();
+		await expect(note.locator(".hpp-note-category-chip")).toBeVisible();
+		await expect(note.locator(".hpp-note-category-icon .lucide-pin")).toBeVisible();
+		await expect(note.getByRole("button", { name: "Show linked highlight" })).toHaveCount(0);
+		await view.screenshot({ path: test.info().outputPath("element-note-dark.png") });
+		await note.getByRole("button", { name: "Collapse note to margin" }).press("Space");
+		await expect(view.locator(".hpp-note-pin")).toBeFocused();
+		if (popout) await page.close();
+	});
+}
+
 for (const popout of [false, true]) {
 	test(`toolbar pointer note drag tracks its anchor and tints the open note in the ${popout ? "pop-out" : "main"} window`, async () => {
 		const filePath = `Pointer-note-${popout}.html`;
@@ -202,7 +574,7 @@ for (const popout of [false, true]) {
 			await view.screenshot({ path: test.info().outputPath("open-note-tint.png") });
 			await frame.locator("single-file-note textarea").press("Escape");
 			await expect(frame.locator("#second")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-			await view.getByRole("button", { name: "Open note 1", exact: true }).press("Enter");
+			await view.locator('.hpp-note-pin[data-note-id="1"]').press("Enter");
 			await expect(frame.locator("#second")).toHaveCSS("background-color", tint);
 			const saved = await run.page.evaluate(async (filePath) => {
 				const app = (globalThis as typeof globalThis & { app: App }).app;

@@ -107,18 +107,17 @@ describe("HTML++ plugin", () => {
 		expect(plain.settings.linkTemplatePreset).toBe("destination");
 	});
 
-	it("keeps valid per-slot copy overrides and resets invalid ones", async () => {
+	it("discards retired per-slot copy overrides from saved settings", async () => {
 		const plugin = new HtmlPlusPlusPlugin(new App(), { id: "html-plus-plus", name: "HTML++" } as any);
 		vi.spyOn(plugin, "loadData").mockResolvedValue({
-			autoCopyHighlightLink: false, slotCopyPresetPink: "plain", slotCopyPresetBlue: "callout",
-			slotCopyPresetGreen: "bogus", slotAutoCopyBlue: "on", slotAutoCopyGreen: 3,
+			autoCopyHighlightLink: false, slotCopyPresetBlue: "callout", slotAutoCopyBlue: "on",
 		});
-		vi.spyOn(plugin, "saveData").mockResolvedValue();
+		const persist = vi.spyOn(plugin, "saveData").mockResolvedValue();
 		await plugin.loadSettings();
-		expect(plugin.settings).toMatchObject({
-			slotCopyPresetPink: "destination", slotCopyPresetBlue: "callout", slotCopyPresetGreen: "default",
-			slotCopyPresetYellow: "default", slotAutoCopyBlue: "on", slotAutoCopyGreen: "default",
-		});
+		expect(plugin.settings).not.toHaveProperty("slotCopyPresetBlue");
+		expect(plugin.settings).not.toHaveProperty("slotAutoCopyBlue");
+		expect(plugin.settings.autoCopyHighlightLink).toBe(false);
+		expect(persist).toHaveBeenCalledOnce();
 	});
 
 	it("preserves an existing disabled auto-copy preference", async () => {
@@ -341,6 +340,71 @@ describe("HTML++ plugin", () => {
 		expect(zoomOut).toHaveBeenCalledOnce();
 	});
 
+	it("registers unassigned toolbar palette commands only for the focused HTML++ view", async () => {
+		const app = new App();
+		setEmptyViewRegistry(app);
+		const markdownLeaf = app.workspace.getLeaf("tab");
+		const htmlLeaf = app.workspace.getLeaf("tab");
+		const view = new HtmlPlusPlusView(htmlLeaf, { settings: { linkTemplate: "{{link}}" } });
+		htmlLeaf.view = view;
+		app.workspace.setActiveLeaf(markdownLeaf);
+		const actions = [
+			"pointer", "armColor", "highlighter", "note", "removeElement", "keepContent",
+			"fit", "visibility", "copyMenu", "copyHighlightLink",
+		] as const;
+		const calls = Object.fromEntries(actions.map((action) => [
+			action, vi.spyOn(view.annotationActions, action),
+		])) as Record<(typeof actions)[number], ReturnType<typeof vi.fn>>;
+		const focus = vi.spyOn(view, "focusToolbar");
+		const plugin = new HtmlPlusPlusPlugin(app, { id: "html-plus-plus", name: "HTML++" } as any);
+		await plugin.onload();
+		const commands = (plugin as unknown as {
+			commands: Array<{
+				id: string;
+				hotkeys?: unknown[];
+				checkCallback?: (checking: boolean) => boolean;
+			}>;
+		}).commands;
+		const ids = [
+			"select-tool", "arm-highlighter-pink", "arm-highlighter-yellow", "arm-highlighter-blue",
+			"arm-highlighter-green", "toggle-highlighter", "add-note", "cleanup-remove-elements",
+			"cleanup-keep-only", "fit-snapshot-width", "toggle-annotations", "open-link-format-menu",
+			"copy-highlight-link", "focus-html-toolbar",
+		];
+		const lookup = (id: string) => {
+			const command = commands.find((item) => item.id === id);
+			expect(command?.hotkeys).toBeUndefined();
+			expect(command?.checkCallback).toBeDefined();
+			return command!.checkCallback!;
+		};
+		for (const id of ids) expect(lookup(id)(true)).toBe(false);
+
+		app.workspace.setActiveLeaf(htmlLeaf);
+		for (const id of ids) expect(lookup(id)(true)).toBe(true);
+		lookup("select-tool")(false);
+		lookup("arm-highlighter-pink")(false);
+		lookup("toggle-highlighter")(false);
+		lookup("add-note")(false);
+		lookup("cleanup-remove-elements")(false);
+		lookup("cleanup-keep-only")(false);
+		lookup("fit-snapshot-width")(false);
+		lookup("toggle-annotations")(false);
+		lookup("open-link-format-menu")(false);
+		lookup("copy-highlight-link")(false);
+		lookup("focus-html-toolbar")(false);
+		expect(calls.pointer).toHaveBeenCalledOnce();
+		expect(calls.armColor).toHaveBeenCalledExactlyOnceWith("pink");
+		expect(calls.highlighter).toHaveBeenCalledOnce();
+		expect(calls.note).toHaveBeenCalledOnce();
+		expect(calls.removeElement).toHaveBeenCalledOnce();
+		expect(calls.keepContent).toHaveBeenCalledOnce();
+		expect(calls.fit).toHaveBeenCalledOnce();
+		expect(calls.visibility).toHaveBeenCalledOnce();
+		expect(calls.copyMenu).toHaveBeenCalledOnce();
+		expect(calls.copyHighlightLink).toHaveBeenCalledOnce();
+		expect(focus).toHaveBeenCalledOnce();
+	});
+
 	it("offers annotation undo and redo only in an HTML++ view", async () => {
 		const app = new App();
 		setEmptyViewRegistry(app);
@@ -500,10 +564,6 @@ describe("HTML++ plugin", () => {
 		expect(plugin.settings.highlightLabelGreen).toBe("Definition");
 		await tab.setControlValue("autoCopyHighlightLink", true);
 		expect(plugin.settings.autoCopyHighlightLink).toBe(true);
-		await tab.setControlValue("slotCopyPresetBlue", "inline");
-		expect(plugin.settings.slotCopyPresetBlue).toBe("inline");
-		await tab.setControlValue("slotAutoCopyBlue", "sometimes");
-		expect(plugin.settings.slotAutoCopyBlue).toBe("default");
 		const leaf = app.workspace.getLeaf("tab");
 		const view = new HtmlPlusPlusView(leaf, plugin);
 		leaf.view = view;

@@ -108,11 +108,13 @@ export function createNativeFindBar(
 	status.setAttribute("aria-live", "polite");
 
 	input.addEventListener("input", () => onFind(input.value, false, true));
-	input.addEventListener("keydown", (event) => {
+	element.addEventListener("keydown", (event) => {
+		if (event.isComposing) return;
 		if (event.key === "Escape") {
 			event.preventDefault();
+			event.stopPropagation();
 			onClose();
-		} else if (event.key === "Enter") {
+		} else if (event.target === input && event.key === "Enter") {
 			event.preventDefault();
 			onFind(input.value, event.shiftKey);
 		}

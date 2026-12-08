@@ -56,13 +56,21 @@ describe("copy presets", () => {
 });
 
 describe("per-slot highlight actions", () => {
-	it("shows slot overrides and slot-enabled automation in the copy status", async () => {
+	it("shows the global link format and enabled automation in the toolbar status", async () => {
 		const { copyStatusText } = await import("../../src/view/annotation-toolbar");
 		expect(copyStatusText({
-			linkTemplatePreset: "callout", autoCopyHighlightLink: false, autoPasteHighlightLink: true,
-			slotAutoCopyGreen: "on", slotCopyPresetGreen: "inline", highlightLabelGreen: "Definition",
-		})).toBe("Preset: Callout · Auto-copy off · Auto-paste on · Slot overrides: Definition");
+			linkTemplatePreset: "callout", autoCopyHighlightLink: true,
+			autoFocusPasteTarget: true, autoPasteHighlightLink: true,
+		})).toEqual({
+			formatLabel: "Callout",
+			autoIcons: ["clipboard-copy", "app-window", "clipboard-paste"],
+			description: "Link format: Callout. After each new highlight: copy highlight link, switch to the last Markdown note, paste the highlight link there.",
+		});
 		expect(copyStatusText({ linkTemplatePreset: "callout", autoCopyHighlightLink: false, autoPasteHighlightLink: true }))
-			.toBe("Preset: Callout · Auto-copy off");
+			.toEqual({
+				formatLabel: "Callout",
+				autoIcons: [],
+				description: "Link format: Callout. No automatic actions after a new highlight.",
+			});
 	});
 });

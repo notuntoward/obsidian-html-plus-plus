@@ -3,7 +3,7 @@ import { DecodingMode, EntityDecoder, htmlDecodeTree } from "entities/decode";
 import { init as initSingleFileNotes, insertHighlightsStylesheet } from "single-file-core/core/notes.js";
 import type { HighlightColorName } from "commons/color";
 import type { BytePatch } from "./byte-patches";
-import { nativeNoteCite, snapshotNoteScale, splitNativeNoteRefs } from "./native-notes";
+import { initializeNativeNoteAttachment, nativeNoteCite, nativeNoteInitialPosition, splitNativeNoteRefs } from "./native-notes";
 import { NOTE_ANCHOR_SELECTOR } from "./element-target";
 import {
 	applySourcePatches,
@@ -191,14 +191,12 @@ function nativeHighlightElements(all: Element[], id: string): Element[] {
 	});
 }
 
-export function patchHighlight(
-	source: string,
+function highlightSourcePatches(
+	all: Element[],
+	duplicates: number[],
 	id: string,
 	color: HighlightColorName | null,
-	onPatches?: (patches: BytePatch[]) => void,
-): string {
-	const { doc, duplicates } = parseLocated(source);
-	const all = elements(doc);
+): SourcePatch[] {
 	const matches = nativeHighlightElements(all, id);
 	if (!matches.length) throw new Error("The highlight was not found in the snapshot.");
 
@@ -225,7 +223,43 @@ export function patchHighlight(
 			patches.push(replaceAttribute(note, "data-hpp-highlight-id", null));
 		}
 	}
-	return applySourcePatches(source, patches, onPatches);
+	return patches;
+}
+
+function noteColorSourcePatches(
+	all: Element[],
+	duplicates: number[],
+	source: string,
+	id: string,
+	color: HighlightColorName,
+): SourcePatch[] {
+	const note = findNote(all, id);
+	ensureUniqueAttributes(note, duplicates);
+	const panels = elements(note).filter((element) => element.tagName === "div" &&
+		element.attrs.some((attr) => attr.name === "class" && attr.value.split(/\s+/).includes("note")));
+	if (panels.length !== 1) throw new Error("The note panel was not found uniquely in the snapshot.");
+	ensureUniqueAttributes(panels[0], duplicates);
+	const classes = panels[0].attrs.find((attr) => attr.name === "class")?.value.split(/\s+/).filter(Boolean) ?? [];
+	const isColor = (name: string): boolean => /^note-(pink|yellow|blue|green)$/.test(name);
+	const index = classes.findIndex(isColor);
+	const next = classes.filter((name) => !isColor(name));
+	next.splice(index >= 0 ? index : next.indexOf("note") + 1, 0, `note-${color}`);
+	const patches: SourcePatch[] = [];
+	updateAttribute(panels[0], "class", next.join(" "), source, patches);
+	if (panels[0].attrs.some((attr) => attr.name === "data-color")) {
+		updateAttribute(panels[0], "data-color", `note-${color}`, source, patches);
+	}
+	return patches;
+}
+
+export function patchHighlight(
+	source: string,
+	id: string,
+	color: HighlightColorName | null,
+	onPatches?: (patches: BytePatch[]) => void,
+): string {
+	const { doc, duplicates } = parseLocated(source);
+	return applySourcePatches(source, highlightSourcePatches(elements(doc), duplicates, id, color), onPatches);
 }
 
 function findNote(all: Element[], id: string): Element {
@@ -368,22 +402,22 @@ export function patchNoteColor(
 	onPatches?: (patches: BytePatch[]) => void,
 ): string {
 	const { doc, duplicates } = parseLocated(source);
-	const note = findNote(elements(doc), id);
-	ensureUniqueAttributes(note, duplicates);
-	const panels = elements(note).filter((element) => element.tagName === "div" &&
-		element.attrs.some((attr) => attr.name === "class" && attr.value.split(/\s+/).includes("note")));
-	if (panels.length !== 1) throw new Error("The note panel was not found uniquely in the snapshot.");
-	ensureUniqueAttributes(panels[0], duplicates);
-	const classes = panels[0].attrs.find((attr) => attr.name === "class")?.value.split(/\s+/).filter(Boolean) ?? [];
-	const isColor = (name: string): boolean => /^note-(pink|yellow|blue|green)$/.test(name);
-	const index = classes.findIndex(isColor);
-	const next = classes.filter((name) => !isColor(name));
-	next.splice(index >= 0 ? index : next.indexOf("note") + 1, 0, `note-${color}`);
-	const patches: SourcePatch[] = [];
-	updateAttribute(panels[0], "class", next.join(" "), source, patches);
-	if (panels[0].attrs.some((attr) => attr.name === "data-color")) {
-		updateAttribute(panels[0], "data-color", `note-${color}`, source, patches);
-	}
+	return applySourcePatches(source, noteColorSourcePatches(elements(doc), duplicates, source, id, color), onPatches);
+}
+
+export function patchHighlightAndNoteColor(
+	source: string,
+	highlightId: string,
+	noteId: string,
+	color: HighlightColorName,
+	onPatches?: (patches: BytePatch[]) => void,
+): string {
+	const { doc, duplicates } = parseLocated(source);
+	const all = elements(doc);
+	const patches = [
+		...highlightSourcePatches(all, duplicates, highlightId, color),
+		...noteColorSourcePatches(all, duplicates, source, noteId, color),
+	];
 	return applySourcePatches(source, patches, onPatches);
 }
 
@@ -519,10 +553,7 @@ function planNativeNoteStatePatches(
 	updateAttribute(sourcePanel, "style", displayStyle, source, patches);
 	updateAttribute(note, "data-note-offset-x", noteX, source, patches);
 	updateAttribute(note, "data-note-offset-y", noteY, source, patches);
-	const highlightId = displayHost.getAttribute("data-hpp-highlight-id");
-	if (highlightId !== null) {
-		updateAttribute(note, "data-hpp-highlight-id", highlightId, source, patches);
-	}
+	updateAttribute(note, "data-hpp-highlight-id", displayHost.getAttribute("data-hpp-highlight-id"), source, patches);
 
 	if (displayTextarea.value.includes("\0") || displayTextarea.value.includes("\r")) {
 		throw new Error("The note text cannot be preserved in an HTML textarea.");
@@ -614,7 +645,7 @@ export function patchNativeNoteState(
 
 /** Build a new note with SingleFile's own note markup and stylesheet, serialized as a declarative shadow root. */
 function createSingleFileNoteMarkup(
-	displayDocument: Document, id: number, x: number, y: number, color: HighlightColorName, highlightId?: string,
+	displayDocument: Document, id: number, x: number, y: number, color: string, highlightId?: string,
 	anchor?: HTMLElement,
 ): string {
 	const win = displayDocument.defaultView;
@@ -631,12 +662,7 @@ function createSingleFileNoteMarkup(
 	const shadow = host.shadowRoot;
 	const panel = shadow?.querySelector<HTMLElement>(".note");
 	if (!shadow || !panel || host.dataset.noteId !== String(id)) throw new Error("SingleFile could not create the note.");
-	panel.setAttribute("style", `position: absolute; left: ${x}px; top: ${y}px;`);
-	const rect = anchor?.getBoundingClientRect();
-	const scale = snapshotNoteScale(displayDocument);
-	host.dataset.noteOffsetX = String(rect ? x - (rect.left + win.scrollX) / scale : x);
-	host.dataset.noteOffsetY = String(rect ? y - (rect.top + win.scrollY) / scale : y);
-	if (highlightId !== undefined) host.dataset.hppHighlightId = highlightId;
+	initializeNativeNoteAttachment(host, anchor, { x, y }, highlightId);
 	const template = scratch.createElement("template");
 	template.setAttribute("shadowrootmode", "open");
 	shadow.childNodes.forEach((node) => template.content.append(node.cloneNode(true)));
@@ -678,15 +704,7 @@ export function patchMoveNoteAnchor(
 	const referenced = all.filter((element) => splitNativeNoteRefs(
 		element.attrs.find((attr) => attr.name === "data-single-file-note-refs")?.value ?? "",
 	).includes(id));
-	if (referenced.length === 1 && referenced[0] === anchor) return source;
 	const patches: SourcePatch[] = [];
-	const previousHighlight = referenced.find((element) =>
-		element.attrs.some((attr) => attr.name === "class" && attr.value.split(/\s+/).includes("single-file-highlight")) &&
-		element.attrs.some((attr) => attr.name === "data-singlefile-highlight-id"));
-	const highlightId = previousHighlight?.attrs.find((attr) => attr.name === "data-singlefile-highlight-id")?.value;
-	if (highlightId && !note.attrs.some((attr) => attr.name === "data-hpp-highlight-id")) {
-		updateAttribute(note, "data-hpp-highlight-id", highlightId, source, patches);
-	}
 	for (const element of new Set([...referenced, anchor])) {
 		ensureUniqueAttributes(element, duplicates);
 		const refs = splitNativeNoteRefs(element.attrs.find((attr) => attr.name === "data-single-file-note-refs")?.value ?? "")
@@ -694,8 +712,21 @@ export function patchMoveNoteAnchor(
 		if (element === anchor) refs.push(id);
 		updateAttribute(element, "data-single-file-note-refs", refs.length ? refs.join(" ") : null, source, patches);
 	}
-	updateAttribute(note, "data-note-offset-x", "16", source, patches);
-	updateAttribute(note, "data-note-offset-y", "0", source, patches);
+	const noteElements = elements(note);
+	const panel = noteElements.find((element) => element.tagName === "div" &&
+		element.attrs.some((attr) => attr.name === "class" && attr.value.split(/\s+/).includes("note")));
+	const color = panel?.attrs.find((attr) => attr.name === "class")?.value.split(/\s+/)
+		.find((name) => /^note-(pink|yellow|blue|green)$/.test(name))?.slice("note-".length);
+	const textarea = noteElements.find((element) => element.tagName === "textarea");
+	const location = note.sourceCodeLocation;
+	if (!color || !textarea || !location?.endTag) throw new Error("The note attachment cannot be mapped safely.");
+	const text = textarea.childNodes.map((node) => "value" in node ? node.value : "").join("").replace(/\r\n?/g, "\n");
+	const position = nativeNoteInitialPosition(anchorElement);
+	const fresh = createSingleFileNoteMarkup(displayDocument, Number(id), position.x, position.y, color, undefined, anchorElement);
+	patches.push({
+		start: location.startOffset, end: location.endOffset,
+		replacement: patchNoteText(fresh, id, text),
+	});
 	return applySourcePatches(source, patches, onPatches);
 }
 
@@ -788,6 +819,42 @@ export function patchDeleteNote(
 			element.sourceCodeLocation.endOffset <= location.endOffset) continue;
 		ensureUniqueAttributes(element, duplicates);
 		const remaining = ids.filter((value) => value !== id);
+		patches.push(replaceAttribute(element, ref.name, remaining.length ? remaining.join(" ") : null));
+	}
+	return applySourcePatches(source, patches, onPatches);
+}
+
+export function patchDeleteAnnotations(
+	source: string,
+	highlightIds: readonly string[],
+	noteIds: readonly string[],
+	onPatches?: (patches: BytePatch[]) => void,
+): string {
+	const { doc, duplicates } = parseLocated(source);
+	const all = elements(doc);
+	const notes = new Set(noteIds);
+	const patches: SourcePatch[] = [];
+	const removedNotes = [...notes].map((id) => {
+		const note = findNote(all, id);
+		ensureUniqueAttributes(note, duplicates);
+		const location = note.sourceCodeLocation;
+		if (!location?.startTag || !location.endTag) throw new Error("The note has no removable source range.");
+		return { start: location.startOffset, end: location.endOffset, replacement: "" };
+	});
+	patches.push(...removedNotes);
+	for (const id of new Set(highlightIds)) {
+		patches.push(...highlightSourcePatches(all, duplicates, id, null).filter((patch) =>
+			!removedNotes.some((note) => patch.start >= note.start && patch.end <= note.end)));
+	}
+	for (const element of all) {
+		const location = element.sourceCodeLocation;
+		if (location && removedNotes.some((note) => location.startOffset >= note.start && location.endOffset <= note.end)) continue;
+		const ref = element.attrs.find((attr) => attr.name === "data-single-file-note-refs");
+		if (!ref) continue;
+		const ids = splitNativeNoteRefs(ref.value);
+		if (!ids.some((id) => notes.has(id))) continue;
+		ensureUniqueAttributes(element, duplicates);
+		const remaining = ids.filter((id) => !notes.has(id));
 		patches.push(replaceAttribute(element, ref.name, remaining.length ? remaining.join(" ") : null));
 	}
 	return applySourcePatches(source, patches, onPatches);

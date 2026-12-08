@@ -12,7 +12,7 @@ interface CopyPresetDefinition {
 }
 
 export const COPY_PRESETS = {
-	destination: { label: "Destination", format: "{{destination}}", display: null },
+	destination: { label: "Link only", format: "{{destination}}", display: null },
 	inline: { label: "Inline link", format: "{{linkWithDisplay}}", display: "{{quote}}" },
 	compactQuote: { label: "Compact quote", format: "> {{quote}} {{linkWithDisplay}}", display: "{{file.basename}}" },
 	callout: { label: "Callout", format: LINK_TEMPLATE_PRESETS.callout, display: "{{text}}" },
@@ -23,6 +23,11 @@ export const COPY_PRESETS = {
 export type LinkTemplatePreset = keyof typeof COPY_PRESETS;
 export const CHOOSER_PRESETS = ["destination", "inline", "compactQuote", "callout"] as const satisfies readonly LinkTemplatePreset[];
 export const LEGACY_PRESETS = ["quote", "custom"] as const satisfies readonly LinkTemplatePreset[];
+export const LINK_FORMAT_PRESETS = [
+	...CHOOSER_PRESETS,
+	"custom",
+	"quote",
+] as const satisfies readonly LinkTemplatePreset[];
 
 export function isLinkTemplatePreset(value: unknown): value is LinkTemplatePreset {
 	return typeof value === "string" && Object.keys(COPY_PRESETS).includes(value);
@@ -40,60 +45,17 @@ export function copyPresetActionLabel(preset: LinkTemplatePreset): string {
 	return preset === "custom" ? "Copy with custom template" : `Copy ${COPY_PRESETS[preset].label.toLocaleLowerCase()}`;
 }
 
-export const SLOT_COPY_PRESET_KEYS = {
-	pink: "slotCopyPresetPink",
-	yellow: "slotCopyPresetYellow",
-	blue: "slotCopyPresetBlue",
-	green: "slotCopyPresetGreen",
-} as const;
-
-export const SLOT_AUTO_COPY_KEYS = {
-	pink: "slotAutoCopyPink",
-	yellow: "slotAutoCopyYellow",
-	blue: "slotAutoCopyBlue",
-	green: "slotAutoCopyGreen",
-} as const;
-
-export type SlotName = keyof typeof SLOT_COPY_PRESET_KEYS;
-export type SlotCopyPresetSettingKey = (typeof SLOT_COPY_PRESET_KEYS)[SlotName];
-export type SlotAutoCopySettingKey = (typeof SLOT_AUTO_COPY_KEYS)[SlotName];
-/** "default" follows the global preset; any preset ID overrides it for highlights made with that slot. */
-export type SlotCopyPresetOverride = "default" | LinkTemplatePreset;
-/** "default" follows the global Auto-copy toggle. */
-export type SlotAutoCopyOverride = "default" | "on" | "off";
-
-export function isSlotCopyPresetOverride(value: unknown): value is SlotCopyPresetOverride {
-	return value === "default" || isLinkTemplatePreset(value);
-}
-
-export function isSlotAutoCopyOverride(value: unknown): value is SlotAutoCopyOverride {
-	return value === "default" || value === "on" || value === "off";
-}
-
-export interface SlotActionSettings extends Pick<CopyPresetSettings, "linkTemplatePreset">,
-	Partial<Record<SlotCopyPresetSettingKey, string>>, Partial<Record<SlotAutoCopySettingKey, string>> {
+export interface HighlightCopySettings extends Pick<CopyPresetSettings, "linkTemplatePreset"> {
 	autoCopyHighlightLink?: boolean;
 }
 
-/** The copy that runs after a highlight is saved with this slot, after applying its per-slot overrides. */
-export function slotHighlightAction(
-	settings: SlotActionSettings, slot: string,
-): { copy: boolean; preset: LinkTemplatePreset; overridden: boolean } {
-	const known = slot in SLOT_COPY_PRESET_KEYS ? slot as SlotName : null;
-	const presetOverride = known ? settings[SLOT_COPY_PRESET_KEYS[known]] : undefined;
-	const autoOverride = known ? settings[SLOT_AUTO_COPY_KEYS[known]] : undefined;
-	const presetOverridden = presetOverride !== undefined && presetOverride !== "default" && isLinkTemplatePreset(presetOverride);
-	const autoOverridden = autoOverride === "on" || autoOverride === "off";
-	return {
-		copy: autoOverridden ? autoOverride === "on" : settings.autoCopyHighlightLink === true,
-		preset: presetOverridden ? presetOverride : activePreset(settings),
-		overridden: presetOverridden || autoOverridden,
-	};
+/** The link format and copy automation are global and apply equally to every category. */
+export function highlightCopyAction(settings: HighlightCopySettings): { copy: boolean; preset: LinkTemplatePreset } {
+	return { copy: settings.autoCopyHighlightLink === true, preset: activePreset(settings) };
 }
 
-/** Whether any slot copies after highlighting, so Auto-focus and Auto-paste can apply. */
-export function anySlotCopies(settings: SlotActionSettings): boolean {
-	return Object.keys(SLOT_COPY_PRESET_KEYS).some((slot) => slotHighlightAction(settings, slot).copy);
+export function anySlotCopies(settings: HighlightCopySettings): boolean {
+	return settings.autoCopyHighlightLink === true;
 }
 
 export interface CopyPresetSettings {

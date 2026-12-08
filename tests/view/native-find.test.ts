@@ -105,4 +105,20 @@ describe("HTML++ native find", () => {
 		]);
 		expect(onClose).toHaveBeenCalledTimes(2);
 	});
+
+	it("dismisses find from its buttons without treating composing Escape as dismissal", () => {
+		new App();
+		const doc = document.implementation.createHTMLDocument("pop-out");
+		const onClose = vi.fn();
+		const bar = createNativeFindBar(doc.body, vi.fn(), onClose);
+		const next = bar.element.querySelector<HTMLButtonElement>(".hpp-find-next")!;
+		next.dispatchEvent(new KeyboardEvent("keydown", {
+			key: "Escape", isComposing: true, bubbles: true,
+		}));
+		expect(onClose).not.toHaveBeenCalled();
+		next.dispatchEvent(new KeyboardEvent("keydown", {
+			key: "Escape", bubbles: true, cancelable: true,
+		}));
+		expect(onClose).toHaveBeenCalledOnce();
+	});
 });

@@ -32,16 +32,8 @@ import {
 	COPY_PRESETS,
 	isLinkTemplatePreset,
 	LINK_TEMPLATE_PRESETS,
-	isSlotAutoCopyOverride,
-	isSlotCopyPresetOverride,
 	presetUsesDisplay,
-	SLOT_AUTO_COPY_KEYS,
-	SLOT_COPY_PRESET_KEYS,
 	type LinkTemplatePreset,
-	type SlotAutoCopyOverride,
-	type SlotAutoCopySettingKey,
-	type SlotCopyPresetOverride,
-	type SlotCopyPresetSettingKey,
 } from "./view/copy-presets";
 import { openExternalAnnotation } from "./view/external-link";
 import { registerHtmlHoverPreviews } from "./view/hover-preview";
@@ -77,8 +69,7 @@ function isInternalHotkeyManager(value: unknown): value is InternalHotkeyManager
 }
 
 export interface HtmlPlusPlusSettings
-	extends Record<HighlightSlotLabelSettingKey, string>, Record<HighlightSlotAppearanceSettingKey, string>,
-	Record<SlotCopyPresetSettingKey, SlotCopyPresetOverride>, Record<SlotAutoCopySettingKey, SlotAutoCopyOverride> {
+	extends Record<HighlightSlotLabelSettingKey, string>, Record<HighlightSlotAppearanceSettingKey, string> {
 	ownHtmlExtension: boolean;
 	linkTemplate: string;
 	linkTemplatePreset: LinkTemplatePreset;
@@ -109,14 +100,6 @@ export const DEFAULT_SETTINGS: HtmlPlusPlusSettings = {
 	highlightAppearanceYellow: DEFAULT_HIGHLIGHT_SLOT_APPEARANCES.yellow,
 	highlightAppearanceBlue: DEFAULT_HIGHLIGHT_SLOT_APPEARANCES.blue,
 	highlightAppearanceGreen: DEFAULT_HIGHLIGHT_SLOT_APPEARANCES.green,
-	slotCopyPresetPink: "default",
-	slotCopyPresetYellow: "default",
-	slotCopyPresetBlue: "default",
-	slotCopyPresetGreen: "default",
-	slotAutoCopyPink: "default",
-	slotAutoCopyYellow: "default",
-	slotAutoCopyBlue: "default",
-	slotAutoCopyGreen: "default",
 	autoCopyHighlightLink: false,
 	autoFocusPasteTarget: false,
 	autoPasteHighlightLink: false,
@@ -222,6 +205,43 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				return true;
 			},
 		});
+		const addHtmlViewCommand = (
+			id: string,
+			name: string,
+			run: (view: HtmlPlusPlusView) => void,
+		): void => {
+			this.addCommand({
+				id,
+				name,
+				checkCallback: (checking) => {
+					const view = getActiveLeafInFocusedWindow(this.app)?.view;
+					if (!(view instanceof HtmlPlusPlusView)) return false;
+					if (!checking) run(view);
+					return true;
+				},
+			});
+		};
+		addHtmlViewCommand("select-tool", "Select tool", (view) => view.annotationActions.pointer());
+		for (const color of HIGHLIGHT_PALETTE) {
+			addHtmlViewCommand(
+				`arm-highlighter-${color.name}`,
+				`Arm ${color.label.toLowerCase()} highlighter`,
+				(view) => view.annotationActions.armColor(color.name),
+			);
+		}
+		addHtmlViewCommand("toggle-highlighter", "Toggle highlighter", (view) => view.annotationActions.highlighter());
+		addHtmlViewCommand("add-note", "Add note", (view) => view.annotationActions.note());
+		addHtmlViewCommand("cleanup-remove-elements", "Clean up: remove elements",
+			(view) => view.annotationActions.removeElement());
+		addHtmlViewCommand("cleanup-keep-only", "Clean up: keep only", (view) => view.annotationActions.keepContent());
+		addHtmlViewCommand("fit-snapshot-width", "Fit snapshot width", (view) => view.annotationActions.fit());
+		addHtmlViewCommand("toggle-annotations", "Show or hide annotations",
+			(view) => view.annotationActions.visibility());
+		addHtmlViewCommand("open-link-format-menu", "Open link format menu",
+			(view) => view.annotationActions.copyMenu());
+		addHtmlViewCommand("copy-highlight-link", "Copy highlight link",
+			(view) => view.annotationActions.copyHighlightLink());
+		addHtmlViewCommand("focus-html-toolbar", "Focus HTML++ toolbar", (view) => view.focusToolbar());
 		for (const color of HIGHLIGHT_PALETTE) {
 			this.addCommand({
 				id: `highlight-selection-${color.name}`,
@@ -362,9 +382,18 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 	}
 
 	async loadSettings(): Promise<void> {
-		const saved = (await this.loadData()) as Partial<HtmlPlusPlusSettings> | null;
+		const saved = (await this.loadData()) as (Partial<HtmlPlusPlusSettings> & Record<string, unknown>) | null;
 		this.settings = { ...DEFAULT_SETTINGS, ...saved };
 		let shouldSave = false;
+		for (const key of [
+			"slotCopyPresetPink", "slotCopyPresetYellow", "slotCopyPresetBlue", "slotCopyPresetGreen",
+			"slotAutoCopyPink", "slotAutoCopyYellow", "slotAutoCopyBlue", "slotAutoCopyGreen",
+		]) {
+			if (saved && Object.prototype.hasOwnProperty.call(saved, key)) {
+				Reflect.deleteProperty(this.settings, key);
+				shouldSave = true;
+			}
+		}
 		if (!isNoteHighlightFlash(this.settings.noteHighlightFlash)) {
 			this.settings.noteHighlightFlash = DEFAULT_SETTINGS.noteHighlightFlash;
 			new Notice("HTML++ reset an invalid note and highlight flash setting.");
@@ -408,31 +437,18 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				shouldSave = true;
 			}
 		}
-		let resetSlotSettings = false;
+		let resetHighlightSettings = false;
 		for (const { name } of HIGHLIGHT_PALETTE) {
 			const labelKey = HIGHLIGHT_SLOT_LABEL_KEYS[name];
 			const appearanceKey = HIGHLIGHT_SLOT_APPEARANCE_KEYS[name];
 			const label = this.settings[labelKey];
 			if (typeof label !== "string" || !label.trim() || label.trim().length > 40) {
 				this.settings[labelKey] = DEFAULT_HIGHLIGHT_SLOT_LABELS[name];
-				resetSlotSettings = true;
+				resetHighlightSettings = true;
 			}
 			if (this.settings[appearanceKey] !== "singlefile-default") {
 				this.settings[appearanceKey] = DEFAULT_HIGHLIGHT_SLOT_APPEARANCES[name];
-				resetSlotSettings = true;
-			}
-			const presetKey = SLOT_COPY_PRESET_KEYS[name];
-			if ((this.settings[presetKey] as string) === "plain") {
-				this.settings[presetKey] = "destination";
-				shouldSave = true;
-			} else if (!isSlotCopyPresetOverride(this.settings[presetKey])) {
-				this.settings[presetKey] = "default";
-				resetSlotSettings = true;
-			}
-			const autoKey = SLOT_AUTO_COPY_KEYS[name];
-			if (!isSlotAutoCopyOverride(this.settings[autoKey])) {
-				this.settings[autoKey] = "default";
-				resetSlotSettings = true;
+				resetHighlightSettings = true;
 			}
 		}
 		if (!HIGHLIGHT_PALETTE.some(({ name }) => name === this.settings.defaultHighlightColor)) {
@@ -440,8 +456,8 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			new Notice("HTML++ reset an invalid default highlight color to yellow.");
 			shouldSave = true;
 		}
-		if (resetSlotSettings) {
-			new Notice("HTML++ reset invalid highlight slot settings.");
+		if (resetHighlightSettings) {
+			new Notice("HTML++ reset invalid highlight palette settings.");
 			shouldSave = true;
 		}
 		if (shouldSave) await this.saveData(this.settings);
@@ -695,8 +711,8 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 				heading: "Copying and links",
 				items: [
 					{
-						name: "Copy preset",
-						desc: "What Copy puts on the clipboard. The toolbar's Copy chevron changes this too; choosing a preset never copies.",
+						name: "Link format",
+						desc: "Format used when copying a highlight or note link. The toolbar menu changes this setting; choosing a format never copies.",
 						control: {
 							type: "dropdown",
 							key: "linkTemplatePreset",
@@ -717,18 +733,18 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 					},
 					{
 						name: "Copy link after highlighting",
-						desc: "Auto-copy: copy the active preset only after a highlight is saved. Existing installs keep their previous behavior; new installs leave the clipboard unchanged.",
+						desc: "Copy the selected link format after a highlight is saved. This applies to every category.",
 						control: { type: "toggle", key: "autoCopyHighlightLink" },
 					},
 					{
 						name: "Focus the last Markdown note after copying",
-						desc: "Auto-focus: after Auto-copy (global or a slot override), focus the Markdown editor you last worked in. Nothing happens if that note was closed or now shows another file.",
+						desc: "After copying a new highlight link, focus the Markdown editor you last worked in. Nothing happens if that note was closed or now shows another file.",
 						visible: () => anySlotCopies(this.plugin.settings),
 						control: { type: "toggle", key: "autoFocusPasteTarget" },
 					},
 					{
 						name: "Paste into the last Markdown note after copying",
-						desc: "Auto-paste: after Auto-copy (global or a slot override), insert the copied text at the cursor of the Markdown editor you last worked in. Nothing is pasted if that note was closed or now shows another file.",
+						desc: "After copying a new highlight link, insert it at the cursor of the Markdown editor you last worked in. Nothing is pasted if that note was closed or now shows another file.",
 						visible: () => anySlotCopies(this.plugin.settings),
 						control: { type: "toggle", key: "autoPasteHighlightLink" },
 					},
@@ -822,14 +838,8 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 			await this.plugin.saveSettings();
 			return;
 		}
-		const slotPresetSetting = Object.values(SLOT_COPY_PRESET_KEYS).some((candidate) => candidate === key);
-		const slotAutoSetting = Object.values(SLOT_AUTO_COPY_KEYS).some((candidate) => candidate === key);
-		if ((slotPresetSetting && !isSlotCopyPresetOverride(value)) || (slotAutoSetting && !isSlotAutoCopyOverride(value))) {
-			new Notice("Choose one of the listed slot copy options.");
-			return;
-		}
 		if (key === "linkTemplatePreset" && !isLinkTemplatePreset(value)) {
-			new Notice("Choose one of the listed copy presets.");
+			new Notice("Choose one of the listed link formats.");
 			return;
 		}
 		if (key === "noteHighlightFlash" && !isNoteHighlightFlash(value)) {
@@ -852,9 +862,8 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 		const previousOwnership = this.plugin.settings.ownHtmlExtension;
 		await super.setControlValue(key, value);
 		await this.plugin.saveSettings();
-		if (key === "linkTemplatePreset" || key === "autoCopyHighlightLink" || slotAutoSetting) this.update();
-		if (slotPresetSetting || slotAutoSetting ||
-			["linkTemplatePreset", "autoCopyHighlightLink", "autoFocusPasteTarget", "autoPasteHighlightLink"].includes(key)) {
+		if (key === "linkTemplatePreset" || key === "autoCopyHighlightLink") this.update();
+		if (["linkTemplatePreset", "autoCopyHighlightLink", "autoFocusPasteTarget", "autoPasteHighlightLink"].includes(key)) {
 			this.plugin.refreshCopyControls();
 		}
 		if (labelSetting) {

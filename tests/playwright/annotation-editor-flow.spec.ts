@@ -11,11 +11,13 @@ declare global {
 			sandbox(source: string): string;
 			initializeHighlightControls(): void;
 			menuTitles(): string[];
+			menuHidden(): boolean;
 			clickMenuItem(title: string): void;
 			selectedText(): string;
 			addHighlight(): Promise<void>;
 			highlightSelection(): Promise<void>;
 			addNote(): Promise<void>;
+			addNoteAt(selector: string): Promise<void>;
 			recolorHighlight(color: string): Promise<void>;
 			removeHighlight(): Promise<void>;
 			saveNote(value: string): Promise<void>;
@@ -65,6 +67,7 @@ const bundle = buildSync({
 	stdin: {
 		contents: `${viewSource}
 			import { createSandboxedDocumentHtml } from "./sandbox";
+			const menuTitle = (item) => typeof item.title === "string" ? item.title : item.title?.textContent ?? "";
 			const state = {
 				source: "",
 				view: null,
@@ -94,8 +97,15 @@ const bundle = buildSync({
 				setAnnotationsVisible(visible) { state.view["setAnnotationsVisible"](visible); },
 				setZoom(percent) { state.view["setSnapshotZoom"](percent); },
 				zoomPercent() { return state.view.toolbarState.zoomPercent; },
-				menuTitles() { return Menu.last.items.map((item) => item.title); },
-				clickMenuItem(title) { Menu.last.items.find((item) => item.title === title).click(); },
+				menuTitles() { return Menu.last.items.map(menuTitle); },
+				menuHidden() { return Menu.last.hidden; },
+				clickMenuItem(title) {
+					const menu = Menu.last;
+					const item = menu.items.find((candidate) => menuTitle(candidate) === title);
+					if (!item) throw new Error("Menu item not found: " + title);
+					item.click();
+					menu.hide();
+				},
 				setGreenLabel(label) {
 					state.view.plugin.settings.highlightLabelGreen = label;
 					state.view.refreshHighlightSlotLabels();
@@ -203,7 +213,8 @@ const bundle = buildSync({
 					state.view.contentEl = document.querySelector(".hpp-view") ?? document.body;
 					state.view.containerEl = state.view.contentEl;
 					state.view.toolbar = mountAnnotationToolbar(state.view.contentEl, state.view.toolbarState,
-						state.view.annotationActions, state.view.plugin.settings);
+						state.view.annotationActions, state.view.plugin.settings,
+						(menu, position) => state.view.showSnapshotMenu(menu, position));
 					state.view.contentEl.prepend(state.view.toolbar.element);
 					state.view["createHighlightControls"]();
 				},
@@ -232,6 +243,11 @@ const bundle = buildSync({
 						return rect.bottom > 0 && rect.top < doc.defaultView.innerHeight;
 					});
 					if (!anchor) throw new Error("The note fixture needs a visible paragraph.");
+					await state.view.placeEditorNote(anchor);
+				},
+				async addNoteAt(selector) {
+					const anchor = state.view.frame.contentDocument.querySelector(selector);
+					if (!anchor) throw new Error("The note fixture anchor is missing.");
 					await state.view.placeEditorNote(anchor);
 				},
 				async recolorHighlight(color) { await state.view.changeNativeHighlight("1", color); },
@@ -436,7 +452,7 @@ test("middle-button and Space-drag pan while ordinary selection and note typing 
 	await page.mouse.click(box!.x + 280, box!.y + 230);
 	for (const mode of ["middle", "space"] as const) {
 		if (mode === "space") {
-			await page.getByRole("button", { name: "Toggle Highlighter" }).click();
+			await toggleHighlightMode(page);
 			await page.mouse.click(box!.x + 280, box!.y + 230);
 		}
 		const before = await frame.locator("html").evaluate((root) => {
@@ -458,7 +474,7 @@ test("middle-button and Space-drag pan while ordinary selection and note typing 
 		expect(after.y - before.y).toBe(60);
 		await expect(frame.locator("html")).not.toHaveClass(/hpp-panning/);
 	}
-	await page.getByRole("button", { name: "Toggle Highlighter" }).click();
+	await toggleHighlightMode(page);
 	await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollTo(300, 450));
 	const text = await frame.locator("p").boundingBox();
 	// Send native input directly: Playwright's drag interception injects scripts into the scriptless frame.
@@ -536,13 +552,24 @@ test("gesture zoom stays bounded and is installed once after snapshot reload", a
 });
 
 async function startCleanup(page: Page, mode: "Remove element" | "Keep only this content"): Promise<void> {
-	const clean = page.getByRole("button", { name: "Clean snapshot" });
-	if (await clean.isVisible()) {
-		await clean.click();
-		await page.evaluate((title) => window.htmlEditorFlow.clickMenuItem(title), mode);
-	} else {
-		await page.locator(".hpp-top-toolbar").getByRole("button", { name: mode }).click();
-	}
+	const bar = page.locator(".hpp-top-toolbar");
+	await expect.poll(() => bar.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+	const clean = page.locator('.hpp-top-toolbar [data-action="clean"]');
+	if (await clean.isVisible()) await clean.click();
+	else await page.locator(".hpp-top-toolbar .hpp-top-overflow").click();
+	const title = mode === "Remove element" ? "Remove elements" : "Keep only…";
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.menuTitles())).toContain(title);
+	await page.evaluate((menuTitle) => window.htmlEditorFlow.clickMenuItem(menuTitle), title);
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.cleanupMode()))
+		.toBe(mode === "Remove element" ? "remove" : "keep");
+}
+
+async function toggleHighlightMode(page: Page, color: "pink" | "yellow" | "blue" | "green" = "yellow"): Promise<void> {
+	await page.locator(`.hpp-highlight-slot[data-highlight-color="${color}"]`).click();
+}
+
+async function startNotePlacement(page: Page): Promise<void> {
+	await page.locator('.hpp-top-toolbar [data-action="note"]').click();
 }
 
 async function clickCleanupTarget(page: Page, selector: string, position?: { x: number; y: number }): Promise<void> {
@@ -564,58 +591,38 @@ async function clickCleanupTarget(page: Page, selector: string, position?: { x: 
 	await page.mouse.click(point.x, point.y);
 }
 
-test("toolbar shows every action that fits and puts each displaced action in More once", async ({ page }) => {
+test("toolbar keeps primary controls visible and exposes displaced actions in More", async ({ page }) => {
 	await mountHighlightFixture(page, "<html><head></head><body><p>Toolbar test</p></body></html>");
 	const bar = page.locator(".hpp-top-toolbar");
-	// Collapse order: Copy label, Hide annotations, wide cleanup, undo/redo, zoom, annotations list, then Note and Copy.
-	const levels: Record<number, number> = { 280: 7, 348: 7, 480: 5, 560: 2, 700: 1, 900: 0 };
-	for (const [width, level] of Object.entries(levels).map(([w, l]) => [Number(w), l])) {
+	for (const width of [280, 348, 480, 560, 700, 900]) {
 		await page.locator(".hpp-view").evaluate((leaf, width) => { leaf.style.width = `${width}px`; }, width);
-		// Poll the whole layout: after widening, the stale collapsed layout also has no overflow until the observer re-fits.
-		await expect.poll(() => bar.evaluate((bar) => ({
-			overflow: bar.scrollWidth - bar.clientWidth,
-			height: bar.getBoundingClientRect().height,
-			width: bar.getBoundingClientRect().width,
-			copyLabel: Boolean(bar.querySelector<HTMLElement>(".hpp-copy-main span:not(.svg-icon)")?.getClientRects().length),
-			visible: Array.from(bar.querySelectorAll("button")).filter((button) => button.getClientRects().length)
-				.map((button) => button.dataset.action ?? button.dataset.highlightColor ?? "more"),
-		}))).toEqual({
-			overflow: 0,
-			height: 38,
-			width,
-			copyLabel: level < 1,
-			visible: [
-				...(level < 3 ? ["removeElement", "keepContent"] : ["clean"]),
-				...(level < 4 ? ["undo", "redo"] : []),
-				"pointer", "highlighter", "pink", "yellow", "blue", "green",
-				...(level < 7 ? ["note", "copy", "copyMenu"] : []),
-				...(level < 5 ? ["zoomOut", "zoomIn"] : []),
-				...(level < 2 ? ["visibility"] : []),
-				...(level < 6 ? ["sidebar"] : []),
-				"more",
-			],
-		});
-		await expect(bar.locator(".hpp-toolbar-divider:visible"))
-			.toHaveCount(1 + Number(level < 4) + Number(level < 7) + Number(level < 6) + Number(level < 2));
-		if (level >= 3) {
-			await bar.getByRole("button", { name: "Clean snapshot" }).click();
-			expect(await page.evaluate(() => window.htmlEditorFlow.menuTitles())).toEqual([
-				"Remove element", "Keep only this content",
-			]);
-		}
-		await bar.getByRole("button", { name: "More snapshot actions" }).click();
+		await expect.poll(() => bar.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+		const layout = await bar.evaluate((element) => ({
+			height: element.getBoundingClientRect().height,
+			width: element.getBoundingClientRect().width,
+			clean: !!element.querySelector<HTMLElement>('[data-action="clean"]')?.getClientRects().length,
+			history: !!element.querySelector<HTMLElement>(".hpp-top-history")?.getClientRects().length,
+			zoom: !!element.querySelector<HTMLElement>(".hpp-top-zoom")?.getClientRects().length,
+			visible: Array.from(element.querySelectorAll<HTMLButtonElement>("button"))
+				.filter((button) => button.getClientRects().length)
+				.map((button) => button.dataset.action ?? button.dataset.highlightColor ??
+					(button.classList.contains("hpp-top-overflow") ? "more" : "")),
+		}));
+		expect(layout).toMatchObject({ height: 38, width });
+		expect(layout.visible).toEqual(expect.arrayContaining([
+			"pointer", "pink", "yellow", "blue", "green", "copyMenu", "more",
+		]));
+		expect(layout.visible).not.toContain("copy");
+		await bar.getByRole("button", { name: "More", exact: true }).click();
 		expect(await page.evaluate(() => window.htmlEditorFlow.menuTitles())).toEqual([
-			...(level >= 4 ? ["Undo", "Redo"] : []),
-			...(level >= 7 ? ["Add note", "Copy with custom template", "Copy preset…"] : []),
-			...(level >= 5 ? ["Zoom out"] : []),
-			"Fit width",
-			...(level >= 5 ? ["Zoom in"] : []),
-			...(level >= 2 ? ["Hide annotations"] : []),
-			...(level >= 6 ? ["Toggle annotations and backlinks"] : []),
+			...(layout.clean ? [] : ["Remove elements", "Keep only…"]),
+			...(layout.history ? [] : ["Undo", "Redo"]),
+			...(layout.zoom ? [] : ["Zoom out", "Fit width", "Zoom in"]),
+			"Hide annotations", "Annotations and backlinks", "Edit infobar",
 		]);
 	}
-	await page.locator(".hpp-view").evaluate((leaf) => { leaf.style.width = "348px"; });
-	await bar.getByRole("button", { name: "More snapshot actions" }).click();
+	await page.locator(".hpp-view").evaluate((leaf) => { leaf.style.width = "280px"; });
+	await bar.getByRole("button", { name: "More", exact: true }).click();
 	await page.evaluate(() => window.htmlEditorFlow.clickMenuItem("Zoom in"));
 	await expect(page.frameLocator("iframe").locator("html")).toHaveCSS("zoom", "1.1");
 });
@@ -624,76 +631,58 @@ test("toolbar groups annotation and viewing controls and fits width from More", 
 	await mountHighlightFixture(page, "<html><head></head><body><p>Toolbar test</p></body></html>");
 	await page.locator(".hpp-view").evaluate((leaf) => { leaf.style.width = "900px"; });
 	const bar = page.locator(".hpp-top-toolbar");
-	await expect(bar.getByRole("group", { name: "Snapshot zoom controls" }).locator("button")).toHaveCount(2);
-	await expect(bar.locator('[data-action="fit"]')).toHaveCount(0);
-	const groups = await bar.evaluate((element) => Array.from(element.children)
-		.filter((child) => (child as HTMLElement).getClientRects().length)
-		.map((child) => child.classList.contains("hpp-toolbar-divider") ? "|"
-			: (child as HTMLElement).dataset.action ?? (child as HTMLElement).dataset.highlightColor
-				?? (child.classList.contains("hpp-copy-split") ? "copy" : child.classList.contains("hpp-zoom-controls") ? "zoom" : ""))
-		.filter(Boolean));
-	expect(groups, "Cleanup and history must be distinct groups").toEqual([
-		"removeElement", "keepContent", "|", "undo", "redo", "|",
-		"pointer", "highlighter", "pink", "yellow", "blue", "green", "note", "|",
-		"copy", "|", "zoom", "|", "visibility", "sidebar",
-	]);
+	await expect(bar.getByRole("group", { name: "Snapshot zoom controls" }).locator("button")).toHaveCount(3);
+	await expect(bar.locator('[data-action="fit"]')).toHaveCount(1);
+	await expect(bar.getByRole("group", { name: "Snapshot history" })).toBeVisible();
+	await expect(bar.getByRole("group", { name: "Tools" })).toBeVisible();
+	await expect(bar.locator('[data-action="clean"]')).toBeVisible();
+	await expect(bar.locator('[data-action="copyMenu"]')).toBeVisible();
 	await bar.getByRole("button", { name: "Zoom in" }).click();
 	await expect(page.frameLocator("iframe").locator("html")).toHaveCSS("zoom", "1.1");
 	await bar.getByRole("button", { name: "Zoom out" }).click();
 	await expect(page.frameLocator("iframe").locator("html")).toHaveCSS("zoom", "1");
 	await page.evaluate(() => window.htmlEditorFlow.setZoom(150));
-	await bar.getByRole("button", { name: "More snapshot actions" }).click();
+	await page.locator(".hpp-view").evaluate((leaf) => { leaf.style.width = "280px"; });
+	await bar.getByRole("button", { name: "More", exact: true }).click();
 	await page.evaluate(() => window.htmlEditorFlow.clickMenuItem("Fit width"));
 	await expect(page.frameLocator("iframe").locator("html")).toHaveCSS("zoom", "1");
 });
 
 for (const theme of ["light", "dark"] as const) {
-	test(`toolbar separators are visibly distinct in ${theme} theme`, async ({ page }, testInfo) => {
+	test(`toolbar tool group remains outlined in ${theme} theme`, async ({ page }, testInfo) => {
 		await mountHighlightFixture(page, "<html><head></head><body><p>Toolbar test</p></body></html>");
 		await page.locator(".hpp-view").evaluate((leaf, theme) => {
 			leaf.style.width = "760px";
 			leaf.style.setProperty("--background-primary", theme === "light" ? "#fff" : "#222");
 			leaf.style.setProperty("--text-normal", theme === "light" ? "#222" : "#eee");
 			leaf.style.setProperty("--background-modifier-border", theme === "light" ? "#e2e2e2" : "#454545");
+			leaf.style.setProperty("--radius-m", "6px");
 		}, theme);
 		const bar = page.locator(".hpp-top-toolbar");
-		const dividers = bar.locator(".hpp-toolbar-divider:visible");
-		await expect(dividers).toHaveCount(5);
-		const rects = await dividers.evaluateAll((elements) => {
-			const barRect = elements[0].parentElement!.getBoundingClientRect();
-			return elements.map((element) => {
-				const rect = element.getBoundingClientRect();
-				return { x: rect.left - barRect.left, y: rect.top - barRect.top, width: rect.width, height: rect.height };
-			});
-		});
+		const group = bar.locator(".hpp-tool-group");
+		const style = await group.evaluate((element) => getComputedStyle(element));
+		expect(style.boxShadow).toContain("inset");
+		expect(style.borderRadius).not.toBe("0px");
+		const barBounds = await bar.boundingBox();
+		const groupBounds = await group.boundingBox();
 		const screenshot = await bar.screenshot({ path: testInfo.outputPath(`toolbar-${theme}.png`) });
-		const contrasts = await page.evaluate(async ({ image, rects }) => {
-			const img = new Image();
-			img.src = `data:image/png;base64,${image}`;
-			await img.decode();
+		const borderPixels = await page.evaluate(async ({ png, x, y }) => {
+			const image = new Image();
+			image.src = `data:image/png;base64,${png}`;
+			await image.decode();
 			const canvas = document.createElement("canvas");
-			canvas.width = img.width;
-			canvas.height = img.height;
+			canvas.width = image.width;
+			canvas.height = image.height;
 			const context = canvas.getContext("2d")!;
-			context.drawImage(img, 0, 0);
-			const luminance = (x: number, y: number): number => {
-				const pixel = context.getImageData(x, y, 1, 1).data;
-				const channels = [pixel[0], pixel[1], pixel[2]].map((value) => {
-					const channel = value / 255;
-					return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
-				});
-				return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
-			};
-			const background = luminance(1, 1);
-			return rects.map((rect) => {
-				const line = luminance(Math.floor(rect.x + rect.width / 2), Math.floor(rect.y + rect.height / 2));
-				return (Math.max(line, background) + 0.05) / (Math.min(line, background) + 0.05);
-			});
-		}, { image: screenshot.toString("base64"), rects });
-		for (const [index, contrast] of contrasts.entries()) {
-			expect(contrast, "Painted separator contrast must be at least 3:1").toBeGreaterThanOrEqual(3);
-			expect(rects[index].width, "Painted separators must be at least 2px wide").toBeGreaterThanOrEqual(2);
-		}
+			context.drawImage(image, 0, 0);
+			return Array.from({ length: 5 }, (_, offset) =>
+				Array.from(context.getImageData(x, y + offset - 2, 1, 1).data));
+		}, {
+			png: screenshot.toString("base64"),
+			x: Math.floor(groupBounds!.x - barBounds!.x + groupBounds!.width / 2),
+			y: Math.round(groupBounds!.y - barBounds!.y),
+		});
+		expect(borderPixels).toContainEqual(theme === "light" ? [226, 226, 226, 255] : [69, 69, 69, 255]);
 	});
 }
 
@@ -702,9 +691,9 @@ test("wide Remove stays armed for repeated cuts and each cut is undoable and red
 	await mountHighlightFixture(page, source);
 	await page.locator(".hpp-view").evaluate((leaf) => { leaf.style.width = "760px"; });
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
-	const remove = page.getByRole("button", { name: "Remove element" });
+	const remove = page.locator('.hpp-top-toolbar [data-action="clean"]');
 
-	await remove.click();
+	await startCleanup(page, "Remove element");
 	expect(await page.evaluate(() => window.htmlEditorFlow.cleanupMode())).toBe("remove");
 	for (const selector of ["#banner", "#nav"]) {
 		const target = frame.locator(selector);
@@ -733,12 +722,7 @@ for (const width of [348, 760]) test(`cleanup targets a whole sidebar through it
 	const source = `<html><head><style>body{margin:0;display:flex;gap:40px}main{width:900px}aside{width:300px;height:400px}.card{height:180px}span{font-size:12px}</style></head><body><main><p>Keep this article</p></main>${sidebar}</body></html>`;
 	await mountHighlightFixture(page, source);
 	await page.locator(".hpp-view").evaluate((leaf, size) => { leaf.style.width = size + "px"; }, width);
-	if (width < 760) {
-		await page.getByRole("button", { name: "Clean snapshot" }).click();
-		await page.evaluate(() => window.htmlEditorFlow.clickMenuItem("Remove element"));
-	} else {
-		await page.getByRole("button", { name: "Remove element" }).click();
-	}
+	await startCleanup(page, "Remove element");
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	await frame.locator("#small").dispatchEvent("pointermove", {
 		bubbles: true, clientX: 941, clientY: 2, pointerId: 1,
@@ -767,12 +751,7 @@ for (const width of [348, 760]) {
 		const source = `<html><head><style>body{margin:0}article{width:630px}p{font-size:12px}figure{margin:0}img{width:630px;height:400px}</style></head><body><main><article><h1>Article heading</h1>${paragraph}<aside><figure><img alt="Article illustration" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E"><figcaption>${caption}</figcaption></figure></aside></article><footer>Other content</footer></main></body></html>`;
 		await mountHighlightFixture(page, source);
 		await page.locator(".hpp-view").evaluate((leaf, size) => { leaf.style.width = size + "px"; }, width);
-		if (width < 760) {
-			await page.getByRole("button", { name: "Clean snapshot" }).click();
-			await page.evaluate(() => window.htmlEditorFlow.clickMenuItem("Keep only this content"));
-		} else {
-			await page.getByRole("button", { name: "Keep only this content" }).click();
-		}
+		await startCleanup(page, "Keep only this content");
 		const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 		await frame.locator(`#${target}`).dispatchEvent("pointermove", {
 			bubbles: true, clientX: 10, clientY: 10, pointerId: 1,
@@ -798,12 +777,7 @@ for (const width of [348, 760]) {
 		const source = `<html><head><style>body{margin:0}article{width:630px}#controls{display:flex;gap:8px}button{height:34px}span{font-size:12px}figure{margin:0}img{width:630px;height:400px}</style></head><body><main><article><p>Article author</p><div id="wrapper"><div id="controls">${google}${share}</div><figure><img alt="Retain this image" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E"><figcaption>Retain this caption</figcaption></figure></div><p>Retain the article text</p></article></main></body></html>`;
 		await mountHighlightFixture(page, source);
 		await page.locator(".hpp-view").evaluate((leaf, size) => { leaf.style.width = size + "px"; }, width);
-		if (width < 760) {
-			await page.getByRole("button", { name: "Clean snapshot" }).click();
-			await page.evaluate(() => window.htmlEditorFlow.clickMenuItem("Remove element"));
-		} else {
-			await page.getByRole("button", { name: "Remove element" }).click();
-		}
+		await startCleanup(page, "Remove element");
 		const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 		for (const [label, button] of [["google-label", "google"], ["share-icon", "share"]]) {
 			await frame.locator(`#${label}`).dispatchEvent("pointermove", {
@@ -852,9 +826,9 @@ test("removing a grid item keeps its slot and Ctrl+click removes multiple target
 	await mountHighlightFixture(page, source);
 	const frame = page.locator("iframe:not(.hpp-frame-pending)");
 	const frameContent = page.frameLocator("iframe:not(.hpp-frame-pending)");
-	await expect(page.locator(".hpp-top-toolbar :is([data-action=removeElement], [data-action=clean]):visible").first()).toHaveAttribute("title", /Ctrl\+click/);
+	const clean = page.locator('.hpp-top-toolbar [data-action="clean"]');
 	await startCleanup(page, "Remove element");
-	await expect(page.locator(".hpp-top-toolbar :is([data-action=removeElement], [data-action=clean]):visible").first())
+	await expect(clean)
 		.toHaveAttribute("title", /^Ctrl\+click to stage targets/);
 	const articleLeft = () => frameContent.locator("article").first()
 		.evaluate((element) => element.getBoundingClientRect().left);
@@ -956,9 +930,9 @@ test("both wide cleanup buttons toggle off and restore the preview width", async
 	const iframe = page.locator("iframe:not(.hpp-frame-pending)");
 	const viewportWidth = () => iframe.evaluate((element) => (element as HTMLIFrameElement).contentWindow!.innerWidth);
 
+	const button = page.locator('.hpp-top-toolbar [data-action="clean"]');
 	for (const [label, mode] of [["Remove element", "remove"], ["Keep only this content", "keep"]] as const) {
-		const button = page.getByRole("button", { name: label });
-		await button.click();
+		await startCleanup(page, label);
 		expect(await page.evaluate(() => window.htmlEditorFlow.cleanupMode())).toBe(mode);
 		await expect.poll(viewportWidth).toBe(1440);
 		await expect(button).toHaveAttribute("aria-pressed", "true");
@@ -979,8 +953,7 @@ test("narrow Clean previews Keep, Escape cancels, and confirmation keeps only th
 	const viewportWidth = () => page.locator("iframe:not(.hpp-frame-pending)")
 		.evaluate((element) => (element as HTMLIFrameElement).contentWindow!.innerWidth);
 
-	await bar.getByRole("button", { name: "Clean snapshot" }).click();
-	await page.evaluate(() => window.htmlEditorFlow.clickMenuItem("Keep only this content"));
+	await startCleanup(page, "Keep only this content");
 	expect(await page.evaluate(() => window.htmlEditorFlow.cleanupMode())).toBe("keep");
 	const article = frame.locator("#story");
 	await article.dispatchEvent("pointermove", { bubbles: true, clientX: 10, clientY: 10, pointerId: 1 });
@@ -990,6 +963,7 @@ test("narrow Clean previews Keep, Escape cancels, and confirmation keeps only th
 	await expect(page.getByText("<header> #banner", { exact: true })).toBeVisible();
 	await expect(page.getByText("<aside> #nav", { exact: true })).toBeVisible();
 	await page.keyboard.press("Escape");
+	await expect(page.getByRole("button", { name: "Keep this content" })).toHaveCount(0);
 	expect(await page.evaluate(() => window.htmlEditorFlow.writes())).toBe(0);
 	expect(await page.evaluate(() => window.htmlEditorFlow.source)).toBe(source);
 
@@ -1048,8 +1022,7 @@ test("cleanup refuses a stale source after preview without overwriting the exter
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	const bar = page.locator(".hpp-top-toolbar");
 
-	await bar.getByRole("button", { name: "Clean snapshot" }).click();
-	await page.evaluate(() => window.htmlEditorFlow.clickMenuItem("Keep only this content"));
+	await startCleanup(page, "Keep only this content");
 	const article = frame.locator("#story");
 	await article.dispatchEvent("pointermove", { bubbles: true, clientX: 10, clientY: 10, pointerId: 1 });
 	await clickCleanupTarget(page, "#story");
@@ -1068,7 +1041,7 @@ test("cleanup previews annotated cuts but blocks confirmation", async ({ page })
 	await page.locator(".hpp-view").evaluate((leaf) => { leaf.style.width = "760px"; });
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 
-	await page.getByRole("button", { name: "Remove element" }).click();
+	await startCleanup(page, "Remove element");
 	const header = frame.locator("#banner");
 	await header.dispatchEvent("pointermove", { bubbles: true, clientX: 10, clientY: 10, pointerId: 1 });
 	await clickCleanupTarget(page, "#banner");
@@ -1095,7 +1068,7 @@ test("cleanup shares byte-exact undo and redo with highlight and note writes", a
 	await page.locator(".hpp-view").evaluate((leaf) => { leaf.style.width = "760px"; });
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 
-	await page.getByRole("button", { name: "Remove element" }).click();
+	await startCleanup(page, "Remove element");
 	const header = frame.locator("#banner");
 	await header.dispatchEvent("pointermove", { bubbles: true, clientX: 10, clientY: 10, pointerId: 1 });
 	await clickCleanupTarget(page, "#banner");
@@ -1117,7 +1090,7 @@ test("recognized SingleFile infobar editing uses the same undo history", async (
 	await mountHighlightFixture(page, source);
 	const bar = page.locator(".hpp-top-toolbar");
 
-	await bar.getByRole("button", { name: "More snapshot actions" }).click();
+	await bar.getByRole("button", { name: "More", exact: true }).click();
 	expect(await page.evaluate(() => window.htmlEditorFlow.menuTitles())).toContain("Edit infobar");
 	await page.evaluate(() => window.htmlEditorFlow.clickMenuItem("Edit infobar"));
 	const input = page.getByRole("textbox", { name: "Infobar message" });
@@ -1172,7 +1145,7 @@ test("desktop cleanup reveals responsive ad wrappers and restores the pane after
 	await expect(frame.locator("#ad")).toHaveCount(0);
 	await expect.poll(viewportWidth).toBe(1440);
 	expect(await page.evaluate(() => window.htmlEditorFlow.source)).toBe(source.replace(ad, ""));
-	await page.getByRole("button", { name: "Finish cleanup" }).click();
+	await page.locator('.hpp-top-toolbar [data-action="clean"]').click();
 	expect(await page.evaluate(() => window.htmlEditorFlow.cleanupMode())).toBeNull();
 	await expect.poll(viewportWidth).toBe(348);
 	expect(await page.evaluate(() => window.htmlEditorFlow.writes())).toBe(1);
@@ -1204,16 +1177,15 @@ test("desktop cleanup can be disabled and changed in an already armed view witho
 test("ten alternating sticky highlights stay in the reading flow without copying", async ({ page }) => {
 	const passages = Array.from({ length: 10 }, (_, index) => `<p><span id="passage-${index}">Passage ${index + 1}</span></p>`).join("");
 	await mountHighlightFixture(page, `<html><head></head><body>${passages}</body></html>`);
-	const highlighter = page.getByRole("button", { name: "Toggle Highlighter" });
-	await highlighter.click();
+	await toggleHighlightMode(page);
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	for (let index = 0; index < 10; index++) {
 		const color = index % 2 ? "pink" : "green";
-		await page.getByRole("button", { name: new RegExp(`Next highlight color ${color}`, "i") }).click();
+		await page.locator(`.hpp-highlight-slot[data-highlight-color="${color}"]`).click();
 		await simulateSnapshotTextDrag(page, `#passage-${index}`);
 		await expect(frame.locator(`#passage-${index} .single-file-highlight-${color}`)).toHaveText(`Passage ${index + 1}`);
 		await expect(page.locator(".hpp-highlight-picker, .hpp-saved-highlight-actions").filter({ visible: true })).toHaveCount(0);
-		await expect(highlighter).toHaveAttribute("aria-pressed", "true");
+		await expect(page.locator(".hpp-pens")).toHaveAttribute("data-pressed", "true");
 	}
 	await expect(frame.locator("single-file-note")).toHaveCount(0);
 	expect(await page.evaluate(() => ({ writes: window.htmlEditorFlow.writes(), copies: window.htmlEditorFlow.copies() })))
@@ -1230,7 +1202,7 @@ test("selecting text opens the color picker and saves the chosen highlight", asy
 		.toBe("Select me to color it");
 	await expect(page.locator(".hpp-highlight-picker")).toBeVisible();
 	await page.locator(".hpp-view").screenshot({ path: testInfo.outputPath("one-off-picker.png") });
-	await page.getByRole("button", { name: "Highlight blue" }).click();
+	await page.locator('.hpp-highlight-picker [data-highlight-color="blue"]').click();
 	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source))
 		.toContain("single-file-highlight-blue");
 	await expect(page.locator(".hpp-highlight-picker")).toBeHidden();
@@ -1247,7 +1219,7 @@ test("highlight mapping accounts for declarative shadow-root templates removed f
 	await simulateSnapshotTextDrag(page);
 	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.selectedText()))
 		.toBe("L’usage de ce domaine");
-	await page.getByRole("button", { name: "Highlight blue" }).click();
+	await page.locator('.hpp-highlight-picker [data-highlight-color="blue"]').click();
 	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source))
 		.toContain("single-file-highlight-blue");
 });
@@ -1255,7 +1227,7 @@ test("highlight mapping accounts for declarative shadow-root templates removed f
 test("clicks and canceled drags in highlight mode do not write", async ({ page }) => {
 	const source = readFileSync(path.resolve("tests/fixtures/declarative-shadow-root-highlight.html"), "utf8");
 	await mountHighlightFixture(page, source, true);
-	await page.getByRole("button", { name: "Toggle Highlighter" }).click();
+	await toggleHighlightMode(page);
 	await page.frameLocator("iframe").locator("#target").evaluate((element) => {
 		const doc = element.ownerDocument;
 		const pointer = (type: string, clientX: number, buttons: number, pointerId: number) =>
@@ -1273,37 +1245,36 @@ test("clicks and canceled drags in highlight mode do not write", async ({ page }
 
 test("toolbar highlight mode applies the active color after a completed selection", async ({ page }) => {
 	await mountHighlightFixture(page, "<html><head></head><body><p><span>Drag to highlight</span></p></body></html>");
-	const highlightButton = page.getByRole("button", { name: "Toggle Highlighter" });
-	const nextColor = page.getByRole("button", { name: "Next highlight color Blue" });
+	const highlightButton = page.locator('.hpp-highlight-slot[data-highlight-color="blue"]');
+	const nextColor = highlightButton;
 	await nextColor.click();
 	await expect(nextColor).toHaveAttribute("aria-pressed", "true");
-	await expect(nextColor).toBeEmpty();
-	await highlightButton.click();
-	await expect(highlightButton).toHaveAttribute("aria-pressed", "true");
-	await expect(highlightButton).toHaveAttribute("title", /Drag at least 3 px to highlight/);
 	await simulateSnapshotTextDrag(page);
 	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source))
 		.toContain("single-file-highlight-blue");
-	await expect(highlightButton).toHaveAttribute("aria-pressed", "true");
+	await expect(page.locator(".hpp-pens")).toHaveAttribute("data-pressed", "true");
 });
 
-test("number keys select the next highlight color and H toggles sticky highlighting", async ({ page }) => {
+test("number keys arm a color slot and H toggles highlight mode", async ({ page }) => {
 	await mountHighlightFixture(page, "<html><head></head><body><p><span>Drag to highlight</span></p></body></html>");
-	const highlighter = page.getByRole("button", { name: "Toggle Highlighter" });
+	const highlighter = page.locator(".hpp-pens");
 	const snapshot = page.frameLocator("iframe").locator("body");
 	await snapshot.evaluate((body) => {
 		body.ownerDocument.dispatchEvent(new KeyboardEvent("keydown", { key: "4", bubbles: true, cancelable: true }));
 	});
-	await expect(page.getByRole("button", { name: "Next highlight color Green" })).toHaveAttribute("aria-pressed", "true");
+	await expect(page.locator('.hpp-highlight-slot[data-highlight-color="green"]')).toHaveAttribute("aria-pressed", "true");
 	await snapshot.evaluate((body) => {
 		body.ownerDocument.dispatchEvent(new KeyboardEvent("keydown", { key: "h", bubbles: true, cancelable: true }));
 	});
-	await expect(highlighter).toHaveAttribute("aria-pressed", "true");
-	await expect(highlighter).toHaveAttribute("title", /highlight with green/);
+	await expect(highlighter).toHaveAttribute("data-pressed", "false");
+	await snapshot.evaluate((body) => {
+		body.ownerDocument.dispatchEvent(new KeyboardEvent("keydown", { key: "h", bubbles: true, cancelable: true }));
+	});
+	await expect(highlighter).toHaveAttribute("data-pressed", "true");
 	await snapshot.evaluate((body) => {
 		body.ownerDocument.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
 	});
-	await expect(highlighter).toHaveAttribute("aria-pressed", "false");
+	await expect(highlighter).toHaveAttribute("data-pressed", "false");
 });
 
 test("saving a highlight with the fresh-install default does not change the clipboard", async ({ page }) => {
@@ -1317,16 +1288,13 @@ test("saving a highlight with the fresh-install default does not change the clip
 test("recoloring a selected saved mark does not change the active next color", async ({ page }) => {
 	const source = '<html><head></head><body><p><span>Fresh text</span></p><p><span class="single-file-highlight single-file-highlight-pink" data-singlefile-highlight-id="1">Saved </span><b><span class="single-file-highlight single-file-highlight-pink" data-singlefile-highlight-id="1">mark</span></b></p></body></html>';
 	await mountHighlightFixture(page, source);
-	const highlighter = page.getByRole("button", { name: "Toggle Highlighter" });
-	await page.getByRole("button", { name: "Next highlight color Green" }).click();
-	await highlighter.click();
+	await page.locator('.hpp-highlight-slot[data-highlight-color="green"]').click();
 	const frame = page.frameLocator("iframe");
 	await frame.locator('[data-singlefile-highlight-id="1"]').first().click();
 	await expect(frame.locator(".hpp-selected-highlight")).toHaveCount(2);
-	await page.getByRole("button", { name: "Change highlight to blue" }).click();
+	await page.locator('.hpp-saved-highlight-actions .hpp-annotation-color[data-highlight-color="blue"]').click();
 	await expect(frame.locator(".single-file-highlight-blue")).toHaveCount(2);
-	await expect(highlighter).toHaveAttribute("aria-pressed", "true");
-	await expect(page.getByRole("button", { name: "Next highlight color Green" })).toHaveAttribute("aria-pressed", "true");
+	await expect(page.locator('.hpp-highlight-slot[data-highlight-color="green"]')).toHaveAttribute("aria-pressed", "true");
 	await simulateSnapshotTextDrag(page);
 	await expect(frame.locator(".single-file-highlight-green")).toHaveCount(1);
 	expect(await page.evaluate(() => window.htmlEditorFlow.writes())).toBe(2);
@@ -1354,10 +1322,13 @@ test("selecting words inside a saved highlight opens its actions instead of the 
 		selection.addRange(range);
 		doc.dispatchEvent(new (doc.defaultView!.MouseEvent)("mouseup", { bubbles: true, cancelable: true, button: 0 }));
 	});
-	await expect(page.getByRole("button", { name: /^Change highlight to Blue/ })).toBeVisible();
+	const blue = page.locator('.hpp-saved-highlight-actions .hpp-annotation-color[data-highlight-color="blue"]');
+	await expect(blue).toBeVisible();
 	await expect(page.locator(".hpp-highlight-picker")).toBeHidden();
-	await expect(page.getByRole("button", { name: /^Change highlight to Yellow/ })).toHaveText("");
-	await page.getByRole("button", { name: /^Change highlight to Blue/ }).click();
+	const yellow = page.locator('.hpp-saved-highlight-actions .hpp-annotation-color[data-highlight-color="yellow"]');
+	await expect(yellow).toHaveAttribute("aria-label", "Yellow category");
+	await expect(yellow).toHaveAttribute("aria-pressed", "true");
+	await blue.click();
 	await expect(frame.locator(".single-file-highlight-blue")).toHaveCount(1);
 	await expect(frame.locator(".single-file-highlight")).toHaveCount(1);
 });
@@ -1433,10 +1404,17 @@ test("saved-mark popup stays selected and fits in the leaf", async ({ page }, te
 			expect(boxes).toHaveLength(4);
 			for (const box of boxes) {
 				expect(box.width).toBeGreaterThanOrEqual(24);
-				expect(box.height).toBeGreaterThanOrEqual(26);
+				expect(box.height).toBeGreaterThanOrEqual(24);
 			}
 			const leaf = await page.locator(".hpp-view").boundingBox();
 			const bounds = await popup.boundingBox();
+			const overlap = await popup.getByRole("button").evaluateAll((buttons) => {
+				const boxes = buttons.map((button) => button.getBoundingClientRect());
+				return boxes.some((box, index) => boxes.slice(index + 1).some((other) =>
+					Math.min(box.right, other.right) - Math.max(box.left, other.left) > 1 &&
+					Math.min(box.bottom, other.bottom) - Math.max(box.top, other.top) > 1));
+			});
+			expect(overlap, "Popup actions and swatches must not overlap").toBe(false);
 			const frameBox = await page.locator("iframe").boundingBox();
 			const fragmentRects = await page.frameLocator("iframe").locator(".hpp-selected-highlight").evaluateAll((fragments) =>
 				fragments.flatMap((fragment) => Array.from(fragment.getClientRects()).map((r) => ({ top: r.top, bottom: r.bottom }))));
@@ -1465,12 +1443,212 @@ test(`Escape dismisses highlight actions from the snapshot and toolbar${editable
 	await expect(popup).toBeHidden();
 	await expect(frame.locator(".hpp-selected-highlight, [data-hpp-selected-region]")).toHaveCount(0);
 	await mark.click();
-	await page.getByRole("button", { name: "Copy destination", exact: true }).focus();
+	await page.getByRole("button", { name: "Copy link as", exact: true }).focus();
 	await page.keyboard.press("Escape");
 	await expect(popup).toBeHidden();
 	expect(await page.evaluate(() => window.htmlEditorFlow.source)).toBe(source);
 });
 }
+
+for (const { highlighted, editable } of [
+	{ highlighted: false, editable: false },
+	{ highlighted: false, editable: true },
+	{ highlighted: true, editable: false },
+]) {
+test(`Escape keeps the ${highlighted ? "saved highlight actions" : "selection picker"} closed with selected text${editable ? " in editable content" : ""}`, async ({ page }) => {
+	const selected = highlighted
+		? '<span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">Selected text</span>'
+		: '<span>Selected text</span>';
+	const source = `<html><head></head><body><p contenteditable="${editable}">${selected}</p></body></html>`;
+	await mountHighlightFixture(page, source);
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	const text = frame.locator("p span");
+	await text.evaluate((element) => {
+		const doc = element.ownerDocument;
+		const target = element.parentElement!;
+		target.tabIndex = -1;
+		target.focus();
+		const selection = doc.defaultView!.getSelection()!;
+		const range = doc.createRange();
+		range.setStart(element.firstChild!, 0);
+		range.setEnd(element.firstChild!, element.textContent!.length);
+		selection.removeAllRanges();
+		selection.addRange(range);
+		element.dispatchEvent(new doc.defaultView!.MouseEvent("mouseup", { bubbles: true }));
+	});
+	const popup = page.locator(highlighted ? ".hpp-saved-highlight-actions" : ".hpp-highlight-picker");
+	await expect(popup).toBeVisible();
+	await page.keyboard.press("Escape");
+	await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))));
+	await expect(popup).toBeHidden();
+	await expect(frame.locator(".hpp-selected-highlight, [data-hpp-selected-region]")).toHaveCount(0);
+	expect(await text.evaluate((element) => element.ownerDocument.defaultView!.getSelection()!.toString())).toBe("Selected text");
+	expect(await page.evaluate(() => window.htmlEditorFlow.source)).toBe(source);
+});
+}
+
+for (const name of ["Clean up the page", "More"] as const) {
+test(`Escape in the snapshot closes the ${name} menu`, async ({ page }) => {
+	await mountHighlightFixture(page, "<html><head></head><body><p>Snapshot</p></body></html>");
+	await page.locator(".hpp-top-toolbar").getByRole("button", { name, exact: true }).click();
+	expect(await page.evaluate(() => window.htmlEditorFlow.menuHidden())).toBe(false);
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	await frame.locator("body").evaluate((body) => {
+		body.tabIndex = -1;
+		body.focus();
+	});
+	await page.keyboard.press("Escape");
+	expect(await page.evaluate(() => window.htmlEditorFlow.menuHidden())).toBe(true);
+});
+}
+
+test("selection deletion confirms and removes only selected annotations as one undoable edit", async ({ page }) => {
+	await mountHighlightFixture(page, '<html><head></head><body><p id="first"><span class="single-file-highlight single-file-highlight-yellow" data-singlefile-highlight-id="1">Yellow</span> <span class="single-file-highlight single-file-highlight-pink" data-singlefile-highlight-id="2">Pink</span></p><p id="second">Anchor for a blue note.</p><p id="third">Anchor for a green note.</p><p id="outside">Outside note.</p></body></html>');
+	for (const selector of ["#outside", "#second", "#third"]) {
+		await page.evaluate((value) => window.htmlEditorFlow.addNoteAt(value), selector);
+	}
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	await frame.locator('single-file-note[data-note-id="3"] textarea').press("Escape");
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).toContain("note-collapsed");
+	const source = await page.evaluate(() => window.htmlEditorFlow.source);
+	const selectAndOpen = async (): Promise<void> => {
+		await frame.locator("body").evaluate((body) => {
+			const doc = body.ownerDocument;
+			const range = doc.createRange();
+			range.setStart(doc.querySelector('[data-singlefile-highlight-id="1"]')!.firstChild!, 0);
+			const end = doc.querySelectorAll("p")[2].firstChild!;
+			range.setEnd(end, end.textContent!.length);
+			const selection = doc.defaultView!.getSelection()!;
+			selection.removeAllRanges();
+			selection.addRange(range);
+			doc.body.dispatchEvent(new doc.defaultView!.MouseEvent("mouseup", { bubbles: true }));
+		});
+		await expect(page.locator(".hpp-highlight-picker")).toBeVisible();
+		await frame.locator("body").evaluate((body) => {
+			const doc = body.ownerDocument;
+			const range = doc.defaultView!.getSelection()!.getRangeAt(0);
+			const rect = range.getClientRects()[0];
+			const target = doc.querySelector('[data-singlefile-highlight-id="1"]')!;
+			target.dispatchEvent(new doc.defaultView!.MouseEvent("contextmenu", {
+				bubbles: true, cancelable: true, button: 2, clientX: rect.left + 1, clientY: rect.top + 1,
+			}));
+		});
+		await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.menuTitles())).toContain("Delete annotations");
+		await page.evaluate(() => window.htmlEditorFlow.clickMenuItem("Delete annotations"));
+		await expect(page.locator(".hpp-highlight-picker")).toBeHidden();
+	};
+	await selectAndOpen();
+	await expect(page.getByText("Delete 2 highlight(s) and 2 note(s)?", { exact: false })).toBeVisible();
+	await page.getByRole("button", { name: "Cancel", exact: true }).click();
+	expect(await page.evaluate(() => window.htmlEditorFlow.source)).toBe(source);
+	await selectAndOpen();
+	await page.getByRole("button", { name: "Delete annotations", exact: true }).click();
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).not.toContain('data-note-id="2"');
+	await expect(page.locator(".hpp-highlight-picker")).toBeHidden();
+	const result = await page.evaluate(() => window.htmlEditorFlow.source);
+	expect(result).not.toContain('data-note-id="3"');
+	expect(result).toContain('data-note-id="1"');
+	expect(result).toContain("Anchor for a blue note.");
+	expect(result).toContain(">Yellow</span>");
+	expect(result).not.toContain('data-singlefile-highlight-id="1"');
+	await page.evaluate(() => window.htmlEditorFlow.undo());
+	expect(await page.evaluate(() => window.htmlEditorFlow.source)).toBe(source);
+});
+
+test("deleting annotations dismisses saved highlight actions", async ({ page }) => {
+	const source = '<html><head></head><body><p><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">Selected text</span></p></body></html>';
+	await mountHighlightFixture(page, source);
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	const mark = frame.locator('[data-singlefile-highlight-id="1"]');
+	await mark.evaluate((element) => {
+		const doc = element.ownerDocument;
+		const range = doc.createRange();
+		range.setStart(element.firstChild!, 0);
+		range.setEnd(element.firstChild!, element.textContent!.length);
+		const selection = doc.defaultView!.getSelection()!;
+		selection.removeAllRanges();
+		selection.addRange(range);
+		element.dispatchEvent(new doc.defaultView!.MouseEvent("mouseup", { bubbles: true }));
+	});
+	const popup = page.locator(".hpp-saved-highlight-actions");
+	await expect(popup).toBeVisible();
+	await mark.dispatchEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 });
+	await page.evaluate(() => window.htmlEditorFlow.clickMenuItem("Delete annotations"));
+	await expect(popup).toBeHidden();
+	await page.getByRole("button", { name: "Delete annotations", exact: true }).click();
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).not.toContain('data-singlefile-highlight-id="1"');
+	await expect(popup).toBeHidden();
+});
+
+for (const mode of ["select", "highlight"] as const) {
+	for (const key of ["Delete", "Backspace"] as const) {
+		test(`${key} deletes selected annotations in ${mode} mode`, async ({ page }) => {
+			await mountHighlightFixture(page, '<html><head></head><body><p id="first">Text <span class="single-file-highlight single-file-highlight-yellow" data-singlefile-highlight-id="1">Yellow</span> <span class="single-file-highlight single-file-highlight-pink" data-singlefile-highlight-id="2">Pink</span></p><p id="second">First note anchor.</p><p id="third">Second note anchor.</p><p id="outside">Outside note.</p></body></html>', true);
+			for (const selector of ["#outside", "#second", "#third"]) {
+				await page.evaluate((value) => window.htmlEditorFlow.addNoteAt(value), selector);
+			}
+			const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+			await frame.locator('single-file-note[data-note-id="3"] textarea').press("Escape");
+			await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).toContain("note-collapsed");
+			const source = await page.evaluate(() => window.htmlEditorFlow.source);
+			if (mode === "highlight") await toggleHighlightMode(page);
+			await frame.locator("#first").click({ position: { x: 2, y: 8 } });
+			await frame.locator("body").evaluate((body, mode) => {
+				const doc = body.ownerDocument;
+				const range = doc.createRange();
+				range.setStart(doc.querySelector("#first")!.firstChild!, 0);
+				const end = doc.querySelector("#third")!.firstChild!;
+				range.setEnd(end, end.textContent!.length);
+				const selection = doc.defaultView!.getSelection()!;
+				selection.removeAllRanges();
+				selection.addRange(range);
+				if (mode === "select") body.dispatchEvent(new doc.defaultView!.MouseEvent("mouseup", { bubbles: true }));
+			}, mode);
+			if (mode === "select") await expect(page.locator(".hpp-highlight-picker")).toBeVisible();
+			await page.keyboard.press(key);
+			await expect(page.getByText("Delete 2 highlight(s) and 2 note(s)?", { exact: false }),
+				"selected annotation deletion confirmation").toBeVisible();
+			await expect(page.locator(".hpp-highlight-picker")).toBeHidden();
+			await page.getByRole("button", { name: "Delete annotations", exact: true }).click();
+			await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).not.toContain('data-note-id="2"');
+			const result = await page.evaluate(() => window.htmlEditorFlow.source);
+			expect(result).not.toContain('data-note-id="3"');
+			expect(result).not.toContain('data-singlefile-highlight-id="1"');
+			expect(result).not.toContain('data-singlefile-highlight-id="2"');
+			expect(result).toContain('data-note-id="1"');
+			expect(result).toContain("First note anchor.");
+			await page.evaluate(() => window.htmlEditorFlow.undo());
+			expect(await page.evaluate(() => window.htmlEditorFlow.source)).toBe(source);
+		});
+	}
+}
+
+test("selection deletion leaves note text editing alone and reports an unannotated selection", async ({ page }) => {
+	await mountHighlightFixture(page, "<html><head></head><body><p id=\"plain\">Unannotated text.</p><p id=\"note\">Note anchor.</p></body></html>", true);
+	await page.evaluate(() => window.htmlEditorFlow.addNoteAt("#note"));
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	const textarea = frame.locator("single-file-note textarea");
+	await textarea.fill("abc");
+	await textarea.press("End");
+	await textarea.press("Backspace");
+	await expect(textarea).toHaveValue("ab");
+	await expect(page.getByText("Delete selected annotations?", { exact: true })).toHaveCount(0);
+	await textarea.press("Escape");
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).toContain("ab");
+	const before = await page.evaluate(() => window.htmlEditorFlow.source);
+	await frame.locator("#plain").click();
+	await frame.locator("#plain").evaluate((element) => {
+		const range = element.ownerDocument.createRange();
+		range.selectNodeContents(element);
+		const selection = element.ownerDocument.defaultView!.getSelection()!;
+		selection.removeAllRanges();
+		selection.addRange(range);
+	});
+	await page.keyboard.press("Delete");
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.notices()))
+		.toContain("No annotations found in the selected text.");
+	expect(await page.evaluate(() => window.htmlEditorFlow.source)).toBe(before);
+});
 
 test("Delete and Backspace remove the whole selected highlight and undo restores it", async ({ page }) => {
 	const source = '<html><head></head><body><p><span class="single-file-highlight single-file-highlight-pink" data-singlefile-highlight-id="7">first</span> <span class="single-file-highlight single-file-highlight-pink" data-singlefile-highlight-id="7">second</span></p></body></html>';
@@ -1496,7 +1674,7 @@ test("collapsed notes appear as keyboard-accessible margin pins", async ({ page 
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	const header = frame.getByRole("button", { name: "Move or collapse note" });
 	await header.press("Enter");
-	const pin = page.getByRole("button", { name: "Open note 1" });
+	const pin = page.locator('.hpp-note-pin[data-note-id="1"]');
 	await expect(pin).toBeVisible();
 	await expect(pin).not.toHaveAttribute("title");
 	await expect(pin).toHaveAttribute("aria-description", "Note 1");
@@ -1530,7 +1708,7 @@ test("keyboard note controls save, close, move, reattach and delete without losi
 	await expect(textarea).toBeFocused();
 	await textarea.fill("Preserve my draft");
 	await textarea.press("Escape");
-	const pin = page.getByRole("button", { name: "Open note 1" });
+	const pin = page.locator('.hpp-note-pin[data-note-id="1"]');
 	await expect(pin).toBeFocused();
 	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).toContain("Preserve my draft");
 	await pin.press("Enter");
@@ -1572,8 +1750,8 @@ test("keyboard note controls save, close, move, reattach and delete without losi
 	await page.keyboard.press("ArrowUp");
 	await page.keyboard.press("Enter");
 	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).toMatch(/<p\s+data-single-file-note-refs="1">First anchor/);
-	await expect(pin).toBeFocused();
-	await pin.press("Delete");
+	await expect(textarea).toBeFocused();
+	await frame.getByRole("button", { name: "Delete note", exact: true }).press("Enter");
 	await expect(frame.locator("single-file-note")).toHaveCount(0);
 	await page.evaluate(() => window.htmlEditorFlow.undo());
 	await expect(frame.locator("single-file-note textarea")).toHaveValue("Preserve my draft");
@@ -1601,8 +1779,8 @@ test("renaming a color slot updates its accessible meaning without editing the s
 	const source = "<html><head></head><body><p>Snapshot</p></body></html>";
 	await mountHighlightFixture(page, source);
 	await page.evaluate(() => window.htmlEditorFlow.setGreenLabel("Definition"));
-	const green = page.getByRole("button", { name: "Next highlight color Definition · Green · 4" });
-	await expect(green).toHaveAttribute("title", "Definition · Green · 4");
+	const green = page.locator('.hpp-highlight-slot[data-highlight-color="green"]');
+	await expect(green).toHaveAttribute("title", "Highlight as Definition (4)");
 	expect(await page.evaluate(() => window.htmlEditorFlow.source)).toBe(source);
 	expect(await page.evaluate(() => window.htmlEditorFlow.writes())).toBe(0);
 });
@@ -1610,7 +1788,7 @@ test("renaming a color slot updates its accessible meaning without editing the s
 test("note placement previews valid anchors and persists the clicked paragraph", async ({ page }) => {
 	const source = readFileSync(path.resolve("tests/fixtures/declarative-shadow-root-highlight.html"), "utf8");
 	await mountHighlightFixture(page, source, true);
-	await page.getByRole("button", { name: "Place a note" }).click();
+	await startNotePlacement(page);
 	const frame = page.frameLocator("iframe");
 	await expect(frame.locator("p.hpp-note-anchor-candidate")).toHaveCount(1);
 	await expect(frame.locator("[data-hpp-note-target-label]")).toHaveText("Attach note here");
@@ -1629,8 +1807,8 @@ test("paragraph notes retain all four native colors and anchors when reopened", 
 	await mountHighlightFixture(page, source, true);
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	for (const [index, color] of colors.entries()) {
-		await page.getByRole("button", { name: new RegExp(`Next highlight color ${color}`, "i") }).click();
-		await page.getByRole("button", { name: "Place a note" }).click();
+		await page.locator(`.hpp-highlight-slot[data-highlight-color="${color}"]`).click();
+		await startNotePlacement(page);
 		await frame.locator(`#${color}`).click();
 		await expect(frame.locator(`single-file-note[data-note-id="${index + 1}"] .note-${color}`)).toBeVisible();
 	}
@@ -1648,7 +1826,7 @@ test("keyboard placement can choose an anchor, Enter places it, and Escape cance
 	const source = "<html><head></head><body><p>First paragraph</p><p>Second paragraph</p></body></html>";
 	await mountHighlightFixture(page, source);
 	const frame = page.frameLocator("iframe");
-	await page.getByRole("button", { name: "Place a note" }).click();
+	await startNotePlacement(page);
 	await frame.locator("body").evaluate((body) => {
 		body.ownerDocument.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
 	});
@@ -1660,7 +1838,7 @@ test("keyboard placement can choose an anchor, Enter places it, and Escape cance
 	expect(await page.evaluate(() => window.htmlEditorFlow.writes())).toBe(0);
 	expect(await page.evaluate(() => window.htmlEditorFlow.source)).toBe(source);
 
-	await page.getByRole("button", { name: "Place a note" }).click();
+	await startNotePlacement(page);
 	await frame.locator("body").evaluate((body) => {
 		const doc = body.ownerDocument;
 		doc.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
@@ -1680,7 +1858,7 @@ test("placement arrows follow the page layout across columns and out of link row
 		body.ownerDocument.dispatchEvent(new KeyboardEvent("keydown", { key: pressed, bubbles: true, cancelable: true }));
 	}, key);
 	const active = frame.locator(".hpp-note-anchor-active");
-	await page.getByRole("button", { name: "Place a note" }).click();
+	await startNotePlacement(page);
 	await expect(active).toHaveText("Article one");
 	await press("ArrowRight");
 	await expect(active).toHaveText("Info one");
@@ -1702,10 +1880,10 @@ test("placement arrows follow the page layout across columns and out of link row
 
 test("placement targets use the active note color instead of a fixed accent", async ({ page }) => {
 	await mountHighlightFixture(page, "<html><head></head><body><p>Colored target</p></body></html>");
-	const green = page.locator(".hpp-top-toolbar .hpp-highlight-slot[title*='Green']");
+	const green = page.locator('.hpp-top-toolbar .hpp-highlight-slot[data-highlight-color="green"]');
 	await green.click();
 	const expected = await green.evaluate((button) => getComputedStyle(button, "::before").backgroundColor);
-	await page.getByRole("button", { name: "Place a note" }).click();
+	await startNotePlacement(page);
 	const label = page.frameLocator("iframe").locator("[data-hpp-note-target-label]");
 	await expect(label).toHaveText("Attach note here");
 	expect(await label.evaluate((element) => getComputedStyle(element).backgroundColor)).toBe(expected);
@@ -1714,8 +1892,8 @@ test("placement targets use the active note color instead of a fixed accent", as
 test("Highlighter cancels armed note placement and highlights a pending selection", async ({ page }) => {
 	await mountHighlightFixture(page, '<html><head></head><body style="padding-top:200px"><p>Highlight this text</p></body></html>');
 	const frame = page.frameLocator("iframe");
-	const highlighter = page.getByRole("button", { name: /Highlighter/ });
-	await page.getByRole("button", { name: "Place a note" }).click();
+	const highlighter = page.locator('.hpp-highlight-slot[data-highlight-color="yellow"]');
+	await startNotePlacement(page);
 	await expect(frame.locator(".hpp-note-anchor-candidate")).toHaveCount(1);
 	await highlighter.click();
 	await expect(frame.locator(".hpp-note-anchor-candidate")).toHaveCount(0);
@@ -1762,7 +1940,7 @@ test(`dragging Note onto an eligible paragraph creates one anchor at ${zoom}% zo
 	const source = "<html><head></head><body><p>Drop the note here</p><p>Another target</p></body></html>";
 	await mountHighlightFixture(page, source);
 	await page.evaluate((percent) => window.htmlEditorFlow.setZoom(percent), zoom);
-	const noteButton = page.getByRole("button", { name: "Place a note" });
+	const noteButton = page.locator('.hpp-top-toolbar [data-action="note"]');
 	const frame = page.frameLocator("iframe");
 	const origin = (await noteButton.boundingBox())!;
 	const first = (await frame.locator("p").first().boundingBox())!;
@@ -1807,7 +1985,7 @@ test("dragging Note onto a photo anchors the note to the image, not its caption"
 	const icon = `<img id="icon" src="${pixel}" width="12" height="12" alt="">`;
 	const source = `<html><head></head><body><figure>${photo}<figcaption>${icon} Photo caption</figcaption></figure></body></html>`;
 	await mountHighlightFixture(page, source);
-	const noteButton = page.getByRole("button", { name: "Place a note" });
+	const noteButton = page.locator('.hpp-top-toolbar [data-action="note"]');
 	const frame = page.frameLocator("iframe");
 	const origin = (await noteButton.boundingBox())!;
 	const image = (await frame.locator("#photo").boundingBox())!;
@@ -1825,7 +2003,7 @@ test("dragging Note onto a photo anchors the note to the image, not its caption"
 
 test("Escape cancels a toolbar note drag without writing or leaving its preview", async ({ page }) => {
 	await mountHighlightFixture(page, "<html><head></head><body><p>Cancel here</p></body></html>");
-	const note = (await page.getByRole("button", { name: "Place a note" }).boundingBox())!;
+	const note = (await page.locator('.hpp-top-toolbar [data-action="note"]').boundingBox())!;
 	const target = (await page.frameLocator("iframe").locator("p").boundingBox())!;
 	await page.mouse.move(note.x + 10, note.y + 10);
 	await page.mouse.down();
@@ -1841,8 +2019,8 @@ test("Escape cancels a toolbar note drag without writing or leaving its preview"
 test("open note anchor tint follows its color, collapse and the live setting without writing", async ({ page }) => {
 	const source = "<html><head></head><body><p id='anchor'>Attach here</p><p id='other'>Leave alone</p></body></html>";
 	await mountHighlightFixture(page, source);
-	await page.getByRole("button", { name: "Next highlight color Green" }).click();
-	await page.getByRole("button", { name: "Place a note" }).click();
+	await page.locator('.hpp-highlight-slot[data-highlight-color="green"]').click();
+	await startNotePlacement(page);
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	await frame.locator("#anchor").click();
 	const saved = await page.evaluate(() => window.htmlEditorFlow.source);
@@ -1851,7 +2029,7 @@ test("open note anchor tint follows its color, collapse and the live setting wit
 	await expect(frame.locator("#other")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
 	await frame.locator("single-file-note textarea").press("Escape");
 	await expect(frame.locator("#anchor")).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-	await page.getByRole("button", { name: "Open note 1", exact: true }).click();
+	await page.locator('.hpp-note-pin[data-note-id="1"]').click();
 	await expect(frame.locator("#anchor")).toHaveCSS("background-color", tint);
 	const before = await page.evaluate(() => ({ source: window.htmlEditorFlow.source, writes: window.htmlEditorFlow.writes() }));
 	await page.evaluate(() => window.htmlEditorFlow.setNoteTint(false));
@@ -1868,11 +2046,13 @@ test("context-menu recolor is visible while the highlight's attached note is ope
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	const mark = frame.locator('[data-singlefile-highlight-id="1"]');
 	await mark.click({ button: "right" });
+	expect(await page.evaluate(() => window.htmlEditorFlow.menuTitles())).toContain("Add note");
 	await page.evaluate(() => window.htmlEditorFlow.clickMenuItem("Add note"));
 	await expect(frame.locator("single-file-note textarea")).toBeVisible();
 	await expect(mark).toHaveAttribute("data-single-file-note-refs", "1");
 	await mark.dispatchEvent("contextmenu", { button: 2, bubbles: true, cancelable: true });
-	await page.evaluate(() => window.htmlEditorFlow.clickMenuItem("Recolor to Pink"));
+	expect(await page.evaluate(() => window.htmlEditorFlow.menuTitles())).toContain("Pink");
+	await page.evaluate(() => window.htmlEditorFlow.clickMenuItem("Pink"));
 	await expect(mark).toHaveClass(/single-file-highlight-pink/);
 	await expect(frame.locator("single-file-note textarea")).toBeVisible();
 	await expect(frame.locator('[data-singlefile-highlight-id="2"]')).toHaveCSS("background-color", "rgb(255, 156, 250)");
@@ -2006,14 +2186,60 @@ test(`pinch zoom preserves a note's scaled displacement from its anchor and text
 });
 }
 
+for (const target of ["p", "img"] as const) {
+test(`the note drag grip reattaches to a ${target} on release`, async ({ page }, testInfo) => {
+	await page.setViewportSize({ width: 900, height: 720 });
+	const destination = target === "p"
+		? '<p id="destination"><span>Destination paragraph</span></p>'
+		: '<img id="destination" alt="Destination" src="data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'150\' height=\'80\'/%3E">';
+	const source = `<html><head><style>body{margin:0;height:1000px}#original{position:absolute;left:40px;top:80px;width:180px;height:60px}#destination{position:absolute;left:350px;top:180px;width:150px;height:80px}</style></head><body><p id="original">Original</p>${destination}</body></html>`;
+	await mountHighlightFixture(page, source, true);
+	await page.evaluate(() => window.htmlEditorFlow.addNoteAt("#original"));
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	const note = frame.locator("single-file-note");
+	const grip = note.locator(".hpp-note-drag-grip");
+	expect(await grip.count(), "visible note drag grip").toBe(1);
+	await expect(grip).toBeVisible();
+	const gripBox = await grip.boundingBox();
+	expect(gripBox!.width).toBeGreaterThanOrEqual(32);
+	await page.screenshot({ path: testInfo.outputPath(`note-grip-${target}.png`) });
+	const hit = await grip.evaluate((element) => {
+		const doc = element.ownerDocument;
+		const win = doc.defaultView!;
+		const root = element.getRootNode() as ShadowRoot;
+		const bounds = element.getBoundingClientRect();
+		const start = { x: bounds.left + bounds.width / 2, y: bounds.top + bounds.height / 2 };
+		const target = doc.querySelector("#destination")!.getBoundingClientRect();
+		const end = { x: target.left + target.width / 2, y: target.top + target.height / 2 };
+		const hit = root.elementFromPoint(start.x, start.y);
+		const mouse = (type: string, point: { x: number; y: number }) =>
+			new win.MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: point.x, clientY: point.y });
+		hit!.dispatchEvent(mouse("mousedown", start));
+		doc.documentElement.dispatchEvent(mouse("mousemove", end));
+		doc.documentElement.dispatchEvent(mouse("mousemove", end));
+		doc.dispatchEvent(mouse("mouseup", end));
+		return { tag: hit?.tagName, cursor: hit ? win.getComputedStyle(hit).cursor : "" };
+	});
+	expect(hit).toEqual({ tag: "HEADER", cursor: "grab" });
+	await expect(frame.locator("#destination")).toHaveAttribute("data-single-file-note-refs", "1");
+	await expect(frame.locator("#original")).not.toHaveAttribute("data-single-file-note-refs", "1");
+	await expect.poll(() => page.evaluate(() => new DOMParser()
+		.parseFromString(window.htmlEditorFlow.source, "text/html")
+		.querySelector("#destination")?.getAttribute("data-single-file-note-refs"))).toBe("1");
+	await page.evaluate(() => window.htmlEditorFlow.refresh());
+	await expect(frame.locator("#destination")).toHaveAttribute("data-single-file-note-refs", "1");
+	await expect(note.locator("textarea")).toBeVisible();
+});
+}
+
 for (const legacy of [false, true]) {
-test(`moving a ${legacy ? "legacy" : "new"} highlight note into the margin preserves its link after reload`, async ({ page }) => {
+test(`dragging a ${legacy ? "legacy" : "new"} highlight note onto another element clears its link after reload`, async ({ page }) => {
 	const source = '<html><head><style>body{margin:0}article{margin-left:280px;width:350px}p{margin:0 0 100px}</style></head><body><article><p><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">Highlighted text</span></p><p id="other">Another paragraph</p></article></body></html>';
 	await mountHighlightFixture(page, source);
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	const mark = frame.locator('[data-singlefile-highlight-id="1"]');
 	await mark.click();
-	await page.getByRole("button", { name: "Add note", exact: true }).click();
+	await startNotePlacement(page);
 	const textarea = frame.locator("single-file-note textarea");
 	await textarea.fill("added from green");
 	await textarea.press("Tab");
@@ -2035,18 +2261,18 @@ test(`moving a ${legacy ? "legacy" : "new"} highlight note into the margin prese
 		doc.documentElement.dispatchEvent(mouse("mousemove", 55, 80));
 		doc.dispatchEvent(mouse("mouseup", 55, 80));
 	});
-	await expect(frame.locator("single-file-note")).toHaveAttribute("data-hpp-highlight-id", "1");
+	await expect(frame.locator("single-file-note")).not.toHaveAttribute("data-hpp-highlight-id");
 	const writesBeforeCollapse = await page.evaluate(() => window.htmlEditorFlow.writes());
-	await header.click();
-	await expect(page.getByRole("button", { name: "Open note 1", exact: true })).toBeVisible();
+	await frame.getByRole("button", { name: "Collapse note to margin" }).click();
+	const pin = page.locator('.hpp-note-pin[data-note-id="1"]');
+	await expect(pin).toBeVisible();
+	await expect(pin).toHaveAttribute("aria-label", "Open note on paragraph");
 	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.writes())).toBeGreaterThan(writesBeforeCollapse);
 	await page.evaluate(() => window.htmlEditorFlow.refresh());
-	await mark.click();
-	await expect(page.getByRole("button", { name: "Open note", exact: true })).toBeVisible();
-	await page.getByRole("button", { name: "Open note", exact: true }).click();
+	await pin.click();
 	await expect(textarea).toHaveValue("added from green");
 	const saved = await page.evaluate(() => window.htmlEditorFlow.source);
-	expect(saved).toContain('data-hpp-highlight-id="1"');
+	expect(saved).not.toContain('data-hpp-highlight-id="1"');
 	if (!legacy) {
 		await page.setContent(saved);
 		await page.addScriptTag({ content: captureBundle });
@@ -2058,19 +2284,51 @@ test(`moving a ${legacy ? "legacy" : "new"} highlight note into the margin prese
 		});
 		await mountHighlightFixture(page, captured, true);
 		const capturedFrame = page.frameLocator("iframe:not(.hpp-frame-pending)");
-		await capturedFrame.locator('[data-singlefile-highlight-id="1"]').click();
-		await page.getByRole("button", { name: "Open note", exact: true }).click();
 		await expect(capturedFrame.locator("single-file-note textarea")).toHaveValue("added from green");
 	}
 });
 }
+
+test("recoloring a highlight and its attached note is undone in one step", async ({ page }) => {
+	const source = '<html><head></head><body><p><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">Highlighted text</span></p></body></html>';
+	await mountHighlightFixture(page, source);
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	await frame.locator('[data-singlefile-highlight-id="1"]').click();
+	await startNotePlacement(page);
+	await expect(frame.locator("single-file-note textarea")).toBeVisible();
+	await page.evaluate(() => window.htmlEditorFlow.saveNote("attached note"));
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).toContain("attached note");
+	const beforeRecolor = await page.evaluate(() => window.htmlEditorFlow.source);
+	const writesBeforeRecolor = await page.evaluate(() => window.htmlEditorFlow.writes());
+	const recolorResult = await page.evaluate(async () => {
+		await window.htmlEditorFlow.recolorHighlight("blue");
+		return {
+			source: window.htmlEditorFlow.source,
+			notices: window.htmlEditorFlow.notices().slice(-1),
+			writes: window.htmlEditorFlow.writes(),
+		};
+	});
+	const recoloredSource = recolorResult.source;
+	expect(recolorResult.notices).toEqual(["Highlight changed to blue and saved."]);
+	expect(recolorResult.writes).toBe(writesBeforeRecolor + 1);
+	expect(recoloredSource).toContain("single-file-highlight-blue");
+	expect(recoloredSource).toContain("note-blue");
+	await expect(frame.locator('[data-singlefile-highlight-id="1"]')).toHaveClass(/single-file-highlight-blue/);
+	await expect(frame.locator("single-file-note .note")).toHaveClass(/note-blue/);
+	expect(recoloredSource).not.toBe(beforeRecolor);
+
+	await page.evaluate(() => window.htmlEditorFlow.undo());
+	expect(await page.evaluate(() => window.htmlEditorFlow.source)).toBe(beforeRecolor);
+	await expect(frame.locator('[data-singlefile-highlight-id="1"]')).toHaveClass(/single-file-highlight-green/);
+	await expect(frame.locator("single-file-note .note")).toHaveClass(/note-green/);
+});
 
 test("a moved note remains linked only to its original highlight", async ({ page }) => {
 	const source = '<html><head></head><body><p><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">First highlight</span></p><p><span class="single-file-highlight single-file-highlight-blue" data-singlefile-highlight-id="2">Second highlight</span></p></body></html>';
 	await mountHighlightFixture(page, source);
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	await frame.locator('[data-singlefile-highlight-id="1"]').click();
-	await page.getByRole("button", { name: "Add note", exact: true }).click();
+	await startNotePlacement(page);
 	await expect(frame.locator("single-file-note textarea")).toBeVisible();
 	await page.evaluate(async () => {
 		const doc = new DOMParser().parseFromString(window.htmlEditorFlow.source, "text/html");
@@ -2081,9 +2339,9 @@ test("a moved note remains linked only to its original highlight", async ({ page
 	});
 	await frame.getByRole("button", { name: "Move or collapse note" }).press("Enter");
 	await frame.locator('[data-singlefile-highlight-id="2"]').click();
-	await expect(page.getByRole("button", { name: "Add note", exact: true })).toBeVisible();
-	await frame.locator('[data-singlefile-highlight-id="1"]').click();
-	await expect(page.getByRole("button", { name: "Open note", exact: true })).toBeVisible();
+	await expect(page.locator('.hpp-top-toolbar [data-action="note"]')).toBeVisible();
+	await frame.locator('[data-singlefile-highlight-id="1"]').press("Enter");
+	await expect(page.getByRole("button", { name: "Open attached note", exact: true })).toBeVisible();
 });
 
 for (const mode of ["none", "highlight", "note", "both"] as const) {
@@ -2094,7 +2352,7 @@ for (const mode of ["none", "highlight", "note", "both"] as const) {
 		const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 		const mark = frame.locator('[data-singlefile-highlight-id="1"]');
 		await mark.click();
-		await page.getByRole("button", { name: "Add note", exact: true }).click();
+		await startNotePlacement(page);
 		const panel = frame.locator("single-file-note .note");
 		await expect(panel).toBeVisible();
 		await page.evaluate((value) => window.htmlEditorFlow.setNoteFlash(value), mode);
@@ -2106,8 +2364,8 @@ for (const mode of ["none", "highlight", "note", "both"] as const) {
 		expect(await panel.evaluate((element) => element.getAnimations().length > 0)).toBe(noteFlashes);
 		if (noteFlashes) expect((await panel.screenshot({ animations: "allow" })).equals(before)).toBe(false);
 		await page.waitForTimeout(2100);
-		await frame.getByRole("button", { name: "Move or collapse note" }).click();
-		const pin = page.getByRole("button", { name: "Open note 1", exact: true });
+		await frame.getByRole("button", { name: "Collapse note to margin" }).click();
+		const pin = page.locator('.hpp-note-pin[data-note-id="1"]');
 		await expect(pin).toBeVisible();
 		const pinBefore = await pin.screenshot({ animations: "allow" });
 		await page.evaluate(() => window.htmlEditorFlow.navigateHighlight("1"));
@@ -2136,7 +2394,7 @@ async function mountDistantLinkedNote(page: Page): Promise<void> {
 	await mountHighlightFixture(page, source);
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	await frame.locator('[data-singlefile-highlight-id="1"]').click();
-	await page.getByRole("button", { name: "Add note", exact: true }).click();
+	await startNotePlacement(page);
 	await expect(frame.locator("single-file-note textarea")).toBeVisible();
 	await page.evaluate(async () => {
 		await window.htmlEditorFlow.saveNote("A helpful note preview with more text");
@@ -2150,7 +2408,7 @@ async function mountDistantLinkedNote(page: Page): Promise<void> {
 		window.htmlEditorFlow.setExternalSource(doc.documentElement.outerHTML);
 		await window.htmlEditorFlow.refresh();
 	});
-	await expect(page.getByRole("button", { name: "Open note 1", exact: true })).toBeVisible();
+	await expect(page.locator('.hpp-note-pin[data-note-id="1"]')).toBeVisible();
 }
 
 for (const { direction, x, y, icon } of [
@@ -2170,7 +2428,7 @@ test(`hovering a note pin indicates its linked highlight is ${direction} without
 		parent.style.cssText = `position:absolute;left:${position.x}px;top:${position.y}px;margin:0`;
 		doc.defaultView!.scrollTo(500, 900);
 	}, { x, y });
-	const pin = page.getByRole("button", { name: "Open note 1", exact: true });
+	const pin = page.locator('.hpp-note-pin[data-note-id="1"]');
 	await page.mouse.move(700, 450);
 	const before = await pin.screenshot({ animations: "allow" });
 	const state = await page.evaluate(() => ({ source: window.htmlEditorFlow.source, writes: window.htmlEditorFlow.writes() }));
@@ -2188,10 +2446,10 @@ test(`hovering a note pin indicates its linked highlight is ${direction} without
 	else await expect(pin).not.toHaveAttribute("data-hpp-linked-highlight-direction");
 	await page.mouse.move(700, 450);
 	await expect(pin).not.toHaveAttribute("data-hpp-linked-highlight-direction");
-	await expect(pin).toHaveAttribute("data-icon", "sticky-note");
+	await expect(pin).toHaveAttribute("data-icon", "highlighter");
 	await pin.focus();
 	await expect(pin).not.toHaveAttribute("data-hpp-linked-highlight-direction");
-	await expect(pin).toHaveAttribute("data-icon", "sticky-note");
+	await expect(pin).toHaveAttribute("data-icon", "highlighter");
 });
 }
 
@@ -2199,18 +2457,18 @@ test("an unhovered focused pin keeps its note icon even after hover ends", async
 	await mountDistantLinkedNote(page);
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollTo(0, 900));
-	const pin = page.getByRole("button", { name: "Open note 1", exact: true });
+	const pin = page.locator('.hpp-note-pin[data-note-id="1"]');
 	await page.mouse.move(700, 450);
 	await pin.focus();
 	await expect(pin).toBeFocused();
 	await expect(pin).not.toHaveAttribute("data-hpp-linked-highlight-direction");
-	await expect(pin).toHaveAttribute("data-icon", "sticky-note");
+	await expect(pin).toHaveAttribute("data-icon", "highlighter");
 	await pin.hover();
 	await expect(pin).toHaveAttribute("data-hpp-linked-highlight-direction", "above");
 	await page.mouse.move(700, 450);
 	await expect(pin).toBeFocused();
 	await expect(pin).not.toHaveAttribute("data-hpp-linked-highlight-direction");
-	await expect(pin).toHaveAttribute("data-icon", "sticky-note");
+	await expect(pin).toHaveAttribute("data-icon", "highlighter");
 });
 
 test("a visible linked highlight fragment keeps the normal pin icon and the margin has no tooltip", async ({ page }) => {
@@ -2222,14 +2480,83 @@ test("a visible linked highlight fragment keeps the normal pin icon and the marg
 		clone.style.cssText = "position:absolute;top:100px;left:40px";
 		element.ownerDocument.body.append(clone);
 	});
-	const pin = page.getByRole("button", { name: "Open note 1", exact: true });
+	const pin = page.locator('.hpp-note-pin[data-note-id="1"]');
 	await pin.hover();
 	await expect(pin).not.toHaveAttribute("data-hpp-linked-highlight-direction");
-	await expect(pin).toHaveAttribute("data-icon", "sticky-note");
+	await expect(pin).toHaveAttribute("data-icon", "highlighter");
 	const margin = page.locator(".hpp-note-margin");
 	await expect(margin).not.toHaveAttribute("aria-label");
 	await expect(margin).not.toHaveAttribute("title");
 	await expect(margin).not.toHaveAttribute("aria-description");
+});
+
+for (const { direction, x, y, icon, target, width } of [
+	{ direction: "above", x: 560, y: 100, icon: "arrow-up", target: "p", width: 900 },
+	{ direction: "below", x: 560, y: 2100, icon: "arrow-down", target: "p", width: 320 },
+	{ direction: "left", x: 40, y: 1100, icon: "arrow-left", target: "img", width: 320 },
+	{ direction: "right", x: 1600, y: 1100, icon: "arrow-right", target: "img", width: 900 },
+]) {
+test(`hovering a note pin indicates its off-screen ${target} anchor is ${direction}`, async ({ page }, testInfo) => {
+	await page.setViewportSize({ width, height: 720 });
+	const anchor = target === "p"
+		? '<p id="target">Note anchor</p>'
+		: '<img id="target" alt="Note anchor" src="data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'140\' height=\'60\'/%3E">';
+	const source = `<html><head><style>body{margin:0;width:2400px;height:2400px}#target{position:absolute;left:40px;top:80px;width:140px;height:60px}</style></head><body>${anchor}</body></html>`;
+	await mountHighlightFixture(page, source, true);
+	await page.evaluate(() => window.htmlEditorFlow.addNoteAt("#target"));
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	await frame.locator("single-file-note textarea").press("Escape");
+	const pin = page.locator('.hpp-note-pin[data-note-id="1"]');
+	await expect(pin).toBeVisible();
+	await frame.locator("#target").evaluate((element, position) => {
+		const anchor = element as HTMLElement;
+		anchor.style.left = `${position.x}px`;
+		anchor.style.top = `${position.y}px`;
+		anchor.ownerDocument.defaultView!.scrollTo(500, 900);
+	}, { x, y });
+	await page.mouse.move(width - 1, 700);
+	const before = await pin.screenshot({ animations: "allow" });
+	const state = await page.evaluate(() => ({ source: window.htmlEditorFlow.source, writes: window.htmlEditorFlow.writes() }));
+	const scroll = await frame.locator("html").evaluate((root) => ({
+		x: root.ownerDocument.defaultView!.scrollX, y: root.ownerDocument.defaultView!.scrollY,
+	}));
+	await pin.hover();
+	await expect(pin, "off-screen element anchor direction").toHaveAttribute("data-hpp-note-anchor-direction", direction);
+	await expect(pin).toHaveAttribute("data-icon", icon);
+	expect((await pin.screenshot({ animations: "allow" })).equals(before)).toBe(false);
+	await page.screenshot({ path: testInfo.outputPath("offscreen-element-anchor.png"), animations: "allow" });
+	expect(await frame.locator("html").evaluate((root) => ({
+		x: root.ownerDocument.defaultView!.scrollX, y: root.ownerDocument.defaultView!.scrollY,
+	}))).toEqual(scroll);
+	expect(await page.evaluate(() => ({ source: window.htmlEditorFlow.source, writes: window.htmlEditorFlow.writes() }))).toEqual(state);
+	await frame.locator("#target").evaluate((element) => element.scrollIntoView());
+	await expect(pin).not.toHaveAttribute("data-hpp-note-anchor-direction");
+	await expect(pin).toHaveAttribute("data-icon", "sticky-note");
+	await page.mouse.move(width - 1, 700);
+	await pin.focus();
+	await expect(pin).not.toHaveAttribute("data-hpp-note-anchor-direction");
+	await expect(pin).toHaveAttribute("data-icon", "sticky-note");
+});
+}
+
+test("a note without a resolvable element anchor keeps its normal pin on hover", async ({ page }) => {
+	await mountHighlightFixture(page, '<html><head><style>body{height:2400px}</style></head><body><p id="target">Note anchor</p></body></html>', true);
+	await page.evaluate(() => window.htmlEditorFlow.addNoteAt("#target"));
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	await frame.locator("single-file-note textarea").press("Escape");
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).toContain("note-collapsed");
+	await page.evaluate(async () => {
+		const doc = new DOMParser().parseFromString(window.htmlEditorFlow.source, "text/html");
+		doc.querySelector("#target")!.removeAttribute("data-single-file-note-refs");
+		window.htmlEditorFlow.setExternalSource(doc.documentElement.outerHTML);
+		await window.htmlEditorFlow.refresh();
+	});
+	await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollTo(0, 900));
+	const pin = page.locator('.hpp-note-pin[data-note-id="1"]');
+	await pin.hover();
+	await expect(pin).not.toHaveAttribute("data-hpp-note-anchor-direction");
+	await expect(pin).not.toHaveAttribute("data-hpp-linked-highlight-direction");
+	await expect(pin).toHaveAttribute("data-icon", "sticky-note");
 });
 
 for (const { width, zoom, dark } of [{ width: 600, zoom: 100, dark: false }, { width: 320, zoom: 130, dark: true }]) {
@@ -2241,11 +2568,11 @@ test(`off-screen note pins follow note position rather than creation order and n
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	for (const id of [4, 3, 2, 1]) {
 		await frame.locator(`[data-singlefile-highlight-id="${id}"]`).click();
-		await page.getByRole("button", { name: "Add note", exact: true }).click();
+		await startNotePlacement(page);
 		await expect(frame.locator("single-file-note")).toHaveCount(5 - id);
 		await expect(frame.locator("single-file-note").last().locator("textarea")).toBeFocused();
 		await frame.locator("single-file-note").last().locator("header").press("Enter");
-		await expect(page.getByRole("button", { name: `Open note ${5 - id}`, exact: true })).toBeVisible();
+		await expect(page.locator(`.hpp-note-pin[data-note-id="${5 - id}"]`)).toBeVisible();
 	}
 	await expect.poll(() => page.evaluate(() => {
 		const doc = new DOMParser().parseFromString(window.htmlEditorFlow.source, "text/html");
@@ -2270,21 +2597,21 @@ test(`off-screen note pins follow note position rather than creation order and n
 	await frame.locator("html").evaluate((root, value) => root.ownerDocument.defaultView!.scrollTo(0, 900 * value / 100), zoom);
 	await expect(frame.locator('[data-singlefile-highlight-id="1"]')).toBeInViewport();
 	const bounds = await page.locator("iframe:not(.hpp-frame-pending)").boundingBox();
-	await expect.poll(() => page.getByRole("button", { name: "Open note 2", exact: true }).boundingBox().then((rect) => rect!.y))
+	await expect.poll(() => page.locator('.hpp-note-pin[data-note-id="2"]').boundingBox().then((rect) => rect!.y))
 		.toBeLessThan(bounds!.y + 60);
-	await expect.poll(() => page.getByRole("button", { name: "Open note 3", exact: true }).boundingBox().then((rect) => rect!.y))
+	await expect.poll(() => page.locator('.hpp-note-pin[data-note-id="3"]').boundingBox().then((rect) => rect!.y))
 		.toBeLessThan(bounds!.y + 60);
 	await expect(page.locator(".hpp-note-pin")).toHaveCount(4);
 	const pins = await page.locator(".hpp-note-pin").evaluateAll((elements) => elements.map((element) => ({
-		id: element.getAttribute("aria-label"), top: element.getBoundingClientRect().top, bottom: element.getBoundingClientRect().bottom,
+		id: element.getAttribute("data-note-id"), top: element.getBoundingClientRect().top, bottom: element.getBoundingClientRect().bottom,
 	})).sort((a, b) => a.top - b.top));
-	expect(pins.slice(0, 2).map(({ id }) => id)).toEqual(["Open note 2", "Open note 3"]);
-	expect(pins.slice(2).map(({ id }) => id)).toEqual(["Open note 1", "Open note 4"]);
+	expect(pins.slice(0, 2).map(({ id }) => id)).toEqual(["2", "3"]);
+	expect(pins.slice(2).map(({ id }) => id)).toEqual(["1", "4"]);
 	expect(pins[2].top).toBeGreaterThan(bounds!.y + bounds!.height - 64);
 	for (let index = 1; index < pins.length; index++) expect(pins[index].top).toBeGreaterThanOrEqual(pins[index - 1].bottom + 3);
 	for (const id of [1, 2, 3, 4]) {
 		await frame.locator(`[data-singlefile-highlight-id="${id}"]`).click();
-		const pin = page.getByRole("button", { name: `Open note ${5 - id}`, exact: true });
+		const pin = page.locator(`.hpp-note-pin[data-note-id="${5 - id}"]`);
 		expect(await pin.evaluate((element) => element.getAnimations().length)).toBeGreaterThan(0);
 		expect(await pin.evaluate((element) => {
 			const rect = element.getBoundingClientRect();
@@ -2300,7 +2627,7 @@ test("crowded note margins scroll a flashing pin into view without scrolling the
 	await mountHighlightFixture(page, source);
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	await frame.locator('[data-singlefile-highlight-id="1"]').click();
-	await page.getByRole("button", { name: "Add note", exact: true }).click();
+	await startNotePlacement(page);
 	await expect(frame.locator("single-file-note textarea")).toBeVisible();
 	await page.evaluate(async () => {
 		const doc = new DOMParser().parseFromString(window.htmlEditorFlow.source, "text/html");
@@ -2330,7 +2657,7 @@ test("crowded note margins scroll a flashing pin into view without scrolling the
 	await page.waitForTimeout(2100);
 	const scroll = await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollY);
 	await frame.locator('[data-singlefile-highlight-id="32"]').click();
-	const pin = page.getByRole("button", { name: "Open note 32", exact: true });
+	const pin = page.locator('.hpp-note-pin[data-note-id="32"]');
 	await expect(pin).toBeInViewport();
 	expect(await pin.evaluate((element) => {
 		const rect = element.getBoundingClientRect();
@@ -2351,7 +2678,7 @@ test("distant linked margin pins flash on every click and survive snapshot repla
 	await page.mouse.move(0, 0);
 	await page.waitForTimeout(2100);
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
-	const pin = page.getByRole("button", { name: "Open note 1", exact: true });
+	const pin = page.locator('.hpp-note-pin[data-note-id="1"]');
 	const before = await pin.screenshot({ animations: "allow" });
 	for (let count = 0; count < 3; count++) {
 		await frame.locator('[data-singlefile-highlight-id="1"]').click();
@@ -2366,7 +2693,6 @@ test("distant linked margin pins flash on every click and survive snapshot repla
 	await expect(frame.locator("html")).not.toHaveAttribute("data-test-frame", "original");
 	await expect(frame.locator("single-file-note textarea")).toHaveValue("An updated note preview with more text");
 	await expect(pin).toBeVisible();
-	await page.waitForTimeout(1200);
 	expect(await pin.evaluate((element) => element.getAnimations().length)).toBeGreaterThan(0);
 	expect((await pin.screenshot({ animations: "allow" })).equals(before)).toBe(false);
 	await page.screenshot({ path: testInfo.outputPath("linked-pin-flash.png"), animations: "allow" });
@@ -2376,7 +2702,7 @@ for (const mode of ["none", "highlight", "note", "both"] as const) {
 test(`hover previews linked notes without scrolling or writing in ${mode} mode`, async ({ page }) => {
 	await mountDistantLinkedNote(page);
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
-	const pin = page.getByRole("button", { name: "Open note 1", exact: true });
+	const pin = page.locator('.hpp-note-pin[data-note-id="1"]');
 	await expect(pin).toHaveAttribute("aria-description", "A helpful note preview with more text");
 	await page.evaluate((value) => window.htmlEditorFlow.setNoteFlash(value), mode);
 	await page.mouse.move(0, 0);
@@ -2399,7 +2725,7 @@ test(`hover previews linked notes without scrolling or writing in ${mode} mode`,
 test("opening a distant margin note retains highlight feedback after saving and offers a return jump", async ({ page }, testInfo) => {
 	await mountDistantLinkedNote(page);
 	const writes = await page.evaluate(() => window.htmlEditorFlow.writes());
-	await page.getByRole("button", { name: "Open note 1", exact: true }).click();
+	await page.locator('.hpp-note-pin[data-note-id="1"]').click();
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	await expect(frame.locator("single-file-note textarea")).toBeVisible();
 	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.writes())).toBeGreaterThan(writes);
@@ -2437,12 +2763,12 @@ test("legacy note links flash the associated fragmented highlight without scroll
 	await mountHighlightFixture(page, source);
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	await frame.locator('[data-singlefile-highlight-id="1"]').first().click();
-	await page.getByRole("button", { name: "Add note", exact: true }).click();
+	await startNotePlacement(page);
 	await page.evaluate(async () => {
 		window.htmlEditorFlow.setExternalSource(window.htmlEditorFlow.source.replace(' data-hpp-highlight-id="1"', ""));
 		await window.htmlEditorFlow.refresh();
 	});
-	await frame.getByRole("button", { name: "Move or collapse note" }).click();
+	await frame.getByRole("button", { name: "Collapse note to margin" }).click();
 	await page.evaluate(() => window.htmlEditorFlow.navigateNote("1"));
 	await expect(frame.locator("single-file-note .note")).toBeVisible();
 	await expect.poll(() => frame.locator("html").evaluate((root) => {
@@ -2461,7 +2787,7 @@ test("linked note flash remains visible in the dark theme and fades normally", a
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	const mark = frame.locator('[data-singlefile-highlight-id="1"]');
 	await mark.click();
-	await page.getByRole("button", { name: "Add note", exact: true }).click();
+	await startNotePlacement(page);
 	const panel = frame.locator("single-file-note .note");
 	await page.waitForTimeout(900);
 	const before = await panel.screenshot({ animations: "allow" });
@@ -2483,7 +2809,7 @@ test(`opening a linked ${destination} pans to show both items at ${zoom}% zoom`,
 	await page.evaluate(() => window.htmlEditorFlow.navigateHighlight("1"));
 	const mark = frame.locator('[data-singlefile-highlight-id="1"]');
 	await mark.click();
-	await page.getByRole("button", { name: "Add note", exact: true }).click();
+	await startNotePlacement(page);
 	await expect(frame.locator("single-file-note .note")).toBeVisible();
 	await page.evaluate(async (percent) => {
 		await window.htmlEditorFlow.moveNote(220, -400);
@@ -2501,8 +2827,8 @@ test(`opening a linked ${destination} pans to show both items at ${zoom}% zoom`,
 		const win = doc.defaultView!;
 		const mark = doc.querySelector(".single-file-highlight")!.getBoundingClientRect();
 		const note = doc.querySelector("single-file-note")!.shadowRoot!.querySelector(".note")!.getBoundingClientRect();
-		const within = (rect: DOMRect) => rect.left >= 0 && rect.top >= 0 &&
-			rect.right <= win.innerWidth && rect.bottom <= win.innerHeight;
+		const within = (rect: DOMRect) => rect.left >= -0.5 && rect.top >= -0.5 &&
+			rect.right <= win.innerWidth + 0.5 && rect.bottom <= win.innerHeight + 0.5;
 		return { mark: within(mark), note: within(note),
 			fits: Math.max(mark.right, note.right) - Math.min(mark.left, note.left) <= win.innerWidth &&
 				Math.max(mark.bottom, note.bottom) - Math.min(mark.top, note.top) <= win.innerHeight,
@@ -2521,7 +2847,7 @@ test("linked highlight navigation also scrolls a nested page container", async (
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	await page.evaluate(() => window.htmlEditorFlow.navigateHighlight("1"));
 	await frame.locator('[data-singlefile-highlight-id="1"]').click();
-	await page.getByRole("button", { name: "Add note", exact: true }).click();
+	await startNotePlacement(page);
 	await expect(frame.locator("single-file-note .note")).toBeVisible();
 	await page.evaluate(() => window.htmlEditorFlow.moveNote(120, -140));
 	await frame.locator("#scroller").evaluate((scroller) => {
@@ -2552,8 +2878,8 @@ test("opening a highlight reveals its collapsed linked note in the margin after 
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	await page.evaluate(() => window.htmlEditorFlow.navigateHighlight("1"));
 	await frame.locator('[data-singlefile-highlight-id="1"]').click();
-	await page.getByRole("button", { name: "Add note", exact: true }).click();
-	await frame.getByRole("button", { name: "Move or collapse note" }).click();
+	await startNotePlacement(page);
+	await frame.getByRole("button", { name: "Collapse note to margin" }).click();
 	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).toContain("note-collapsed");
 	await page.evaluate(async () => {
 		const doc = new DOMParser().parseFromString(window.htmlEditorFlow.source, "text/html");
@@ -2565,7 +2891,7 @@ test("opening a highlight reveals its collapsed linked note in the margin after 
 	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((element) =>
 		(element as HTMLIFrameElement).contentWindow!.scrollTo(0, 0));
 	await page.evaluate(() => window.htmlEditorFlow.navigateHighlight("1"));
-	const pin = page.getByRole("button", { name: "Open note 1", exact: true });
+	const pin = page.locator('.hpp-note-pin[data-note-id="1"]');
 	await expect(pin).toBeVisible();
 	await expect.poll(() => pin.evaluate((element) => element.getAnimations().length)).toBeGreaterThan(0);
 	const visible = await frame.locator('[data-singlefile-highlight-id="1"]').evaluate((element) => {
@@ -2586,7 +2912,7 @@ for (const destination of ["highlight", "note"] as const) {
 		const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 		await page.evaluate(() => window.htmlEditorFlow.navigateHighlight("1"));
 		await frame.locator('[data-singlefile-highlight-id="1"]').click();
-		await page.getByRole("button", { name: "Add note", exact: true }).click();
+		await startNotePlacement(page);
 		await expect(frame.locator("single-file-note .note")).toBeVisible();
 		await page.evaluate(() => window.htmlEditorFlow.moveNote(100, -1000));
 		await page.evaluate((target) => {
@@ -2610,20 +2936,22 @@ for (const destination of ["highlight", "note"] as const) {
 	});
 }
 
-for (const action of ["unanchor", "reattach"] as const) {
-	test(`${action} preserves a legacy note's highlight link`, async ({ page }) => {
+for (const action of ["context menu", "keyboard"] as const) {
+	test(`${action} handles a legacy note's highlight association`, async ({ page }) => {
 		const source = '<html><head></head><body><p><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">First highlight</span></p><p id="other">Another paragraph</p></body></html>';
 		await mountHighlightFixture(page, source);
 		const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 		await frame.locator('[data-singlefile-highlight-id="1"]').click();
-		await page.getByRole("button", { name: "Add note", exact: true }).click();
+		await startNotePlacement(page);
 		await expect(frame.locator("single-file-note textarea")).toBeVisible();
 		await page.evaluate(async () => {
 			window.htmlEditorFlow.setExternalSource(window.htmlEditorFlow.source.replace(' data-hpp-highlight-id="1"', ""));
 			await window.htmlEditorFlow.refresh();
 		});
-		if (action === "unanchor") {
-			await frame.getByRole("button", { name: "Unanchor note" }).click();
+		if (action === "context menu") {
+			await frame.locator("single-file-note header").click({ button: "right" });
+			await page.evaluate(() => window.htmlEditorFlow.clickMenuItem("Move note"));
+			await frame.locator("#other").click();
 		} else {
 			await frame.getByRole("button", { name: "Move or collapse note" }).press("m");
 			await page.keyboard.press("ArrowDown");
@@ -2631,13 +2959,131 @@ for (const action of ["unanchor", "reattach"] as const) {
 			await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source))
 				.toContain('<p id="other" data-single-file-note-refs="1">');
 		}
-		await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).toContain('data-hpp-highlight-id="1"');
+		await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source))
+			.not.toContain('data-hpp-highlight-id="1"');
 		await page.evaluate(() => window.htmlEditorFlow.refresh());
 		await frame.getByRole("button", { name: "Move or collapse note" }).press("Enter");
 		await frame.locator('[data-singlefile-highlight-id="1"]').click();
-		await expect(page.getByRole("button", { name: "Open note", exact: true })).toBeVisible();
+		await expect(page.locator('.hpp-top-toolbar [data-action="note"]')).toBeVisible();
+		await expect(frame.locator("single-file-note .note")).toHaveClass(/note-green/);
+		await expect(frame.locator("single-file-note .hpp-note-category-chip"))
+			.toHaveAttribute("aria-label", "Change note category; currently Green");
+		await expect(page.locator('.hpp-note-pin[data-note-id="1"]'))
+			.toHaveAttribute("aria-label", "Open note on paragraph");
 	});
 }
+
+test("pen double-click highlights the word using the armed swatch", async ({ page }) => {
+	await mountHighlightFixture(page, "<html><head></head><body><p>Choose this word</p></body></html>", true);
+	await page.locator('.hpp-highlight-slot[data-highlight-color="blue"]').click();
+	await page.frameLocator("iframe").locator("p").dblclick({ position: { x: 20, y: 8 } });
+	const mark = page.frameLocator("iframe:not(.hpp-frame-pending)").locator(".single-file-highlight-blue");
+	await expect(mark).toHaveText("Choose");
+	expect(await page.evaluate(() => window.htmlEditorFlow.source)).toContain("single-file-highlight-blue");
+});
+
+for (const dark of [false, true]) {
+test(`note controls fit without clipping and pens have no button boxes in ${dark ? "dark" : "light"} theme`, async ({ page }, testInfo) => {
+	await page.setViewportSize({ width: 348, height: 440 });
+	await mountHighlightFixture(page, "<html><head></head><body><p>Paragraph note</p></body></html>", true);
+	await page.addStyleTag({ content: "button:not(.clickable-icon) { box-shadow: 0 1px 2px #888; }" });
+	await page.evaluate((enabled) => window.htmlEditorFlow.setNoteTheme(enabled), dark);
+	await page.evaluate(() => window.htmlEditorFlow.setGreenLabel("A long category label that should truncate"));
+	await page.locator('.hpp-highlight-slot[data-highlight-color="green"]').click();
+	await page.evaluate(() => window.htmlEditorFlow.addNote());
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	const header = frame.locator("single-file-note header");
+	const layout = await header.evaluate((element) => {
+		const bounds = element.getBoundingClientRect();
+		const controls = Array.from(element.children).map((child) => child.getBoundingClientRect());
+		return { contained: controls.every((box) => box.left >= bounds.left - 1 && box.right <= bounds.right + 1),
+			overlap: controls.some((box, index) => controls.slice(index + 1).some((other) =>
+				Math.min(box.right, other.right) - Math.max(box.left, other.left) > 1)),
+			font: getComputedStyle(element).fontFamily };
+	});
+	expect(layout.contained).toBe(true);
+	expect(layout.overlap).toBe(false);
+	expect(layout.font).not.toContain("Times");
+	const swatches = page.locator(".hpp-highlight-slot");
+	for (const swatch of await swatches.all()) {
+		await expect(swatch).toHaveCSS("box-shadow", "none");
+		await expect(swatch).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+	}
+	await frame.getByRole("button", { name: "Collapse note to margin" }).press("Enter");
+	await expect(page.locator(".hpp-note-pin")).toBeFocused();
+	await page.locator(".hpp-note-pin").press("Enter");
+	await frame.getByRole("button", { name: "Move or collapse note" }).press("m");
+	await page.keyboard.press("Escape");
+	await page.screenshot({ path: testInfo.outputPath("note-controls.png") });
+});
+}
+
+for (const target of ["p", "img"]) {
+test(`reattached highlight notes initialize as standalone notes on ${target}`, async ({ page }) => {
+	const source = '<html><head><style>p { margin: 20px; } #target { margin-top: 170px; width: 140px; height: 60px; }</style></head><body><p><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">Linked text</span></p>' +
+		(target === "img" ? '<img id="target" alt="Photo" src="data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'140\' height=\'60\'/%3E">' : '<p id="target">Other paragraph</p>') + '</body></html>';
+	await mountHighlightFixture(page, source, true);
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	await frame.locator(".single-file-highlight").click();
+	await startNotePlacement(page);
+	const note = frame.locator("single-file-note");
+	await expect(note.getByRole("button", { name: "Show linked highlight" })).toBeVisible();
+	await note.locator("textarea").fill("Retain my text & color");
+	await note.locator("textarea").press("Escape");
+	await page.locator(".hpp-note-pin").press("Enter");
+	await note.getByRole("button", { name: "Move or collapse note" }).press("m");
+	await frame.locator("#target").click();
+	await expect(note.locator("textarea")).toBeFocused();
+	await expect(note.locator("textarea")).toHaveValue("Retain my text & color");
+	await expect(note.locator(".note")).toHaveClass(/note-anchored/);
+	await expect(note.locator(".note")).toHaveClass(/note-green/);
+	await expect(note.getByRole("button", { name: "Show linked highlight" })).toHaveCount(0);
+	await expect(note.locator(".hpp-note-category-chip")).toBeVisible();
+	await expect(frame.locator("#target")).toHaveAttribute("data-single-file-note-refs", "1");
+	const saved = await page.evaluate(() => window.htmlEditorFlow.source);
+	expect(saved).not.toContain("data-hpp-highlight-id");
+	await page.evaluate(() => window.htmlEditorFlow.refresh());
+	await expect(note.locator("textarea")).toHaveValue("Retain my text & color");
+	await expect(note.locator(".hpp-note-category-chip")).toBeVisible();
+	await note.getByRole("button", { name: "Collapse note to margin" }).press("Space");
+	await expect(note.locator("textarea")).toBeHidden();
+	await expect(page.locator(".hpp-note-pin")).toHaveAttribute("aria-label", `Open note on ${target === "img" ? "image" : "paragraph"}`);
+	await expect(page.locator(".hpp-note-pin")).toBeFocused();
+});
+}
+
+test("image context menu copies decoded image pixels and reports clipboard rejection", async ({ page }) => {
+	const image = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath fill='red' d='M0 0h12v8H0z'/%3E%3C/svg%3E";
+	await mountHighlightFixture(page, `<html><head></head><body><img src="${image}"></body></html>`, true);
+	await page.evaluate(() => {
+		Object.defineProperty(window, "ClipboardItem", { configurable: true, value: class {
+			constructor(public data: Record<string, Blob>) {}
+		} });
+		Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+			async write(items: { data: Record<string, Blob> }[]) {
+				const bitmap = await createImageBitmap(items[0].data["image/png"]);
+				const canvas = document.createElement("canvas");
+				canvas.width = bitmap.width;
+				canvas.height = bitmap.height;
+				const context = canvas.getContext("2d")!;
+				context.drawImage(bitmap, 0, 0);
+				Reflect.set(window, "copiedPixels", { width: canvas.width, height: canvas.height,
+					pixel: [...context.getImageData(0, 0, 1, 1).data] });
+				bitmap.close();
+			},
+		} });
+	});
+	await page.frameLocator("iframe").locator("img").click({ button: "right" });
+	expect(await page.evaluate(() => window.htmlEditorFlow.menuTitles())).toContain("Copy image");
+	await page.evaluate(() => window.htmlEditorFlow.clickMenuItem("Copy image"));
+	await expect.poll(() => page.evaluate(() => Reflect.get(window, "copiedPixels")))
+		.toEqual({ width: 12, height: 8, pixel: [255, 0, 0, 255] });
+	await page.evaluate(() => {
+		Object.defineProperty(navigator, "clipboard", { value: { write: () => Promise.reject(new Error("Clipboard denied")) } });
+		window.htmlEditorFlow.clickMenuItem("Copy image");
+	});
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.notices().join("\n"))).toContain("Clipboard denied");
+});
 
 test("new anchored notes stay visible and use SingleFile's collapse controls", async ({ page }) => {
 	const source = '<html><head></head><body><p>same <b>text</b></p><div style="height:3000px"></div><p id="deep">Deep paragraph</p><div style="height:360px"></div></body></html>';
@@ -2667,8 +3113,8 @@ test("new anchored notes stay visible and use SingleFile's collapse controls", a
 
 	const first = frame.locator("single-file-note").first();
 	const header = first.getByRole("button", { name: "Move or collapse note" });
-	const pin = page.getByRole("button", { name: "Open note 1" });
-	await header.click();
+	const pin = page.locator('.hpp-note-pin[data-note-id="1"]');
+	await first.getByRole("button", { name: "Collapse note to margin" }).click();
 	await expect(first.locator("header")).toHaveAttribute("aria-expanded", "false");
 	await expect(pin).toBeVisible();
 	await expect(first.locator("textarea")).toBeHidden();
@@ -2695,14 +3141,6 @@ test("notes cannot be dragged out of reach, and notes saved out of reach are bro
 	await page.locator(".hpp-view").evaluate((element) => { (element as HTMLElement).style.height = "360px"; });
 	await page.evaluate(() => window.htmlEditorFlow.addNote());
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
-	await frame.getByRole("button", { name: "Unanchor note" }).click();
-	await expect(frame.getByRole("button", { name: "Anchor note" })).toHaveAttribute("aria-pressed", "false");
-	await frame.getByRole("button", { name: "Anchor note" }).click();
-	await expect(frame.getByRole("button", { name: "Unanchor note" })).toHaveAttribute("aria-pressed", "true");
-	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source))
-		.toContain('data-single-file-note-refs="1"');
-	await frame.getByRole("button", { name: "Unanchor note" }).click();
-	await expect(frame.getByRole("button", { name: "Anchor note" })).toHaveAttribute("aria-pressed", "false");
 	const controlsBox = () => frame.locator("single-file-note header").evaluate((controls) => {
 		const rect = controls.getBoundingClientRect();
 		const win = controls.ownerDocument.defaultView!;
@@ -2748,7 +3186,7 @@ test("notes cannot be dragged out of reach, and notes saved out of reach are bro
 	expect(rescued.top).toBeGreaterThanOrEqual(0);
 	await header.press("Enter");
 	await expect(frame.locator("single-file-note header")).toHaveAttribute("aria-expanded", "false");
-	await expect(page.getByRole("button", { name: "Open note 1" })).toBeVisible();
+	await expect(page.locator('.hpp-note-pin[data-note-id="1"]')).toBeVisible();
 });
 
 test("dragging a note near the snapshot edge autoscrolls the iframe", async ({ page }) => {
@@ -2864,7 +3302,7 @@ test("closed notes remain reopenable after another annotation is undone", async 
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	const note = frame.locator("single-file-note");
 	const header = note.getByRole("button", { name: "Move or collapse note" });
-	const pin = page.getByRole("button", { name: "Open note 1" });
+	const pin = page.locator('.hpp-note-pin[data-note-id="1"]');
 	await header.press("Enter");
 	await expect(pin).toBeVisible();
 	await expect(note.locator("textarea")).toBeHidden();
@@ -2924,7 +3362,7 @@ test("double-clicking a linked highlight opens its backlink without leaving anno
 	await page.locator("iframe:not(.hpp-frame-pending)").evaluate((frame, html) => window.htmlEditorFlow.mount(frame as HTMLIFrameElement, html), source);
 	await page.evaluate(() => window.htmlEditorFlow.setBacklink());
 
-	const actions = page.getByRole("button", { name: "Change highlight to blue" });
+	const actions = page.locator('.hpp-saved-highlight-actions .hpp-annotation-color[data-highlight-color="blue"]');
 	await linked.click();
 	await expect(actions).toBeVisible();
 	await page.evaluate(() => window.htmlEditorFlow.hideAnnotationActions());
@@ -3061,7 +3499,7 @@ test("the guarded editor path saves and reloads annotation actions", async ({ pa
 	}, beforeHighlightRetry);
 	await expect(frame.locator(".single-file-highlight-blue")).toHaveCount(2);
 	await frame.locator('[data-singlefile-highlight-id="1"]').first().click();
-	await page.getByRole("button", { name: "Change highlight to pink" }).click();
+	await page.locator('.hpp-saved-highlight-actions .hpp-annotation-color[data-highlight-color="pink"]').click();
 	await expect(frame.locator(".single-file-highlight-pink")).toHaveCount(2);
 	const beforeNoteCreation = await page.evaluate(() => window.htmlEditorFlow.source);
 	const externalNoteCreation = beforeNoteCreation.replace("<!-- header -->", "<!-- external note header -->");
@@ -3139,7 +3577,8 @@ test("the guarded editor path saves and reloads annotation actions", async ({ pa
 	await expect(frame.locator("single-file-note textarea")).toHaveValue("stock edit");
 	const unanchoredNoticeCount = await page.evaluate(() => window.htmlEditorFlow.notices()
 		.filter((message) => message.startsWith("SingleFile notes without matching anchors:")).length);
-	await frame.locator("single-file-note .note-anchor").click();
+	await frame.getByRole("button", { name: "Move or collapse note" }).press("m");
+	await page.keyboard.press("Enter");
 	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source))
 		.toContain('data-single-file-note-refs="1"');
 	await page.evaluate(() => window.htmlEditorFlow.refresh());

@@ -1,4 +1,4 @@
-import { App, MarkdownView, TFile } from "obsidian";
+import { App, MarkdownView, Menu, TFile } from "obsidian";
 import { MockMenu, MockNotice } from "commons/testing/obsidian-mock";
 import { describe, expect, it, vi } from "vitest";
 import { HtmlPlusPlusView } from "../../src/view/html-view";
@@ -14,7 +14,196 @@ function installClipboard(writeText: (text: string) => Promise<void>): () => voi
 	};
 }
 
+function menuTitle(item: { title: unknown }): string {
+	if (typeof item.title === "string") return item.title;
+	return item.title instanceof DocumentFragment ? item.title.textContent ?? "" : "";
+}
+
 describe("editor controls in a second document", () => {
+	it("dismisses a snapshot menu on Escape and removes its iframe listener when hidden", () => {
+		const frame = document.createElement("iframe");
+		document.body.append(frame);
+		const doc = frame.contentDocument!;
+		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
+			settings: { linkTemplate: "{{link}}" },
+		});
+		view["frame"] = frame;
+		const menu = new Menu();
+		const hide = vi.spyOn(menu, "hide");
+		view["showSnapshotMenu"](menu, { x: 0, y: 0 });
+		const composing = new doc.defaultView!.KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true });
+		doc.body.dispatchEvent(composing);
+		expect(hide).not.toHaveBeenCalled();
+		const escape = new doc.defaultView!.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+		doc.body.dispatchEvent(escape);
+		expect(escape.defaultPrevented).toBe(true);
+		expect(hide).toHaveBeenCalledOnce();
+		expect(view["dismissSnapshotMenu"]).toBeNull();
+		doc.body.dispatchEvent(new doc.defaultView!.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+		expect(hide).toHaveBeenCalledOnce();
+		frame.remove();
+	});
+
+	it("replaces the previous menu and releases its listener", () => {
+		const frame = document.createElement("iframe");
+		document.body.append(frame);
+		const doc = frame.contentDocument!;
+		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
+			settings: { linkTemplate: "{{link}}" },
+		});
+		view["frame"] = frame;
+		const first = new Menu();
+		const second = new Menu();
+		const firstHide = vi.spyOn(first, "hide");
+		const secondHide = vi.spyOn(second, "hide");
+		view["showSnapshotMenu"](first, { x: 0, y: 0 });
+		view["showSnapshotMenu"](second, { x: 1, y: 1 });
+		expect(firstHide).toHaveBeenCalledOnce();
+		doc.body.dispatchEvent(new doc.defaultView!.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+		expect(firstHide).toHaveBeenCalledOnce();
+		expect(secondHide).toHaveBeenCalledOnce();
+		frame.remove();
+	});
+
+	it("dismisses a snapshot menu from its host document", () => {
+		const frame = document.createElement("iframe");
+		document.body.append(frame);
+		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
+			settings: { linkTemplate: "{{link}}" },
+		});
+		view["frame"] = frame;
+		const menu = new Menu();
+		const hide = vi.spyOn(menu, "hide");
+		view["showSnapshotMenu"](menu, { x: 0, y: 0 });
+		const escape = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+		document.body.dispatchEvent(escape);
+		expect(hide).toHaveBeenCalledOnce();
+		expect(escape.defaultPrevented).toBe(true);
+		frame.remove();
+	});
+
+	it("offers deletion of annotations in the selected text", () => {
+		const doc = document.implementation.createHTMLDocument("snapshot");
+		doc.body.innerHTML = '<p>Before <span class="single-file-highlight" data-singlefile-highlight-id="1">marked</span> after</p>';
+		const range = doc.createRange();
+		range.selectNodeContents(doc.querySelector("p")!);
+		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
+			settings: { linkTemplate: "{{link}}" },
+		});
+		view["selectedRange"] = range;
+		MockMenu.last = null;
+		view["openSelectionContextMenuAt"](doc, 0, 0);
+
+		expect(MockMenu.last?.items.map(menuTitle)).toContain("Delete annotations");
+	});
+
+	it("keeps highlight actions and offers annotation deletion for text selected inside a highlight", () => {
+		const frame = document.createElement("iframe");
+		document.body.append(frame);
+		const doc = frame.contentDocument!;
+		doc.body.innerHTML = '<p><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">marked text</span></p>';
+		const highlight = doc.querySelector<HTMLElement>(".single-file-highlight")!;
+		const range = doc.createRange();
+		range.setStart(highlight.firstChild!, 0);
+		range.setEnd(highlight.firstChild!, 4);
+		const selection = doc.defaultView!.getSelection()!;
+		selection.removeAllRanges();
+		selection.addRange(range);
+		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
+			settings: { linkTemplate: "{{link}}" },
+		});
+		view["frame"] = frame;
+		MockMenu.last = null;
+		view["openHighlightContextMenu"](highlight, "1", new MouseEvent("contextmenu"));
+		const titles = MockMenu.last?.items.map(menuTitle);
+		expect(titles).toContain("Delete annotations");
+		expect(titles).toContain("Delete highlight");
+		view["clearFrameListeners"]();
+		frame.remove();
+	});
+
+	it("routes snapshot tool and color shortcuts", () => {
+		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
+			settings: { linkTemplate: "{{link}}" },
+		});
+		const pointer = vi.fn();
+		const highlighter = vi.fn();
+		const remove = vi.fn();
+		const keep = vi.fn();
+		const armColor = vi.fn();
+		view.annotationActions.pointer = pointer;
+		view.annotationActions.highlighter = highlighter;
+		view.annotationActions.removeElement = remove;
+		view.annotationActions.keepContent = keep;
+		view.annotationActions.armColor = armColor;
+
+		for (const [key, modifiers, action] of [
+			["v", {}, pointer],
+			["h", {}, highlighter],
+			["x", {}, remove],
+			["x", { shiftKey: true }, keep],
+		] as const) {
+			const target = document.createElement("div");
+			document.body.append(target);
+			const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...modifiers });
+			target.dispatchEvent(event);
+			expect(view["handleHighlightShortcut"](event)).toBe(true);
+			expect(event.defaultPrevented).toBe(true);
+			expect(action).toHaveBeenCalledOnce();
+			target.remove();
+		}
+
+		for (const [key, color] of [["1", "pink"], ["4", "green"]] as const) {
+			const target = document.createElement("div");
+			document.body.append(target);
+			const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+			target.dispatchEvent(event);
+			expect(view["handleHighlightShortcut"](event)).toBe(true);
+			expect(armColor).toHaveBeenLastCalledWith(color);
+			target.remove();
+		}
+	});
+
+	it("copies the selected highlight link or destination and ignores editable fields", () => {
+		const doc = document.implementation.createHTMLDocument("snapshot");
+		const highlight = doc.createElement("span");
+		doc.body.append(highlight);
+		const frame = document.createElement("iframe");
+		Object.defineProperty(frame, "contentDocument", { value: doc });
+		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
+			settings: { linkTemplate: "{{link}}" },
+		});
+		view["frame"] = frame;
+		view["toolbarState"].selectedHighlight = { element: highlight, id: "7" };
+		const copyPreset = vi.fn();
+		const copyDestination = vi.fn();
+		const pointer = vi.fn();
+		view.annotationActions.copyPreset = copyPreset;
+		view.annotationActions.copyDestination = copyDestination;
+		view.annotationActions.pointer = pointer;
+
+		for (const [key, modifiers, action] of [
+			["c", {}, copyPreset],
+			["c", { shiftKey: true }, copyDestination],
+		] as const) {
+			const target = document.createElement("div");
+			document.body.append(target);
+			const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...modifiers });
+			target.dispatchEvent(event);
+			expect(view["handleHighlightShortcut"](event)).toBe(true);
+			expect(action).toHaveBeenCalledWith({ element: highlight, id: "7" });
+			target.remove();
+		}
+
+		const input = document.createElement("input");
+		document.body.append(input);
+		const event = new KeyboardEvent("keydown", { key: "v", bubbles: true, cancelable: true });
+		input.dispatchEvent(event);
+		expect(view["handleHighlightShortcut"](event)).toBe(false);
+		expect(pointer).not.toHaveBeenCalled();
+		input.remove();
+	});
+
 	it("does not offer actions for a stale id without a native highlight", () => {
 		const doc = document.implementation.createHTMLDocument("pop-out");
 		const stale = doc.createElement("span");
@@ -57,36 +246,27 @@ describe("editor controls in a second document", () => {
 		MockMenu.last = null;
 		view["installEditorControls"](doc);
 
-		const event = new MouseEvent("contextmenu", {
-			bubbles: true,
-			cancelable: true,
-			clientX: 12,
-			clientY: 20,
-		});
+		const event = doc.createEvent("MouseEvent");
+		event.initMouseEvent("contextmenu", true, true, doc.defaultView ?? window, 0, 0, 0, 12, 20, false, false, false, false, 2, null);
 		highlight.dispatchEvent(event);
 
 		expect(event.defaultPrevented).toBe(true);
-		const items = MockMenu.last?.items as Array<{ title: string; click: () => void }> | undefined;
-		expect(items?.map((item) => item.title)).toEqual([
-			"Recolor to Yellow",
-			"Recolor to Pink",
-			"Recolor to Blue",
-			"Recolor to Green",
-			"Add note",
-			"Copy active preset",
-			"Copy destination",
-			"Delete highlight",
+		const items = MockMenu.last?.items as Array<{ title: unknown; click: () => void; warning?: boolean }> | undefined;
+		expect(items?.map(menuTitle)).toEqual([
+			"Category", "Pink", "Yellow", "Blue", "Green", "Add note", "Copy highlight link",
+			"Copy link as…", "Copy text", "Delete highlight",
 		]);
-		items?.find((item) => item.title === "Recolor to Green")?.click();
+		items?.find((item) => menuTitle(item) === "Green")?.click();
 		expect(recolor).toHaveBeenCalledWith("7", "green");
 		items?.find((item) => item.title === "Add note")?.click();
 		expect(note).toHaveBeenCalledWith(highlight, "7");
-		items?.find((item) => item.title === "Copy active preset")?.click();
+		items?.find((item) => item.title === "Copy highlight link")?.click();
 		expect(copy).toHaveBeenCalledWith(highlight, "7");
-		items?.find((item) => item.title === "Copy destination")?.click();
-		expect(copyDestination).toHaveBeenCalledWith(highlight, "7");
+		items?.find((item) => item.title === "Copy link as…")?.click();
+		expect(copyDestination).not.toHaveBeenCalled();
 		items?.find((item) => item.title === "Delete highlight")?.click();
 		expect(remove).toHaveBeenCalledWith("7");
+		expect(items?.find((item) => item.title === "Delete highlight")?.warning).toBe(true);
 	});
 
 	it("finds a note anchored to another fragment of the same highlight", () => {
@@ -146,7 +326,7 @@ describe("editor controls in a second document", () => {
 
 		await view["copyNativeHighlightLink"](doc.querySelectorAll<HTMLElement>("span")[1], "7");
 
-		expect(copy).toHaveBeenCalledWith("#hl=7&color=blue", "first second", "blue", "7");
+		expect(copy).toHaveBeenCalledWith("#hl=7&color=blue", "first second", "blue", "7", undefined);
 	});
 
 	it("copies a selected highlight destination instead of its active link preset", async () => {
@@ -239,9 +419,14 @@ describe("editor controls in a second document", () => {
 
 		expect(header.getAttribute("role")).toBe("button");
 		expect(header.tabIndex).toBe(0);
-		expect(anchor.getAttribute("role")).toBe("button");
-		expect(anchor.getAttribute("aria-label")).toBe("Anchor note");
-		expect(remove.getAttribute("aria-label")).toBe("Delete note");
+		expect(anchor.isConnected).toBe(false);
+		expect(remove.isConnected).toBe(false);
+		expect(header.querySelector(".note-anchor")).toBeNull();
+		for (const label of ["Collapse note to margin", "Delete note"]) {
+			const control = header.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+			expect(control?.type).toBe("button");
+			expect(control?.tabIndex).toBe(0);
+		}
 	});
 
 	it("restores and saves a persisted draft in the editable note", async () => {
@@ -443,15 +628,20 @@ describe("copy presets and highlight automation", () => {
 		MockMenu.last = null;
 		try {
 			view.annotationActions.copyMenu();
-			type Item = { title: string; checked: boolean; isLabel: boolean; click: () => void };
+			type Item = { title: unknown; checked: boolean; isLabel: boolean; disabled?: boolean; click: () => void };
 			const menu = MockMenu.last as { items: Item[] } | null;
-			expect(menu?.items.map((item) => item.title)).toEqual([
-				"Copy preset", "Destination", "Inline link", "Compact quote", "Callout", "Custom template",
-				"On highlight", "Auto-copy", "Auto-focus", "Auto-paste",
+			const titles = menu?.items.map(menuTitle) ?? [];
+			expect(titles[0]).toBe("Link format");
+			expect(titles.slice(6)).toEqual([
+				"After each new highlight", "Copy highlight link", "Switch to last Markdown note", "Paste highlight link there",
 			]);
-			expect(menu?.items.filter((item) => item.isLabel).map((item) => item.title)).toEqual(["Copy preset", "On highlight"]);
-			expect(menu?.items.find((item) => item.checked)?.title).toBe("Destination");
-			menu?.items.find((item) => item.title === "Compact quote")?.click();
+			expect(titles.filter((title) => title.includes("Article.html#hl=31"))).toHaveLength(4);
+			expect(menu?.items.filter((item) => item.isLabel).map(menuTitle)).toEqual([
+				"Link format", "After each new highlight",
+			]);
+			expect(menu?.items.some((item) => item.checked && menuTitle(item).startsWith("Link only"))).toBe(true);
+			expect(menu?.items.find((item) => menuTitle(item).startsWith("Switch to last Markdown note"))?.disabled).toBe(true);
+			menu?.items.find((item) => menuTitle(item).startsWith("Compact quote"))?.click();
 			await vi.waitFor(() => expect(saveSettings).toHaveBeenCalledOnce());
 			expect(view["plugin"].settings.linkTemplatePreset).toBe("compactQuote");
 			expect(writeText).not.toHaveBeenCalled();
@@ -460,22 +650,22 @@ describe("copy presets and highlight automation", () => {
 		}
 	});
 
-	it("applies per-slot copy overrides after highlighting without changing the global preset", async () => {
+	it("uses global automatic copy settings instead of per-slot overrides", async () => {
 		const view = highlightView({ autoCopyHighlightLink: false, slotAutoCopyBlue: "on", slotCopyPresetBlue: "destination", slotAutoCopyPink: "default" });
 		const write = vi.fn(async (_payload: string) => true);
 		view["writeCopyPayload"] = write;
 		MockNotice.notices.length = 0;
 
 		await view["addNativeSelectionHighlight"]("blue");
-		expect(write).toHaveBeenCalledExactlyOnceWith("[[captures/page.html#hl=1&color=blue]]");
-		expect(notices().map((notice) => notice.message)).toContain("Highlight saved · Destination copied.");
+		expect(write).not.toHaveBeenCalled();
 		expect(view["plugin"].settings.linkTemplatePreset).toBe("callout");
 
 		const pink = highlightView({ autoCopyHighlightLink: true, slotAutoCopyPink: "off" });
 		const pinkWrite = vi.fn(async (_payload: string) => true);
 		pink["writeCopyPayload"] = pinkWrite;
 		await pink["addNativeSelectionHighlight"]("pink");
-		expect(pinkWrite).not.toHaveBeenCalled();
+		expect(pinkWrite).toHaveBeenCalledOnce();
+		expect(pink["plugin"].settings.linkTemplatePreset).toBe("callout");
 	});
 
 	it("keeps a saved highlight and offers Retry when the clipboard rejects the copy", async () => {
@@ -568,11 +758,11 @@ describe("note links", () => {
 		view["changeNativeNoteColor"] = recolor;
 		MockMenu.last = null;
 		view["openNoteContextMenu"]("3", new MouseEvent("contextmenu"), true);
-		const items = MockMenu.last?.items as Array<{ title: string; click: () => void }> | undefined;
-		expect(items?.map((item) => item.title)).toEqual([
-			"Open note", "Copy note link", "Recolor note to Yellow", "Recolor note to Pink", "Recolor note to Blue",
+		const items = MockMenu.last?.items as Array<{ title: unknown; click: () => void }> | undefined;
+		expect(items?.map(menuTitle)).toEqual([
+			"Open note", "Copy note link", "Category", "Pink", "Yellow", "Blue", "Green", "Move note", "Delete note",
 		]);
-		items?.find((item) => item.title === "Recolor note to Pink")?.click();
+		items?.find((item) => menuTitle(item) === "Pink")?.click();
 		expect(recolor).toHaveBeenCalledWith("3", "pink");
 	});
 

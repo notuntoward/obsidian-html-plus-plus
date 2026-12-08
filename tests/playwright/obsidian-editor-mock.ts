@@ -53,7 +53,7 @@ export class Modal {
 
 export class TFile {}
 
-export { MockMenu as Menu } from "commons/testing/obsidian-mock";
+export { Menu } from "../__mocks__/menu";
 
 export class MarkdownView {}
 
@@ -65,8 +65,26 @@ export const editorInfoField = StateField.define({
 });
 
 export function getAllTags(): string[] { return []; }
+export function getIcon(icon: string): SVGSVGElement {
+	const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+	svg.setAttribute("data-icon", icon);
+	return svg;
+}
 export function setIcon(el: HTMLElement, icon: string): void {
 	el.setAttribute("data-icon", icon);
+	if (icon === "grip-vertical") {
+		const svg = el.ownerDocument.createElementNS("http://www.w3.org/2000/svg", "svg");
+		svg.setAttribute("viewBox", "0 0 24 24");
+		for (const x of [9, 15]) for (const y of [5, 12, 19]) {
+			const circle = el.ownerDocument.createElementNS("http://www.w3.org/2000/svg", "circle");
+			circle.setAttribute("cx", String(x));
+			circle.setAttribute("cy", String(y));
+			circle.setAttribute("r", "1");
+			svg.append(circle);
+		}
+		el.replaceChildren(svg);
+		return;
+	}
 	const icons: Record<string, string> = { "arrow-up": "\u2191", "arrow-down": "\u2193", "arrow-left": "\u2190", "arrow-right": "\u2192", x: "\u00d7" };
 	el.textContent = icons[icon] ?? "\u2197";
 }

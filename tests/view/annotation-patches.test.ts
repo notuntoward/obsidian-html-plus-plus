@@ -7,8 +7,10 @@ import {
 	canRetryCreation,
 	canRetryHighlight,
 	canRetryNoteText,
+	patchDeleteAnnotations,
 	patchDeleteNote,
 	patchHighlight,
+	patchHighlightAndNoteColor,
 	patchMoveNoteAnchor,
 	patchNewHighlight,
 	patchNewNote,
@@ -20,6 +22,22 @@ import {
 import { applyBytePatches } from "../../src/view/byte-patches";
 
 describe("source-positioned highlight edits", () => {
+	it("deletes several annotations atomically while preserving text, other notes, and undo bytes", () => {
+		const source = readFileSync(resolve("tests", "fixtures", "singlefile-structure.html"), "utf8")
+			.replace('data-singlefile-highlight-id="1"', 'data-singlefile-highlight-id="1" data-single-file-note-refs="2 3"')
+			.replace('<p data-single-file-note-refs="2">', "<p>");
+		let patches: import("../../src/view/byte-patches").BytePatch[] = [];
+		const result = patchDeleteAnnotations(source, ["1", "2"], ["2", "3"], (value) => { patches = value; });
+		expect(result).toContain(">Yellow</span>");
+		expect(result).toContain(">Pink</span>");
+		expect(result).toContain('data-singlefile-highlight-id="3"');
+		expect(result).toContain('data-note-id="1"');
+		expect(result).not.toContain('data-note-id="2"');
+		expect(result).not.toContain('data-note-id="3"');
+		expect(result).not.toContain('data-single-file-note-refs="2 3"');
+		expect(new TextDecoder().decode(applyBytePatches(new TextEncoder().encode(source), patches))).toBe(result);
+	});
+
 	it("patches a snapshot with a large embedded resource within a bounded heap", () => {
 		const bundle = buildSync({
 			entryPoints: [resolve("src", "view", "annotation-patches.ts")],
@@ -190,6 +208,15 @@ describe("source-positioned highlight edits", () => {
 			'<div class="note note-pink" data-color="note-pink">'));
 		expect(patchNoteColor(changed, "1", "pink")).toBe(changed);
 		expect(() => patchNoteColor(source, "99", "pink")).toThrow("not found uniquely");
+	});
+
+	it("records a linked highlight and note recolor as one reversible byte-patch set", () => {
+		const source = '<html><body><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">Link</span><single-file-note data-note-id="1" data-hpp-highlight-id="1"><template shadowrootmode="open"><div class="note note-green" data-color="note-green"><textarea>Note</textarea></div></template></single-file-note></body></html>';
+		const patches: Array<{ start: number; expected: Uint8Array; replacement: Uint8Array }> = [];
+		const updated = patchHighlightAndNoteColor(source, "1", "1", "blue", (changed) => patches.push(...changed));
+		expect(updated).toContain("single-file-highlight-blue");
+		expect(updated).toContain('class="note note-blue" data-color="note-blue"');
+		expect(new TextDecoder().decode(applyBytePatches(new TextEncoder().encode(source), patches))).toBe(updated);
 	});
 
 	it("updates a shadow-template textarea without changing other note bytes", () => {
@@ -478,23 +505,31 @@ describe("source-positioned highlight edits", () => {
 			.toThrow("selected note anchor is no longer valid");
 	});
 
-	it("reattaches the same native note with source patches and preserves its text and color", () => {
-		const initial = '<html><head></head><body><p id="first">First anchor</p><p id="second">Second anchor</p></body></html>';
+	it("moves a highlight note to a paragraph without its association and preserves its color", () => {
+		const initial = '<html><head></head><body><p id="first"><span class="single-file-highlight single-file-highlight-blue" data-singlefile-highlight-id="7">First anchor</span></p><p id="second">Second anchor</p></body></html>';
 		const display = new DOMParser().parseFromString(initial, "text/html");
 		Object.defineProperty(display, "defaultView", { value: window });
-		const source = patchNewNote(initial, display, undefined, undefined, undefined,
-			display.querySelector<HTMLElement>("#first")!, undefined, "green");
+		const source = patchNewNote(initial, display, "7", undefined, undefined,
+			undefined, undefined, "green");
 		const withText = patchNoteText(source, "1", "Keep this note");
 		const reopened = new DOMParser().parseFromString(withText, "text/html");
+		Object.defineProperty(reopened, "defaultView", { value: window });
+		reopened.querySelector<HTMLElement>("#second")!.getBoundingClientRect =
+			() => DOMRect.fromRect({ x: 120, y: 380, width: 400, height: 50 });
 		let patches: Parameters<typeof applyBytePatches>[1] = [];
 		const moved = patchMoveNoteAnchor(withText, reopened, "1", reopened.querySelector<HTMLElement>("#second")!,
 			(recorded) => { patches = recorded; });
 		const result = new DOMParser().parseFromString(moved, "text/html");
 		expect(result.querySelector("#first")?.hasAttribute("data-single-file-note-refs")).toBe(false);
 		expect(result.querySelector("#second")?.getAttribute("data-single-file-note-refs")).toBe("1");
+		expect(result.querySelector("single-file-note")?.hasAttribute("data-hpp-highlight-id")).toBe(false);
 		const template = result.querySelector<HTMLTemplateElement>("single-file-note template")!;
 		expect(template.content.querySelector("textarea")?.textContent).toBe("Keep this note");
 		expect(template.content.querySelector(".note-green")).not.toBeNull();
+		const panel = template.content.querySelector<HTMLElement>(".note")!;
+		expect(panel.classList.contains("note-anchored")).toBe(true);
+		expect([panel.style.left, panel.style.top]).toEqual(["136px", "380px"]);
+		expect(result.querySelector("single-file-note")?.getAttribute("data-note-offset-x")).toBe("16");
 		expect(result.querySelectorAll("single-file-note")).toHaveLength(1);
 		expect(new TextDecoder().decode(applyBytePatches(new TextEncoder().encode(withText), patches))).toBe(moved);
 		const target = reopened.querySelector<HTMLElement>("#second")!;

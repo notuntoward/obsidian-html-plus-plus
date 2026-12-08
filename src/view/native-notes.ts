@@ -15,6 +15,39 @@ export function nativeNoteAnchor(host: HTMLElement): HTMLElement {
 		host.ownerDocument.documentElement;
 }
 
+export function nativeNoteInitialPosition(anchor: HTMLElement): { x: number; y: number } {
+	const doc = anchor.ownerDocument;
+	const win = doc.defaultView;
+	if (!win) throw new Error("The note anchor is not in a displayed snapshot.");
+	const rect = anchor.getBoundingClientRect();
+	const scale = snapshotNoteScale(doc);
+	return {
+		x: Math.max(0, Math.round((rect.left + win.scrollX) / scale + 16)),
+		y: Math.max(0, Math.round((rect.top + win.scrollY) / scale)),
+	};
+}
+
+/** Reset attachment geometry like a new note, without changing its text or color. */
+export function initializeNativeNoteAttachment(
+	host: HTMLElement,
+	anchor?: HTMLElement,
+	position = anchor ? nativeNoteInitialPosition(anchor) : { x: 8, y: 64 },
+	highlightId?: string,
+): void {
+	const panel = host.shadowRoot?.querySelector<HTMLElement>(".note");
+	const win = host.ownerDocument.defaultView;
+	if (!panel || !win) throw new Error("The note attachment could not be initialized.");
+	panel.classList.remove("note-collapsed", "note-moving", "note-hidden");
+	panel.classList.add("note-anchored");
+	panel.setAttribute("style", `position: absolute; left: ${position.x}px; top: ${position.y}px;`);
+	const rect = anchor?.getBoundingClientRect();
+	const scale = anchor ? snapshotNoteScale(anchor.ownerDocument) : 1;
+	host.dataset.noteOffsetX = String(rect ? position.x - (rect.left + win.scrollX) / scale : position.x);
+	host.dataset.noteOffsetY = String(rect ? position.y - (rect.top + win.scrollY) / scale : position.y);
+	if (highlightId === undefined) delete host.dataset.hppHighlightId;
+	else host.dataset.hppHighlightId = highlightId;
+}
+
 /** Translate a viewport displacement back into the note's CSS positioning units. */
 export function positionNativeNote(panel: HTMLElement, x: number, y: number): void {
 	const rect = panel.getBoundingClientRect();

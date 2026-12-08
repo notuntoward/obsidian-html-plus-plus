@@ -77,6 +77,7 @@ for (const width of [280, 760]) {
 			:root { --background-primary: white; --background-secondary: #eee; --background-modifier-border: #888; --radius-m: 4px; --shadow-s: 0 1px 3px #0003; --size-2-1: 4px; --size-4-2: 8px; --layer-popover: 20; }
 			body { margin: 0; font: 14px sans-serif; }
 			.hpp-view { height: 460px; }
+			.hpp-top-toolbar.hpp-fit-secondary .hpp-top-secondary { display: none; }
 		</style><div class="hpp-view"><div class="hpp-top-toolbar${width <= 280 ? " hpp-fit-secondary" : ""}"><button>Pointer</button><button>Highlight</button><button class="hpp-top-secondary">Add note</button><button class="hpp-top-secondary">Copy link</button><button class="hpp-top-overflow">More</button></div><div class="hpp-document"><iframe class="hpp-frame" sandbox="allow-same-origin"></iframe></div></div>`);
 		await page.addStyleTag({ path: path.resolve("styles.css") });
 		await page.addScriptTag({ content: bundle });
@@ -106,7 +107,8 @@ for (const width of [280, 760]) {
 		});
 		await expect(frame.getByRole("button", { name: "Move or collapse note" })).toBeVisible();
 		await expect(frame.getByRole("button", { name: "Delete note" })).toBeVisible();
-		await expect(frame.getByRole("button", { name: "Unanchor note" })).toBeVisible();
+		await expect(frame.locator("single-file-note .note-anchor")).toHaveCount(0);
+		await expect(frame.getByRole("button", { name: "Collapse note to margin" })).toBeVisible();
 		const background = await frame.locator('[data-singlefile-highlight-id="1"]').first()
 			.evaluate((element) => getComputedStyle(element).backgroundColor);
 		expect(background).toBe("rgb(149, 208, 255)");
