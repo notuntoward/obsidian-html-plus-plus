@@ -2540,6 +2540,42 @@ test(`hovering a note pin indicates its off-screen ${target} anchor is ${directi
 });
 }
 
+test("recoloring a paragraph note from its pin does not leave a mouse-focus outline after hover or scrolling", async ({ page }) => {
+	await mountHighlightFixture(page, '<html><head><style>body{height:2400px}#target{margin-top:100px}</style></head><body><p id="target">Paragraph note anchor</p></body></html>', true);
+	await page.evaluate(() => window.htmlEditorFlow.addNoteAt("#target"));
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	await frame.locator("single-file-note textarea").press("Escape");
+	const pin = page.locator('.hpp-note-pin[data-note-id="1"]');
+	const anchor = frame.locator("#target");
+	await pin.click({ button: "right" });
+	await expect(pin).toBeFocused();
+	await expect(anchor).toHaveCSS("outline-style", "solid");
+	await page.mouse.move(0, 0);
+	await page.evaluate(() => window.htmlEditorFlow.clickMenuItem("Blue"));
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).toContain("note-blue");
+	await expect(pin).toBeFocused();
+	await expect(pin).toHaveCSS("background-color", "rgb(149, 208, 255)");
+	await expect(anchor).toHaveCSS("outline-style", "none");
+	await expect(anchor).not.toHaveClass(/hpp-note-pin-focus-target/);
+	await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollTo(0, 1600));
+	await expect(anchor).not.toBeInViewport();
+	await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollTo(0, 0));
+	await expect(anchor).toBeInViewport();
+	await expect(anchor).toHaveCSS("outline-style", "none");
+	await pin.hover();
+	await expect(anchor).toHaveCSS("outline-color", "rgb(149, 208, 255)");
+	await page.mouse.move(0, 0);
+	await expect(anchor).toHaveCSS("outline-style", "none");
+	// Keyboard focus still identifies the anchor without requiring a pointer hover.
+	await pin.press("Escape");
+	await page.keyboard.press("Tab");
+	await expect(pin).toBeFocused();
+	await expect(anchor).toHaveCSS("outline-style", "solid");
+	await pin.press("Escape");
+	await expect(anchor).toHaveCSS("outline-style", "none");
+	expect(await page.evaluate(() => window.htmlEditorFlow.source)).not.toContain("hpp-note-pin-focus-target");
+});
+
 test("a note without a resolvable element anchor keeps its normal pin on hover", async ({ page }) => {
 	await mountHighlightFixture(page, '<html><head><style>body{height:2400px}</style></head><body><p id="target">Note anchor</p></body></html>', true);
 	await page.evaluate(() => window.htmlEditorFlow.addNoteAt("#target"));

@@ -1180,6 +1180,10 @@ export class HtmlPlusPlusView extends EditableFileView {
 				notePin.addEventListener("contextmenu", (event) => {
 					event.preventDefault();
 					event.stopPropagation();
+					if (event.button === 2 && this.focusedNotePin === notePin) {
+						this.focusedNotePin = null;
+						this.refreshNotePinAnchorOutline();
+					}
 					this.openNoteContextMenu(id, event, false);
 				});
 				notePin.addEventListener("keydown", (event) => {
@@ -1283,8 +1287,9 @@ export class HtmlPlusPlusView extends EditableFileView {
 			element.classList.remove("hpp-note-pin-focus-target");
 			element.style.removeProperty("--hpp-note-pin-focus-color");
 		});
+		const keyboardFocusedPin = this.focusedNotePin?.matches(":focus-visible") ? this.focusedNotePin : null;
 		const activePins = new Set(this.toolbarState.annotationsVisible
-			? [this.hoveredNotePin, this.focusedNotePin].filter((pin): pin is HTMLElement => !!pin && !pin.hidden)
+			? [this.hoveredNotePin, keyboardFocusedPin].filter((pin): pin is HTMLElement => !!pin && !pin.hidden)
 			: []);
 		if (!activePins.size) {
 			doc.querySelector("style[data-hpp-note-pin-focus]")?.remove();

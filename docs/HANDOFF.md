@@ -30,6 +30,16 @@ follow-up and the stock SingleFile/Zotero round trip in Obsidian.
 - A whole-snapshot embed preset is not offered; it was never proven in actual
   Obsidian, as the Phase 15 exit requires.
 
+## Note pin outline cleanup (2026-12-08)
+
+Right-clicking a paragraph note pin now clears its tracked keyboard-focus
+outline; a previously keyboard-focused pin can retain `:focus-visible` after
+a mouse context-menu action. Anchor outlines still appear on hover and
+keyboard-visible focus, but no longer stick after recoloring and moving away.
+The browser regression covers a saved blue note, scrolling away and back,
+hover re-entry and keyboard focus; it failed before the fix with a solid
+paragraph outline after hover ended.
+
 ## Phase 15 completion: slot overrides and keyboard preview (2026-12-07)
 
 - **Per-slot action overrides.** Each palette slot has "copy after
