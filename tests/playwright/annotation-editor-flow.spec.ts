@@ -2361,6 +2361,7 @@ for (const mode of ["none", "highlight", "note", "both"] as const) {
 		const before = await panel.screenshot({ animations: "allow" });
 		await mark.click();
 		const noteFlashes = mode === "note" || mode === "both";
+		const highlightFlashes = mode === "highlight" || mode === "both";
 		expect(await panel.evaluate((element) => element.getAnimations().length > 0)).toBe(noteFlashes);
 		if (noteFlashes) expect((await panel.screenshot({ animations: "allow" })).equals(before)).toBe(false);
 		await page.waitForTimeout(2100);
@@ -2369,20 +2370,18 @@ for (const mode of ["none", "highlight", "note", "both"] as const) {
 		await expect(pin).toBeVisible();
 		const pinBefore = await pin.screenshot({ animations: "allow" });
 		await page.evaluate(() => window.htmlEditorFlow.navigateHighlight("1"));
-		await expect.poll(() => frame.locator("html").evaluate((root) => {
-			const registry = root.ownerDocument.defaultView!.CSS.highlights as HighlightRegistry & { has(name: string): boolean };
-			return registry.has("hpp-flash-green");
-		})).toBe(true);
-		expect(await pin.evaluate((element) => element.getAnimations().length > 0)).toBe(noteFlashes);
-		if (noteFlashes) expect((await pin.screenshot({ animations: "allow" })).equals(pinBefore)).toBe(false);
-		await page.waitForTimeout(2100);
-		await pin.click();
-		const highlightFlashes = mode === "highlight" || mode === "both";
-		await page.waitForTimeout(150);
+		await expect(frame.locator("[data-hpp-highlight-flash] rect"))
+			.toHaveCount(highlightFlashes ? 1 : 0);
 		expect(await frame.locator("html").evaluate((root) => {
 			const registry = root.ownerDocument.defaultView!.CSS.highlights as HighlightRegistry & { has(name: string): boolean };
 			return registry.has("hpp-flash-green");
-		})).toBe(highlightFlashes);
+		})).toBe(false);
+		await expect.poll(() => pin.evaluate((element) => element.getAnimations().length > 0)).toBe(noteFlashes);
+		if (noteFlashes) expect((await pin.screenshot({ animations: "allow" })).equals(pinBefore)).toBe(false);
+		await page.waitForTimeout(2100);
+		await pin.click();
+		await page.waitForTimeout(150);
+		await expect(frame.locator("[data-hpp-highlight-flash] rect")).toHaveCount(highlightFlashes ? 1 : 0);
 		await page.waitForTimeout(2100);
 		await frame.locator('[data-singlefile-highlight-id="2"]').click();
 		expect(await panel.evaluate((element) => element.getAnimations().length)).toBe(0);
@@ -2523,6 +2522,7 @@ test(`hovering a note pin indicates its off-screen ${target} anchor is ${directi
 	await pin.hover();
 	await expect(pin, "off-screen element anchor direction").toHaveAttribute("data-hpp-note-anchor-direction", direction);
 	await expect(pin).toHaveAttribute("data-icon", icon);
+	await expect(frame.locator("#target")).toHaveCSS("outline-style", "solid");
 	expect((await pin.screenshot({ animations: "allow" })).equals(before)).toBe(false);
 	await page.screenshot({ path: testInfo.outputPath("offscreen-element-anchor.png"), animations: "allow" });
 	expect(await frame.locator("html").evaluate((root) => ({
@@ -2536,6 +2536,7 @@ test(`hovering a note pin indicates its off-screen ${target} anchor is ${directi
 	await pin.focus();
 	await expect(pin).not.toHaveAttribute("data-hpp-note-anchor-direction");
 	await expect(pin).toHaveAttribute("data-icon", "sticky-note");
+	await expect(frame.locator("#target")).toHaveCSS("outline-style", "solid");
 });
 }
 
@@ -2713,16 +2714,14 @@ test(`hover previews linked notes without scrolling or writing in ${mode} mode`,
 	expect(await pin.evaluate((element) => element.getAnimations().length > 0)).toBe(mode === "note" || mode === "both");
 	await pin.hover();
 	await page.waitForTimeout(150);
-	expect(await frame.locator("html").evaluate((root) => {
-		const registry = root.ownerDocument.defaultView!.CSS.highlights as HighlightRegistry & { has(name: string): boolean };
-		return registry.has("hpp-flash-green");
-	})).toBe(mode === "highlight" || mode === "both");
+	await expect(frame.locator("[data-hpp-highlight-flash] rect"))
+		.toHaveCount(mode === "highlight" || mode === "both" ? 1 : 0);
 	expect(await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollY)).toBe(scroll);
 	expect(await page.evaluate(() => ({ source: window.htmlEditorFlow.source, writes: window.htmlEditorFlow.writes() }))).toEqual(baseline);
 });
 }
 
-test("opening a distant margin note retains highlight feedback after saving and offers a return jump", async ({ page }, testInfo) => {
+test("opening a distant margin note preserves its return jump after saving", async ({ page }, testInfo) => {
 	await mountDistantLinkedNote(page);
 	const writes = await page.evaluate(() => window.htmlEditorFlow.writes());
 	await page.locator('.hpp-note-pin[data-note-id="1"]').click();
@@ -2736,11 +2735,6 @@ test("opening a distant margin note retains highlight feedback after saving and 
 	});
 	await expect(frame.locator("html")).not.toHaveAttribute("data-test-frame", "original");
 	await expect(frame.locator("single-file-note textarea")).toHaveValue("An updated note preview with more text");
-	await page.waitForTimeout(800);
-	await expect.poll(() => frame.locator("html").evaluate((root) => {
-		const registry = root.ownerDocument.defaultView!.CSS.highlights as HighlightRegistry & { has(name: string): boolean };
-		return registry.has("hpp-flash-green");
-	})).toBe(true);
 	const button = frame.getByRole("button", { name: "Show linked highlight", exact: true });
 	await expect(button).toBeVisible();
 	expect(await button.evaluate((element) => {
@@ -2757,10 +2751,11 @@ test("opening a distant margin note retains highlight feedback after saving and 
 	expect(await page.evaluate(() => window.htmlEditorFlow.source)).not.toContain("hpp-show-linked-highlight");
 });
 
-test("legacy note links flash the associated fragmented highlight without scrolling away from the note", async ({ page }) => {
+test("note-linked highlight flashes use one padded highlight-color box at 50% zoom", async ({ page }) => {
 	await page.emulateMedia({ reducedMotion: "reduce" });
-	const source = '<html><head><style>body{margin:0}article{margin-left:280px;width:280px}</style></head><body><article><p><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">First</span> <span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">second</span></p></article></body></html>';
+	const source = '<html><head><style>body{margin:0}.single-file-highlight-green{background-color:#93ef8d!important;color:black!important}article{margin-left:24px;width:520px;font:28px/1.3 Georgia,serif}</style></head><body><article><p><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">A longer saved note highlight should wrap naturally across several lines while its full text remains visible</span> <span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">including the final word and punctuation without clipping at the far right.</span></p></article></body></html>';
 	await mountHighlightFixture(page, source);
+	await page.evaluate(() => window.htmlEditorFlow.setZoom(50));
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	await frame.locator('[data-singlefile-highlight-id="1"]').first().click();
 	await startNotePlacement(page);
@@ -2769,15 +2764,113 @@ test("legacy note links flash the associated fragmented highlight without scroll
 		await window.htmlEditorFlow.refresh();
 	});
 	await frame.getByRole("button", { name: "Collapse note to margin" }).click();
+	const outline = frame.locator("[data-hpp-highlight-flash]");
+	const assertSingleOutline = async () => {
+		await expect(outline.locator("rect")).toHaveCount(1);
+		const box = await outline.evaluate((host) => {
+			const win = host.ownerDocument.defaultView!;
+			const rect = host.shadowRoot!.querySelector("svg rect")!;
+			const marks = Array.from(host.ownerDocument.querySelectorAll<HTMLElement>(
+				'[data-singlefile-highlight-id="1"]',
+			));
+			const markRects = marks.flatMap((mark) => Array.from(mark.getClientRects()))
+				.filter((item) => item.width > 0 && item.height > 0);
+			const bounds = rect.getBoundingClientRect();
+			return {
+				left: bounds.left,
+				top: bounds.top,
+				right: bounds.right,
+				bottom: bounds.bottom,
+				markLeft: Math.min(...markRects.map((item) => item.left)),
+				markTop: Math.min(...markRects.map((item) => item.top)),
+				markRight: Math.max(...markRects.map((item) => item.right)),
+				markBottom: Math.max(...markRects.map((item) => item.bottom)),
+				stroke: win.getComputedStyle(rect).stroke,
+				backgrounds: marks.map((mark) => win.getComputedStyle(mark).backgroundColor),
+				markOutlines: marks.map((mark) => win.getComputedStyle(mark).outlineStyle),
+				fragmentCount: markRects.length,
+				fill: win.getComputedStyle(rect).fill,
+				markers: host.shadowRoot!.querySelectorAll(".marker").length,
+				hasTextHighlight: (win.CSS.highlights as HighlightRegistry & { has(name: string): boolean })
+					.has("hpp-flash-green"),
+			};
+		});
+		expect(box.left).toBeLessThan(box.markLeft);
+		expect(box.top).toBeLessThan(box.markTop);
+		expect(box.right).toBeGreaterThan(box.markRight);
+		expect(box.bottom).toBeGreaterThan(box.markBottom);
+		expect(box.stroke).toBe("rgb(147, 239, 141)");
+		expect(box.fragmentCount).toBeGreaterThan(2);
+		expect(box.backgrounds).toEqual(["rgb(147, 239, 141)", "rgb(147, 239, 141)"]);
+		expect(box.markOutlines, "individual marks must not draw an outline during the flash").toEqual(["none", "none"]);
+		expect(box.fill).toBe("none");
+		expect(box.markers).toBe(0);
+		expect(box.hasTextHighlight).toBe(false);
+	};
+	const pin = page.locator('.hpp-note-pin[data-note-id="1"]');
+	await page.mouse.move(700, 450);
+	await expect(outline).toHaveCount(0);
+	await pin.hover();
+	await assertSingleOutline();
+	await expect(outline).toHaveCount(0);
+	await expect(frame.locator('[data-singlefile-highlight-id="1"]').first()).toHaveCSS("outline-style", "none");
+	await page.mouse.move(700, 450);
+	await page.keyboard.press("Tab");
+	await pin.focus();
+	await expect(pin).toBeFocused();
+	await assertSingleOutline();
 	await page.evaluate(() => window.htmlEditorFlow.navigateNote("1"));
 	await expect(frame.locator("single-file-note .note")).toBeVisible();
-	await expect.poll(() => frame.locator("html").evaluate((root) => {
-		const registry = root.ownerDocument.defaultView!.CSS.highlights as HighlightRegistry & {
-			get(name: string): (Highlight & Iterable<Range>) | undefined;
+	await assertSingleOutline();
+	await frame.getByRole("button", { name: "Show linked highlight", exact: true }).click();
+	await assertSingleOutline();
+	await expect.poll(() => frame.locator('[data-singlefile-highlight-id="1"]').first()
+		.evaluate((element) => getComputedStyle(element).backgroundColor)).toBe("rgb(147, 239, 141)");
+});
+
+test("highlight jumps flash with one enclosing outline instead of word boxes", async ({ page }) => {
+	await page.emulateMedia({ reducedMotion: "no-preference" });
+	const source = '<html><head><style>body{margin:0}.single-file-highlight-green{background-color:#93ef8d!important;color:black!important}article{width:190px;font:28px/1.3 Georgia,serif}</style></head><body><article><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">Nvidia</span> <span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">CEO</span> <span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">Jenson</span> <span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">Huang</span></article></body></html>';
+	await mountHighlightFixture(page, source);
+	await page.evaluate(() => window.htmlEditorFlow.navigateHighlight("1"));
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	const flash = frame.locator("[data-hpp-highlight-flash]");
+	await expect(flash.locator("rect")).toHaveCount(1);
+	const state = await flash.evaluate((host) => {
+		const doc = host.ownerDocument;
+		const win = doc.defaultView!;
+		const svg = host.shadowRoot!.querySelector("svg")!;
+		const animation = host.getAnimations()[0] ?? svg.getAnimations()[0];
+		if (!animation?.effect) throw new Error("The enclosing highlight outline is not animated.");
+		const duration = Number(animation.effect.getComputedTiming().duration);
+		animation.pause();
+		const opacityAt = (fraction: number) => {
+			animation.currentTime = duration * fraction;
+			return Number(win.getComputedStyle(host).opacity) * Number(win.getComputedStyle(svg).opacity);
 		};
-		const highlight = registry.get("hpp-flash-green");
-		return highlight ? Array.from(highlight, (range) => range.toString()) : [];
-	})).toEqual(["First second"]);
+		const mark = doc.querySelector<HTMLElement>(".single-file-highlight")!;
+		const marks = Array.from(doc.querySelectorAll<HTMLElement>(".single-file-highlight"));
+		const registry = win.CSS.highlights as HighlightRegistry & { has(name: string): boolean };
+		return {
+			visibleMarks: marks.reduce((count, element) => count + element.getClientRects().length, 0),
+			rects: host.shadowRoot!.querySelectorAll("rect").length,
+			markers: host.shadowRoot!.querySelectorAll(".marker").length,
+			textHighlight: registry.has("hpp-flash-green"),
+			startOpacity: opacityAt(0),
+			peakOpacity: opacityAt(0.1),
+			lateOpacity: opacityAt(0.9),
+			background: win.getComputedStyle(mark).backgroundColor,
+		};
+	});
+	expect(state.visibleMarks).toBeGreaterThan(1);
+	expect(state.rects).toBe(1);
+	expect(state.markers).toBe(0);
+	expect(state.textHighlight).toBe(false);
+	expect(state.peakOpacity).toBeGreaterThan(0.9);
+	expect(state.startOpacity, "painted outline opacity must rise at the start").toBeLessThan(0.25);
+	expect(state.lateOpacity, "painted outline opacity must fall at the end").toBeLessThan(0.2);
+	expect(state.background).toBe("rgb(147, 239, 141)");
+	await expect(flash).toHaveCount(0);
 });
 
 test("linked note flash remains visible in the dark theme and fades normally", async ({ page }) => {

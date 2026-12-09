@@ -100,6 +100,7 @@ import {
 	SnapshotFind,
 	type NativeFindBar,
 } from "./native-find";
+import { FindMarkers } from "./find-markers";
 import {
 	findUnanchoredNativeNotes, initializeNativeNoteAttachment, nativeNoteAnchor, nativeNoteCite, nativeNoteInitialPosition, positionNativeNote, reflowNativeNoteOffsets,
 	saveNativeNoteOffset, scaleMovingNativeNote, snapshotNoteScale, splitNativeNoteRefs,
@@ -321,6 +322,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 	private cancelFlashTimer: (() => void) | null = null;
 	private cancelPendingFlash: (() => void) | null = null;
 	private flashAnimation: Animation | null = null;
+	private linkedHighlightMarkers: FindMarkers | null = null;
 	private noteFlashAnimation: Animation | null = null;
 	private linkedNoteFlash: { path: string; id: string; until: number } | null = null;
 	private linkedHighlightFlash: { path: string; id: string; until: number } | null = null;
@@ -1165,6 +1167,10 @@ export class HtmlPlusPlusView extends EditableFileView {
 				});
 				notePin.addEventListener("focus", () => {
 					this.focusedNotePin = notePin;
+					if (this.hoveredNotePin !== notePin && !this.notePlacement && notePin.matches(":focus-visible")) {
+						const live = this.nativeNoteById(id);
+						if (live) this.flashHighlightForNote(live, false);
+					}
 					this.refreshNotePinAnchorOutline();
 				});
 				notePin.addEventListener("blur", () => {
@@ -1295,9 +1301,8 @@ export class HtmlPlusPlusView extends EditableFileView {
 		for (const [id, pin] of this.notePins) {
 			if (!activePins.has(pin)) continue;
 			const host = this.nativeNoteById(id);
-			if (!host) continue;
-			const highlight = this.highlightForNote(host);
-			const targets = this.notePinTargets(host, highlight);
+			if (!host || this.highlightForNote(host)) continue;
+			const targets = this.notePinTargets(host, undefined);
 			const color = this.nativeNoteColor(id) ?? DEFAULT_COLOR;
 			const theme = this.containerEl.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
 			for (const target of targets) {
@@ -1907,7 +1912,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 					return;
 				}
 				this.scrollAndFlash(target.range, isColorName(target.color) ? target.color : DEFAULT_COLOR,
-					true, undefined, LINKED_FLASH_DURATION);
+					true, undefined, LINKED_FLASH_DURATION, "outline");
 			});
 		}
 		header.addEventListener("keydown", (event) => {
@@ -2842,7 +2847,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 		if (target) {
 			this.linkedHighlightFlash = { path: this.file?.path ?? "", id, until: Date.now() + LINKED_FLASH_DURATION };
 			this.scrollAndFlash(target.range, isColorName(target.color) ? target.color : DEFAULT_COLOR,
-				false, undefined, LINKED_FLASH_DURATION);
+				false, undefined, LINKED_FLASH_DURATION, "outline");
 		}
 	}
 
@@ -4110,6 +4115,11 @@ export class HtmlPlusPlusView extends EditableFileView {
 		status.textContent = this.snapshotFind.search(query, backwards, restart);
 	}
 
+	private clearLinkedHighlightMarkers(): void {
+		this.linkedHighlightMarkers?.clear();
+		this.linkedHighlightMarkers = null;
+	}
+
 	private renderSource(source: string, file: TFile): void {
 		const frame = this.frame;
 		const frameWindow = frame?.contentWindow;
@@ -4254,7 +4264,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 			const target = resolveSubpathRange(textIndex,
 				buildAnnotationSubpath({ type: "highlight", id: highlightFlash.id }), doc.body);
 			if (target) this.scrollAndFlash(target.range, isColorName(target.color) ? target.color : DEFAULT_COLOR,
-				false, undefined, highlightFlash.until - Date.now());
+				false, undefined, highlightFlash.until - Date.now(), "outline");
 		}
 		frame.setAttribute("data-commons-searchable", "html");
 		if (this.findBarOpen && this.nativeFindBar?.input.value.trim()) {
@@ -4746,10 +4756,19 @@ export class HtmlPlusPlusView extends EditableFileView {
 			element ? () => this.flashLinkedNote(element) : undefined);
 	}
 
-	private scrollAndFlash(range: Range, color: HighlightColorName, scroll = true, afterScroll?: () => void, duration = FLASH_DURATION): void {
+	private scrollAndFlash(
+		range: Range,
+		color: HighlightColorName,
+		scroll = true,
+		afterScroll?: () => void,
+		duration = FLASH_DURATION,
+		shape: "highlight" | "outline" = "highlight",
+	): void {
 		const start = range.startContainer;
 		const node = start.nodeType === Node.ELEMENT_NODE ? start.childNodes[range.startOffset] ?? start : start;
 		const target = node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement;
+		const highlight = target?.closest<HTMLElement>(".single-file-highlight[data-singlefile-highlight-id]");
+		const flashOutline = shape === "outline" || Boolean(highlight);
 		const timerWindow = ownerWindow(this.contentEl);
 		const doc = this.frame?.contentDocument;
 		if (!timerWindow || !doc) {
@@ -4760,6 +4779,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 		this.cancelPendingFlash = null;
 		this.cancelFlashTimer?.();
 		this.cancelFlashTimer = null;
+		this.clearLinkedHighlightMarkers();
 		this.flashAnimation?.cancel();
 		this.flashAnimation = null;
 		for (const entry of HIGHLIGHT_PALETTE) {
@@ -4777,6 +4797,27 @@ export class HtmlPlusPlusView extends EditableFileView {
 			if (this.frame?.contentDocument !== doc || !range.startContainer.isConnected) return;
 			afterScroll?.();
 			this.installFrameStyles(doc);
+			if (flashOutline) {
+				const highlightId = highlight?.dataset.singlefileHighlightId;
+				const fragments = highlightId
+					? Array.from(doc.querySelectorAll<HTMLElement>(".single-file-highlight[data-singlefile-highlight-id]"))
+						.filter((fragment) => fragment.dataset.singlefileHighlightId === highlightId)
+					: [];
+				const background = fragments[0] ? doc.defaultView?.getComputedStyle(fragments[0]).backgroundColor : "";
+				const theme = this.containerEl.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
+				const outlineColor = background && background !== "transparent" && background !== "rgba(0, 0, 0, 0)"
+					? background
+					: getHighlightColor(color, theme);
+				const markers = new FindMarkers(doc);
+				if (!markers.showOutline(range, duration, outlineColor, fragments)) return;
+				this.linkedHighlightMarkers = markers;
+				this.cancelFlashTimer = setTimeoutIn(timerWindow, () => {
+					this.cancelFlashTimer = null;
+					markers.clear();
+					if (this.linkedHighlightMarkers === markers) this.linkedHighlightMarkers = null;
+				}, duration);
+				return;
+			}
 			const highlightName = `hpp-flash-${color}`;
 			if (!this.setHighlight(highlightName, [range], 1)) {
 				new Notice("This window does not support text highlights; the linked quote was found but cannot be flashed.");
@@ -5036,6 +5077,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 		this.cancelSelectionTimer = null;
 		this.cancelFlashTimer?.();
 		this.cancelFlashTimer = null;
+		this.clearLinkedHighlightMarkers();
 		this.flashAnimation?.cancel();
 		this.flashAnimation = null;
 		this.noteFlashAnimation?.cancel();
@@ -5056,6 +5098,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 		this.clearFrameListeners();
 		this.cancelFlashTimer?.();
 		this.cancelFlashTimer = null;
+		this.clearLinkedHighlightMarkers();
 		for (const color of HIGHLIGHT_PALETTE) this.setHighlight(`hpp-flash-${color.name}`, []);
 		for (const color of HIGHLIGHT_PALETTE) this.setHighlight(`hpp-backlink-${color.name}`, []);
 		this.frameReady = false;

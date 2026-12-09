@@ -109,10 +109,7 @@ test("retargets both HTML++ fragments in Obsidian with the plugin enabled and ab
 	expect(enabledNote).toContain("[[new.html#hl=1|Highlight link]]");
 	expect(enabledNote).toContain("[[new.html#q=This%20domain&p=&s=|Quote link]]");
 
-	for (const { subpath, color } of [
-		{ subpath: "#hl=1", color: "blue" },
-		{ subpath: "#q=This%20domain&p=&s=", color: "yellow" },
-	]) {
+	for (const subpath of ["#hl=1", "#q=This%20domain&p=&s="]) {
 		await run.page.evaluate(async ({ subpath, sourcePath }) => {
 			const app = (window as any).app;
 			await app.workspace.openLinkText(`new.html${subpath}`, sourcePath, false);
@@ -121,11 +118,10 @@ test("retargets both HTML++ fragments in Obsidian with the plugin enabled and ab
 			const view = (window as any).app.workspace.activeLeaf.view;
 			return view?.file?.path === "attachments/new.html" && !!view.frame?.contentDocument;
 		})).toBe(true);
-		await expect.poll(() => run.page.evaluate((colorName) => {
-			const view = (window as any).app.workspace.activeLeaf.view;
-			const css = view?.frame?.contentWindow?.CSS as (typeof CSS & { highlights?: { has(name: string): boolean } }) | undefined;
-			return css?.highlights?.has(`hpp-flash-${colorName}`) ?? false;
-		}, color)).toBe(true);
+		const flash = run.page.frameLocator(".workspace-leaf.mod-active .hpp-frame:not(.hpp-frame-pending)")
+			.locator("[data-hpp-highlight-flash] rect");
+		await expect(flash).toHaveCount(1);
+		await expect(flash).toHaveCount(0);
 	}
 
 	await run.page.evaluate(async (id) => {

@@ -19,6 +19,20 @@ const MARKER_STYLE = `
 	.marker[data-current] {
 		background: color-mix(in srgb, var(--hpp-find-accent, #8b5cf6) 22%, transparent);
 	}
+	.outline {
+		height: 100%;
+		left: 0;
+		overflow: hidden;
+		position: absolute;
+		top: 0;
+		width: 100%;
+	}
+	.outline rect {
+		fill: none;
+		stroke: var(--hpp-highlight-flash-color, var(--hpp-find-accent, #8b5cf6));
+		stroke-width: 2px;
+		vector-effect: non-scaling-stroke;
+	}
 `;
 
 export class FindMarkers {
@@ -28,13 +42,20 @@ export class FindMarkers {
 	private mutationObserver: MutationObserver | null = null;
 	private frame: number | null = null;
 	private ranges: Range[] = [];
+	private outlineElements: HTMLElement[] = [];
 	private current = -1;
+	private shape: "boxes" | "outline" = "boxes";
 
 	constructor(private readonly doc: Document) {}
 
-	show(ranges: Range[], current: number): boolean {
+	show(ranges: Range[], current: number, shape: "boxes" | "outline" = "boxes"): boolean {
 		this.ranges = ranges;
 		this.current = current;
+		this.shape = shape;
+		if (shape !== "outline") {
+			this.outlineElements = [];
+			this.host?.style.removeProperty("--hpp-highlight-flash-color");
+		}
 		if (!ranges.length) {
 			this.clear();
 			return true;
@@ -44,7 +65,6 @@ export class FindMarkers {
 		if (!this.host) {
 			this.host = this.doc.createElement("div");
 			this.host.dataset.hppUi = "";
-			this.host.dataset.hppFindOverlay = "";
 			this.host.setAttribute("aria-hidden", "true");
 			this.shadow = this.host.attachShadow({ mode: "open" });
 			const style = new win.CSSStyleSheet();
@@ -59,6 +79,13 @@ export class FindMarkers {
 			this.mutationObserver = new win.MutationObserver(this.schedule);
 			this.mutationObserver.observe(this.doc.body, { childList: true, subtree: true, characterData: true, attributes: true });
 		}
+		if (shape === "outline") {
+			delete this.host.dataset.hppFindOverlay;
+			this.host.dataset.hppHighlightFlash = "";
+		} else {
+			delete this.host.dataset.hppHighlightFlash;
+			this.host.dataset.hppFindOverlay = "";
+		}
 		this.resizeObserver?.disconnect();
 		this.resizeObserver?.observe(this.doc.body);
 		for (const range of ranges) {
@@ -68,6 +95,27 @@ export class FindMarkers {
 			if (range.endContainer.parentElement) this.resizeObserver?.observe(range.endContainer.parentElement);
 		}
 		this.refresh();
+		return true;
+	}
+
+	showOutline(range: Range, duration: number, color: string, elements: HTMLElement[] = []): boolean {
+		this.outlineElements = elements;
+		if (!this.show([range], 0, "outline")) return false;
+		this.host?.style.setProperty("--hpp-highlight-flash-color", color);
+		const outline = this.shadow?.querySelector("svg.outline");
+		if (!outline?.querySelector("rect")) {
+			this.clear();
+			return false;
+		}
+		const win = this.doc.defaultView;
+		if (win && !win.matchMedia("(prefers-reduced-motion: reduce)").matches &&
+			typeof outline.animate === "function") {
+			// The shadow host's important style reset would override animated opacity.
+			outline.animate(
+				[{ opacity: 0.15 }, { opacity: 1, offset: 0.1 }, { opacity: 0 }],
+				{ duration, easing: "ease-out", fill: "forwards" },
+			);
+		}
 		return true;
 	}
 
@@ -88,10 +136,15 @@ export class FindMarkers {
 			}
 		}
 		this.shadow.querySelectorAll(".marker").forEach((marker) => marker.remove());
+		const active = this.ranges[this.current];
+		if (this.shape === "outline") {
+			if (active) this.paintOutline(active);
+			return;
+		}
+		this.shadow.querySelector(".outline")?.remove();
 		this.ranges.forEach((range, index) => {
 			if (index !== this.current) this.paintRange(range, false);
 		});
-		const active = this.ranges[this.current];
 		if (active) this.paintRange(active, true);
 	}
 
@@ -111,6 +164,7 @@ export class FindMarkers {
 		this.host = null;
 		this.shadow = null;
 		this.ranges = [];
+		this.outlineElements = [];
 		this.current = -1;
 	}
 
@@ -134,5 +188,43 @@ export class FindMarkers {
 			marker.style.height = `${box.bottom - box.top}px`;
 			this.shadow?.append(marker);
 		}
+	}
+
+	private paintOutline(range: Range): void {
+		const win = this.doc.defaultView;
+		const shadow = this.shadow;
+		if (!win || !shadow) return;
+		let svg = shadow.querySelector<SVGSVGElement>("svg.outline");
+		if (!svg) {
+			svg = this.doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+			svg.classList.add("outline");
+			svg.setAttribute("preserveAspectRatio", "none");
+			shadow.append(svg);
+		}
+		const elements = this.outlineElements.filter((element) =>
+			element.isConnected && element.ownerDocument === this.doc);
+		const sourceRects = elements.length
+			? elements.flatMap((element) => Array.from(element.getClientRects()))
+			: Array.from(range.getClientRects());
+		const rects = sourceRects.filter((rect) => rect.width > 0 && rect.height > 0);
+		const viewport = svg.getBoundingClientRect();
+		if (!rects.length || !viewport.width || !viewport.height || !win.innerWidth || !win.innerHeight) {
+			svg.replaceChildren();
+			return;
+		}
+		svg.setAttribute("viewBox", `0 0 ${win.innerWidth} ${win.innerHeight}`);
+		const scaleX = viewport.width / win.innerWidth;
+		const scaleY = viewport.height / win.innerHeight;
+		const padding = 4;
+		const left = Math.min(...rects.map((rect) => rect.left)) - padding;
+		const top = Math.min(...rects.map((rect) => rect.top)) - padding;
+		const right = Math.max(...rects.map((rect) => rect.right)) + padding;
+		const bottom = Math.max(...rects.map((rect) => rect.bottom)) + padding;
+		const outline = svg.querySelector("rect") ??
+			svg.appendChild(this.doc.createElementNS("http://www.w3.org/2000/svg", "rect"));
+		outline.setAttribute("x", String((left - viewport.left) / scaleX));
+		outline.setAttribute("y", String((top - viewport.top) / scaleY));
+		outline.setAttribute("width", String((right - left) / scaleX));
+		outline.setAttribute("height", String((bottom - top) / scaleY));
 	}
 }

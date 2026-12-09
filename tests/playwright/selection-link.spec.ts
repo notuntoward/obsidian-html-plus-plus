@@ -552,7 +552,7 @@ test("a persistent highlight visibly flashes and scrolls the actual target into 
 	})).toBeLessThan(10);
 });
 
-test("a linked highlight remains visibly flashing when backlinks resolve later", async ({ page }) => {
+test("a linked highlight outline remains visible when backlinks resolve later", async ({ page }) => {
 	await page.emulateMedia({ reducedMotion: "reduce" });
 	await page.setContent('<iframe sandbox="allow-same-origin" style="width:600px;height:300px"></iframe><div id="toolbar"><button>Green</button></div>');
 	await page.addScriptTag({ content: bundle });
@@ -560,29 +560,25 @@ test("a linked highlight remains visibly flashing when backlinks resolve later",
 		frame.srcdoc = '<span class="single-file-highlight single-file-highlight-blue" data-singlefile-highlight-id="1">persistent target</span>';
 	});
 
-	const target = page.frameLocator("iframe").locator(".single-file-highlight");
+	const frame = page.frameLocator("iframe");
+	const target = frame.locator(".single-file-highlight");
 	await target.waitFor();
 	await page.evaluate(() => {
 		const frame = document.querySelector<HTMLIFrameElement>("iframe")!;
 		window.htmlSelectionTest.mount(frame, document.querySelector<HTMLElement>("#toolbar")!);
 		window.htmlSelectionTest.setBacklink(true);
 	});
-	const before = await target.screenshot();
+	const before = await frame.locator("html").screenshot();
 	await page.evaluate(() => {
 		window.htmlSelectionTest.setBacklink(false);
 		window.htmlSelectionTest.navigate("#hl=1");
 	});
-	await expect.poll(() => page.locator("iframe").evaluate((frame: HTMLIFrameElement) => {
-		let found = false;
-		frame.contentDocument!.defaultView!.CSS.highlights.forEach((_highlight, name) => {
-			if (name === "hpp-flash-blue") found = true;
-		});
-		return found;
-	})).toBe(true);
+	await expect(frame.locator("[data-hpp-highlight-flash] rect")).toHaveCount(1);
 	await page.evaluate(() => window.htmlSelectionTest.setBacklink(true));
-	const during = await target.screenshot();
+	await expect(frame.locator("[data-hpp-highlight-flash] rect")).toHaveCount(1);
+	const during = await frame.locator("html").screenshot();
 	expect(during.equals(before), "The flash must remain visible over a late backlink highlight").toBe(false);
-	await expect.poll(async () => (await target.screenshot()).equals(before), { timeout: 3000 }).toBe(true);
+	await expect.poll(async () => (await frame.locator("html").screenshot()).equals(before), { timeout: 3000 }).toBe(true);
 });
 
 test("a quote link remains visibly flashing when its distant target is centered", async ({ page }) => {

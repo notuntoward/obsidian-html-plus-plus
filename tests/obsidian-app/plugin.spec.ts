@@ -171,6 +171,99 @@ test("opens a stock SingleFile snapshot in the HTML++ view", async () => {
 	await expect(view.frameLocator(".hpp-frame").locator(".single-file-highlight").first()).toBeVisible();
 });
 
+test("hovering a linked note pin paints only one enclosing green flash", async () => {
+	const source = `<!doctype html><html><head><style>
+		body { margin: 32px; background: white; }
+		p { margin: 0; width: 230px; font: 24px/1.5 Arial, sans-serif; }
+		.single-file-highlight-green { background: #93ef8d !important; color: black !important; }
+	</style></head><body><p id="wrapped-mark">
+		<span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">This saved highlight wraps across several lines and stays readable</span>
+		<span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">past the final word.</span>
+	</p></body></html>`;
+	await run.page.emulateMedia({ reducedMotion: "no-preference" });
+	try {
+		await run.page.evaluate(async (html) => {
+			const app = (globalThis as typeof globalThis & { app: App }).app;
+			const file = await app.vault.create("Wrapped highlight.html", html);
+			const leaf = app.workspace.getLeaf(true);
+			await leaf.openFile(file);
+			app.workspace.setActiveLeaf(leaf, { focus: true });
+		}, source);
+		const view = run.page.locator(".workspace-leaf.mod-active .hpp-view");
+		const frame = view.frameLocator(".hpp-frame:not(.hpp-frame-pending)");
+		const mark = frame.locator('[data-singlefile-highlight-id="1"]');
+		await mark.first().click();
+		await view.locator('.hpp-top-toolbar [data-action="note"]').click();
+		await frame.locator("single-file-note textarea").fill("Fixture note");
+		await frame.locator("single-file-note textarea").press("Escape");
+		const pin = view.locator('.hpp-note-pin[data-note-id="1"]');
+		const flash = frame.locator("[data-hpp-highlight-flash]");
+		await expect(pin).toBeVisible();
+		await run.page.mouse.move(0, 0);
+		await expect(flash).toHaveCount(0);
+		const bounds = await frame.locator("#wrapped-mark").boundingBox();
+		if (!bounds) throw new Error("The wrapped highlight is not visible.");
+		const clip = { x: Math.floor(bounds.x) - 8, y: Math.floor(bounds.y) - 8,
+			width: Math.ceil(bounds.width) + 16, height: Math.ceil(bounds.height) + 16 };
+		const capture = async (phase: string) => (await run.page.screenshot({
+			clip, animations: "allow", scale: "css", path: test.info().outputPath(`${phase}.png`),
+		})).toString("base64");
+		const before = await capture("before");
+
+		await pin.hover();
+		const rect = flash.locator("rect");
+		await expect(rect).toHaveCount(1);
+		await flash.evaluate(async (host) => {
+			const animation = host.getAnimations()[0] ?? host.shadowRoot!.querySelector("svg")!.getAnimations()[0];
+			if (!animation?.effect) throw new Error("The highlight flash is not animated.");
+			animation.pause();
+			await animation.ready;
+			animation.currentTime = Number(animation.effect.getComputedTiming().duration) * 0.1;
+		});
+		const border = await rect.boundingBox();
+		if (!border) throw new Error("The highlight flash has no painted area.");
+		const during = await capture("during");
+		const paint = await run.page.evaluate(async ({ before, during, clip, border }) => {
+			const pixels = async (base64: string) => {
+				const image = new Image();
+				image.src = `data:image/png;base64,${base64}`;
+				await image.decode();
+				const canvas = document.createElement("canvas");
+				canvas.width = image.width;
+				canvas.height = image.height;
+				const context = canvas.getContext("2d")!;
+				context.drawImage(image, 0, 0);
+				return context.getImageData(0, 0, canvas.width, canvas.height);
+			};
+			const a = await pixels(before);
+			const b = await pixels(during);
+			const { x, y, width, height } = border;
+			let borderChanges = 0;
+			let otherChanges = 0;
+			// Allow for the stroke width and subpixel resampling in the CSS-scale screenshot.
+			const tolerance = 3;
+			for (let i = 0; i < a.data.length; i += 4) {
+				if (a.data[i] === b.data[i] && a.data[i + 1] === b.data[i + 1] && a.data[i + 2] === b.data[i + 2]) continue;
+				const px = clip.x + i / 4 % a.width + 0.5;
+				const py = clip.y + Math.floor(i / 4 / a.width) + 0.5;
+				const onVertical = py >= y - tolerance && py <= y + height + tolerance &&
+					Math.min(Math.abs(px - x), Math.abs(px - x - width)) <= tolerance;
+				const onHorizontal = px >= x - tolerance && px <= x + width + tolerance &&
+					Math.min(Math.abs(py - y), Math.abs(py - y - height)) <= tolerance;
+				if (onVertical || onHorizontal) borderChanges++;
+				else otherChanges++;
+			}
+			return { borderChanges, otherChanges };
+		}, { before, during, clip, border });
+		expect(paint.borderChanges).toBeGreaterThan(100);
+		expect(paint.otherChanges, "the saved fill and pixels between fragments must remain unchanged").toBe(0);
+		await expect(rect).toHaveCSS("stroke", "rgb(147, 239, 141)");
+		await expect(flash).toHaveCount(0);
+	} finally {
+		await run.page.emulateMedia({ reducedMotion: null });
+	}
+});
+
 test("link-format automation toggles change what happens after each new highlight", async () => {
 	try {
 		await run.page.evaluate(async (id) => {
@@ -2221,7 +2314,8 @@ test("clicking an HTML snapshot activates it after searching a neighboring PDF",
 	const input = run.page.getByRole("searchbox", { name: "Find in HTML snapshot" });
 	await expect(input).toBeVisible();
 	await input.fill("This domain");
-	await expect(run.page.getByRole("status")).toHaveText(/\d+ of \d+ match(?:es)?/);
+	await expect(run.page.locator("[data-hpp-test-snapshot] .hpp-find-bar").getByRole("status"))
+		.toHaveText(/\d+ of \d+ match(?:es)?/);
 	await input.press("Escape");
 	await pdfSearch.click();
 	const text = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame").getByText("documentation", { exact: true });
@@ -2241,10 +2335,8 @@ test("clicking an HTML snapshot activates it after searching a neighboring PDF",
 	expect(await run.page.evaluate((id) =>
 		(window as any).app.commands.commands[`${id}:next-annotation`].checkCallback(true), PLUGIN_ID)).toBe(true);
 	await run.page.keyboard.press("Control+Alt+7");
-	await expect.poll(() => run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame").locator("body").evaluate((body) => {
-		const registry = body.ownerDocument.defaultView?.CSS.highlights as (HighlightRegistry & { has(name: string): boolean }) | undefined;
-		return registry?.has("hpp-flash-yellow") ?? false;
-	})).toBe(true);
+	await expect(run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame")
+		.locator("[data-hpp-highlight-flash] rect")).toHaveCount(1);
 	await pdfView.locator(".view-header-title-container").click();
 	await run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame").locator("body").evaluate((body) => {
 		const field = body.ownerDocument.createElement("input");
@@ -2360,10 +2452,7 @@ test("navigates a saved annotation through its registered command", async () => 
 		const command = (window as any).app.commands.commands[`${id}:next-annotation`];
 		if (!command?.checkCallback?.(false)) throw new Error("The annotation navigation command is unavailable.");
 	}, PLUGIN_ID);
-	await expect.poll(() => frame.locator("body").evaluate((body) => {
-		const css = body.ownerDocument.defaultView?.CSS as (typeof CSS & { highlights?: { has(name: string): boolean } }) | undefined;
-		return css?.highlights?.has("hpp-flash-yellow") ?? false;
-	})).toBe(true);
+	await expect(frame.locator("[data-hpp-highlight-flash] rect")).toHaveCount(1);
 });
 
 test("dispatches an assigned annotation hotkey from the view header", async () => {
@@ -2377,10 +2466,7 @@ test("dispatches an assigned annotation hotkey from the view header", async () =
 	await run.page.locator("[data-hpp-test-snapshot] .view-header-title-container").click();
 	await run.page.keyboard.press("Control+Alt+9");
 	const frame = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame");
-	await expect.poll(() => frame.locator("body").evaluate((body) => {
-		const css = body.ownerDocument.defaultView?.CSS as (typeof CSS & { highlights?: { has(name: string): boolean } }) | undefined;
-		return css?.highlights?.has("hpp-flash-yellow") ?? false;
-	})).toBe(true);
+	await expect(frame.locator("[data-hpp-highlight-flash] rect")).toHaveCount(1);
 });
 
 test("dispatches an assigned annotation hotkey while the snapshot iframe has focus", async () => {
@@ -2393,10 +2479,7 @@ test("dispatches an assigned annotation hotkey while the snapshot iframe has foc
 	const frame = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame");
 	await frame.locator("body").click();
 	await run.page.keyboard.press("Control+Alt+7");
-	await expect.poll(() => frame.locator("body").evaluate((body) => {
-		const css = body.ownerDocument.defaultView?.CSS as (typeof CSS & { highlights?: { has(name: string): boolean } }) | undefined;
-		return css?.highlights?.has("hpp-flash-yellow") ?? false;
-	})).toBe(true);
+	await expect(frame.locator("[data-hpp-highlight-flash] rect")).toHaveCount(1);
 });
 
 test("zooms the active leaf when the generic active-view lookup is stale", async () => {
@@ -2601,10 +2684,7 @@ test("filters and jumps to annotations, then opens a backlink on double-click", 
 	await annotation.click();
 
 	const snapshotFrame = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame");
-	await expect.poll(() => snapshotFrame.locator("body").evaluate((body) => {
-		const css = body.ownerDocument.defaultView?.CSS as (typeof CSS & { highlights?: { has(name: string): boolean } }) | undefined;
-		return css?.highlights?.has("hpp-flash-blue") ?? false;
-	})).toBe(true);
+	await expect(snapshotFrame.locator("[data-hpp-highlight-flash] rect")).toHaveCount(1);
 
 	await run.page.evaluate(() => {
 		const view = (window as any).app.workspace.activeLeaf.view;
