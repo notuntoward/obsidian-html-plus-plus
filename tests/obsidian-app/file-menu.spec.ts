@@ -83,6 +83,45 @@ test("HTML tab menu exposes native file actions without writing the snapshot", a
 	}
 });
 
+test("link format button uses the link icon without automation icons", async ({}, testInfo) => {
+	const run = await launchObsidian();
+	try {
+		await run.page.evaluate(async (id) => {
+			const app: App = Reflect.get(window, "app");
+			const plugin = Reflect.get(Reflect.get(app, "plugins").plugins, id);
+			Object.assign(plugin.settings, {
+				autoCopyHighlightLink: true,
+				autoFocusPasteTarget: true,
+				autoPasteHighlightLink: true,
+			});
+			const file = app.vault.getFileByPath("Snapshot.html");
+			if (!file) throw new Error("The disposable snapshot is missing.");
+			await app.workspace.getLeaf(false).openFile(file);
+		}, PLUGIN_ID);
+		const view = run.page.locator(".workspace-leaf.mod-active .hpp-view");
+		const format = view.locator('[data-action="copyMenu"]');
+		await expect(format).toHaveAttribute("title", /copy highlight link.*paste the highlight link there/);
+		for (const width of [760, 348]) {
+			await view.evaluate((element, size) => { element.style.width = `${size}px`; }, width);
+			for (const theme of ["light", "dark"] as const) {
+				await run.page.evaluate((value) => {
+					document.body.classList.toggle("theme-light", value === "light");
+					document.body.classList.toggle("theme-dark", value === "dark");
+				}, theme);
+				await expect(format.locator(".hpp-link-format-icon svg")).toBeVisible();
+				await expect(format.locator(".hpp-toolbar-auto-icon")).toHaveCount(0);
+				await format.screenshot({ path: testInfo.outputPath(`link-format-${width}-${theme}.png`) });
+			}
+		}
+		await format.click();
+		const menu = run.page.locator(".menu:visible");
+		await expect(menu.getByText("Copy highlight link", { exact: true })).toBeVisible();
+		await expect(menu.getByText("Paste highlight link there", { exact: true })).toBeVisible();
+	} finally {
+		await run.close();
+	}
+});
+
 test("Escape closes snapshot context menus without changing the snapshot", async () => {
 	const run = await launchObsidian();
 	try {

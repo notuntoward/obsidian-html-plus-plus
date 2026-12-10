@@ -72,16 +72,10 @@ export interface ToolbarSettings extends Partial<Record<HighlightSlotLabelSettin
 
 export function copyStatusText(settings: ToolbarSettings): {
 	formatLabel: string;
-	autoIcons: IconName[];
 	description: string;
 } {
 	const formatLabel = COPY_PRESETS[activePreset(settings)].label;
 	const copies = anySlotCopies(settings);
-	const autoIcons: IconName[] = [
-		...(copies ? ["clipboard-copy" as const] : []),
-		...(copies && settings.autoFocusPasteTarget ? ["app-window" as const] : []),
-		...(copies && settings.autoPasteHighlightLink ? ["clipboard-paste" as const] : []),
-	];
 	const automatic = [
 		...(copies ? ["copy highlight link"] : []),
 		...(copies && settings.autoFocusPasteTarget ? ["switch to the last Markdown note"] : []),
@@ -89,7 +83,6 @@ export function copyStatusText(settings: ToolbarSettings): {
 	];
 	return {
 		formatLabel,
-		autoIcons,
 		description: `Link format: ${formatLabel}. ${automatic.length
 			? `After each new highlight: ${automatic.join(", ")}.`
 			: "No automatic actions after a new highlight."}`,
@@ -192,7 +185,6 @@ export function mountAnnotationToolbar(
 	const formatIcon = format.createSpan({ cls: "hpp-link-format-icon", attr: { "aria-hidden": "true" } });
 	setIcon(formatIcon, "link");
 	const formatLabel = format.createSpan({ cls: "hpp-link-format-name" });
-	const autoIcons = format.createSpan({ cls: "hpp-link-format-auto", attr: { "aria-hidden": "true" } });
 	const formatChevron = format.createSpan({ cls: "hpp-toolbar-chevron", attr: { "aria-hidden": "true" } });
 	setIcon(formatChevron, "chevron-down");
 	format.addEventListener("click", () => actions.copyMenu());
@@ -273,7 +265,7 @@ export function mountAnnotationToolbar(
 	// Least-used controls move to overflow first; the four pens and Link format icon remain visible.
 	const fitLevels = [
 		"hpp-fit-format-label", "hpp-fit-note-label", "hpp-fit-cleanup",
-		"hpp-fit-history", "hpp-fit-zoom", "hpp-fit-auto-icons",
+		"hpp-fit-history", "hpp-fit-zoom",
 	];
 	const fit = (): void => {
 		if (!element.isConnected || !element.clientWidth) return;
@@ -372,12 +364,6 @@ export function mountAnnotationToolbar(
 			formatLabel.textContent = status.formatLabel;
 			format.setAttribute("aria-label", status.description);
 			format.title = `${status.description} (L)`;
-			autoIcons.empty();
-			for (const icon of status.autoIcons) {
-				const span = autoIcons.createSpan({ cls: "hpp-toolbar-auto-icon", attr: { "aria-hidden": "true" } });
-				setIcon(span, icon);
-			}
-			autoIcons.title = status.autoIcons.length ? status.description : "";
 			setRovingControl(activeControl(tool));
 			fit();
 		},

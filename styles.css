@@ -827,18 +827,6 @@
 	display: inline-flex;
 }
 
-.hpp-top-toolbar .hpp-link-format-auto {
-	align-items: center;
-	color: var(--text-muted);
-	display: inline-flex;
-	gap: 3px;
-}
-
-.hpp-top-toolbar .hpp-toolbar-auto-icon .svg-icon {
-	height: 14px;
-	width: 14px;
-}
-
 .hpp-top-toolbar .hpp-toolbar-chevron {
 	align-items: center;
 	color: var(--text-muted);
@@ -875,8 +863,7 @@
 .hpp-top-toolbar.hpp-fit-note-label .hpp-note-label,
 .hpp-top-toolbar.hpp-fit-cleanup:not(.hpp-cleanup-active) .hpp-cleanup,
 .hpp-top-toolbar.hpp-fit-history .hpp-top-history,
-.hpp-top-toolbar.hpp-fit-zoom .hpp-top-zoom,
-.hpp-top-toolbar.hpp-fit-auto-icons .hpp-link-format-auto {
+.hpp-top-toolbar.hpp-fit-zoom .hpp-top-zoom {
 	display: none;
 }
 
@@ -898,10 +885,6 @@
 
 .hpp-top-toolbar.hpp-fit-note-label [data-action="note"] {
 	padding-inline: 5px;
-}
-
-.hpp-top-toolbar.hpp-fit-auto-icons .hpp-link-format-auto {
-	display: none;
 }
 
 .hpp-top-toolbar:focus-visible {

@@ -54,6 +54,7 @@ export class Modal {
 export class TFile {}
 
 export { Menu } from "../__mocks__/menu";
+export { WorkspaceSplit } from "commons/testing/obsidian-mock";
 
 export class MarkdownView {}
 

@@ -171,24 +171,28 @@ test("opens a stock SingleFile snapshot in the HTML++ view", async () => {
 	await expect(view.frameLocator(".hpp-frame").locator(".single-file-highlight").first()).toBeVisible();
 });
 
-test("hovering a linked note pin paints only one enclosing green flash", async () => {
+for (const { color, background } of [
+	{ color: "green", background: "rgb(147, 239, 141)" },
+	{ color: "yellow", background: "rgb(255, 255, 123)" },
+]) {
+test(`hovering a linked note pin keeps one enclosing ${color} outline painted`, async () => {
 	const source = `<!doctype html><html><head><style>
 		body { margin: 32px; background: white; }
 		p { margin: 0; width: 230px; font: 24px/1.5 Arial, sans-serif; }
-		.single-file-highlight-green { background: #93ef8d !important; color: black !important; }
+		.single-file-highlight-${color} { background: ${background} !important; color: black !important; }
 	</style></head><body><p id="wrapped-mark">
-		<span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">This saved highlight wraps across several lines and stays readable</span>
-		<span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">past the final word.</span>
+		<span class="single-file-highlight single-file-highlight-${color}" data-singlefile-highlight-id="1">This saved highlight wraps across several lines and stays readable</span>
+		<span class="single-file-highlight single-file-highlight-${color}" data-singlefile-highlight-id="1">past the final word.</span>
 	</p></body></html>`;
 	await run.page.emulateMedia({ reducedMotion: "no-preference" });
 	try {
-		await run.page.evaluate(async (html) => {
+		await run.page.evaluate(async ({ html, color }) => {
 			const app = (globalThis as typeof globalThis & { app: App }).app;
-			const file = await app.vault.create("Wrapped highlight.html", html);
+			const file = await app.vault.create(`Wrapped ${color} highlight.html`, html);
 			const leaf = app.workspace.getLeaf(true);
 			await leaf.openFile(file);
 			app.workspace.setActiveLeaf(leaf, { focus: true });
-		}, source);
+		}, { html: source, color });
 		const view = run.page.locator(".workspace-leaf.mod-active .hpp-view");
 		const frame = view.frameLocator(".hpp-frame:not(.hpp-frame-pending)");
 		const mark = frame.locator('[data-singlefile-highlight-id="1"]');
@@ -213,17 +217,16 @@ test("hovering a linked note pin paints only one enclosing green flash", async (
 		await pin.hover();
 		const rect = flash.locator("rect");
 		await expect(rect).toHaveCount(1);
-		await flash.evaluate(async (host) => {
-			const animation = host.getAnimations()[0] ?? host.shadowRoot!.querySelector("svg")!.getAnimations()[0];
-			if (!animation?.effect) throw new Error("The highlight flash is not animated.");
-			animation.pause();
-			await animation.ready;
-			animation.currentTime = Number(animation.effect.getComputedTiming().duration) * 0.1;
-		});
+		await run.page.waitForTimeout(2300);
+		await expect(rect).toHaveCount(1);
+		await expect(flash.locator("svg")).toHaveCSS("opacity", "1");
+		expect(await flash.locator("svg").evaluate((svg) => svg.getAnimations().length)).toBe(0);
 		const border = await rect.boundingBox();
 		if (!border) throw new Error("The highlight flash has no painted area.");
+		const strokeWidth = await rect.evaluate((element) =>
+			parseFloat(element.ownerDocument.defaultView!.getComputedStyle(element).strokeWidth));
 		const during = await capture("during");
-		const paint = await run.page.evaluate(async ({ before, during, clip, border }) => {
+		const paint = await run.page.evaluate(async ({ before, during, clip, border, strokeWidth }) => {
 			const pixels = async (base64: string) => {
 				const image = new Image();
 				image.src = `data:image/png;base64,${base64}`;
@@ -241,7 +244,7 @@ test("hovering a linked note pin paints only one enclosing green flash", async (
 			let borderChanges = 0;
 			let otherChanges = 0;
 			// Allow for the stroke width and subpixel resampling in the CSS-scale screenshot.
-			const tolerance = 3;
+			const tolerance = strokeWidth + 1;
 			for (let i = 0; i < a.data.length; i += 4) {
 				if (a.data[i] === b.data[i] && a.data[i + 1] === b.data[i + 1] && a.data[i + 2] === b.data[i + 2]) continue;
 				const px = clip.x + i / 4 % a.width + 0.5;
@@ -254,15 +257,26 @@ test("hovering a linked note pin paints only one enclosing green flash", async (
 				else otherChanges++;
 			}
 			return { borderChanges, otherChanges };
-		}, { before, during, clip, border });
+		}, { before, during, clip, border, strokeWidth });
 		expect(paint.borderChanges).toBeGreaterThan(100);
-		expect(paint.otherChanges, "the saved fill and pixels between fragments must remain unchanged").toBe(0);
-		await expect(rect).toHaveCSS("stroke", "rgb(147, 239, 141)");
+		expect(paint.otherChanges, `the saved fill and pixels between fragments must remain unchanged: ${JSON.stringify({ clip, border, paint })}`).toBe(0);
+		await expect(rect).toHaveCSS("stroke", background);
+		await expect(rect).toHaveCSS("stroke-width", "3px");
+		await run.page.mouse.move(0, 0);
+		await expect(flash).toHaveCount(0);
+		await pin.click({ button: "right" });
+		await run.page.getByText("Go to highlight", { exact: true }).click();
+		await expect(rect).toHaveCount(1);
+		expect(await flash.locator("svg").evaluate((svg) =>
+			svg.getAnimations()[0]?.effect?.getComputedTiming().duration)).toBe(3500);
+		await run.page.waitForTimeout(2300);
+		await expect(rect).toHaveCount(1);
 		await expect(flash).toHaveCount(0);
 	} finally {
 		await run.page.emulateMedia({ reducedMotion: null });
 	}
 });
+}
 
 test("link-format automation toggles change what happens after each new highlight", async () => {
 	try {

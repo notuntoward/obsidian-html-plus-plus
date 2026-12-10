@@ -30,7 +30,7 @@ const MARKER_STYLE = `
 	.outline rect {
 		fill: none;
 		stroke: var(--hpp-highlight-flash-color, var(--hpp-find-accent, #8b5cf6));
-		stroke-width: 2px;
+		stroke-width: 3px;
 		vector-effect: non-scaling-stroke;
 	}
 `;
@@ -98,7 +98,7 @@ export class FindMarkers {
 		return true;
 	}
 
-	showOutline(range: Range, duration: number, color: string, elements: HTMLElement[] = []): boolean {
+	showOutline(range: Range, duration: number | null, color: string, elements: HTMLElement[] = []): boolean {
 		this.outlineElements = elements;
 		if (!this.show([range], 0, "outline")) return false;
 		this.host?.style.setProperty("--hpp-highlight-flash-color", color);
@@ -108,7 +108,7 @@ export class FindMarkers {
 			return false;
 		}
 		const win = this.doc.defaultView;
-		if (win && !win.matchMedia("(prefers-reduced-motion: reduce)").matches &&
+		if (duration !== null && win && !win.matchMedia("(prefers-reduced-motion: reduce)").matches &&
 			typeof outline.animate === "function") {
 			// The shadow host's important style reset would override animated opacity.
 			outline.animate(

@@ -63,13 +63,11 @@ describe("per-slot highlight actions", () => {
 			autoFocusPasteTarget: true, autoPasteHighlightLink: true,
 		})).toEqual({
 			formatLabel: "Callout",
-			autoIcons: ["clipboard-copy", "app-window", "clipboard-paste"],
 			description: "Link format: Callout. After each new highlight: copy highlight link, switch to the last Markdown note, paste the highlight link there.",
 		});
 		expect(copyStatusText({ linkTemplatePreset: "callout", autoCopyHighlightLink: false, autoPasteHighlightLink: true }))
 			.toEqual({
 				formatLabel: "Callout",
-				autoIcons: [],
 				description: "Link format: Callout. No automatic actions after a new highlight.",
 			});
 	});

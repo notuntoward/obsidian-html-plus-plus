@@ -48,6 +48,7 @@ declare global {
 			setGreenLabel(label: string): void;
 			setNoteTint(enabled: boolean): void;
 			setNoteFlash(mode: string): void;
+			setLinkAutomation(enabled: boolean): void;
 			navigateHighlight(id: string): void;
 			navigateNote(id: string): void;
 		};
@@ -97,6 +98,14 @@ const bundle = buildSync({
 				setAnnotationsVisible(visible) { state.view["setAnnotationsVisible"](visible); },
 				setZoom(percent) { state.view["setSnapshotZoom"](percent); },
 				zoomPercent() { return state.view.toolbarState.zoomPercent; },
+				setLinkAutomation(enabled) {
+					Object.assign(state.view.plugin.settings, {
+						autoCopyHighlightLink: enabled,
+						autoFocusPasteTarget: enabled,
+						autoPasteHighlightLink: enabled,
+					});
+					state.view.refreshCopyControls();
+				},
 				menuTitles() { return Menu.last.items.map(menuTitle); },
 				menuHidden() { return Menu.last.hidden; },
 				clickMenuItem(title) {
@@ -625,6 +634,23 @@ test("toolbar keeps primary controls visible and exposes displaced actions in Mo
 	await bar.getByRole("button", { name: "More", exact: true }).click();
 	await page.evaluate(() => window.htmlEditorFlow.clickMenuItem("Zoom in"));
 	await expect(page.frameLocator("iframe").locator("html")).toHaveCSS("zoom", "1.1");
+});
+
+test("link format button omits automation icons while retaining its status", async ({ page }) => {
+	await mountHighlightFixture(page, "<html><head></head><body><p>Toolbar test</p></body></html>");
+	const format = page.locator('.hpp-top-toolbar [data-action="copyMenu"]');
+	for (const enabled of [false, true]) {
+		await page.evaluate((value) => window.htmlEditorFlow.setLinkAutomation(value), enabled);
+		await expect(format.locator('[data-icon="link"]')).toHaveCount(1);
+		await expect(format.locator(".hpp-toolbar-auto-icon")).toHaveCount(0);
+		await expect(format).toHaveAttribute("title", enabled
+			? /copy highlight link, switch to the last Markdown note, paste the highlight link there/
+			: /No automatic actions after a new highlight/);
+	}
+	await format.click();
+	expect(await page.evaluate(() => window.htmlEditorFlow.menuTitles())).toEqual(expect.arrayContaining([
+		"Copy highlight link", "Switch to last Markdown note", "Paste highlight link there",
+	]));
 });
 
 test("toolbar groups annotation and viewing controls and fits width from More", async ({ page }) => {
@@ -2564,6 +2590,7 @@ test("recoloring a paragraph note from its pin does not leave a mouse-focus outl
 	await expect(anchor).toHaveCSS("outline-style", "none");
 	await pin.hover();
 	await expect(anchor).toHaveCSS("outline-color", "rgb(149, 208, 255)");
+	await expect(anchor).toHaveCSS("outline-width", "3px");
 	await page.mouse.move(0, 0);
 	await expect(anchor).toHaveCSS("outline-style", "none");
 	// Keyboard focus still identifies the anchor without requiring a pointer hover.
@@ -2752,6 +2779,15 @@ test(`hover previews linked notes without scrolling or writing in ${mode} mode`,
 	await page.waitForTimeout(150);
 	await expect(frame.locator("[data-hpp-highlight-flash] rect"))
 		.toHaveCount(mode === "highlight" || mode === "both" ? 1 : 0);
+	await page.waitForTimeout(2200);
+	await expect(frame.locator("[data-hpp-highlight-flash] rect"))
+		.toHaveCount(mode === "highlight" || mode === "both" ? 1 : 0);
+	if (mode === "highlight" || mode === "both") {
+		await expect(frame.locator("[data-hpp-highlight-flash] svg")).toHaveCSS("opacity", "1");
+		expect(await frame.locator("[data-hpp-highlight-flash] svg").evaluate((svg) => svg.getAnimations().length)).toBe(0);
+	}
+	await page.mouse.move(0, 0);
+	await expect(frame.locator("[data-hpp-highlight-flash]")).toHaveCount(0);
 	expect(await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollY)).toBe(scroll);
 	expect(await page.evaluate(() => ({ source: window.htmlEditorFlow.source, writes: window.htmlEditorFlow.writes() }))).toEqual(baseline);
 });
@@ -2787,10 +2823,16 @@ test("opening a distant margin note preserves its return jump after saving", asy
 	expect(await page.evaluate(() => window.htmlEditorFlow.source)).not.toContain("hpp-show-linked-highlight");
 });
 
-test("note-linked highlight flashes use one padded highlight-color box at 50% zoom", async ({ page }) => {
+for (const { color, background, dark } of [
+	{ color: "green", background: "rgb(147, 239, 141)", dark: false },
+	{ color: "yellow", background: "rgb(255, 255, 123)", dark: false },
+	{ color: "yellow", background: "rgb(255, 255, 123)", dark: true },
+]) {
+test(`note-linked highlight outlines use one padded ${color} box at 50% zoom in ${dark ? "dark" : "light"} theme`, async ({ page }, testInfo) => {
 	await page.emulateMedia({ reducedMotion: "reduce" });
-	const source = '<html><head><style>body{margin:0}.single-file-highlight-green{background-color:#93ef8d!important;color:black!important}article{margin-left:24px;width:520px;font:28px/1.3 Georgia,serif}</style></head><body><article><p><span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">A longer saved note highlight should wrap naturally across several lines while its full text remains visible</span> <span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">including the final word and punctuation without clipping at the far right.</span></p></article></body></html>';
+	const source = `<html><head><style>body{margin:0}.single-file-highlight-${color}{background-color:${background}!important;color:black!important}article{margin-left:24px;width:520px;font:28px/1.3 Georgia,serif}</style></head><body><article><p><span class="single-file-highlight single-file-highlight-${color}" data-singlefile-highlight-id="1">A longer saved note highlight should wrap naturally across several lines while its full text remains visible</span> <span class="single-file-highlight single-file-highlight-${color}" data-singlefile-highlight-id="1">including the final word and punctuation without clipping at the far right.</span></p></article></body></html>`;
 	await mountHighlightFixture(page, source);
+	await page.evaluate((value) => window.htmlEditorFlow.setNoteTheme(value), dark);
 	await page.evaluate(() => window.htmlEditorFlow.setZoom(50));
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	await frame.locator('[data-singlefile-highlight-id="1"]').first().click();
@@ -2822,6 +2864,7 @@ test("note-linked highlight flashes use one padded highlight-color box at 50% zo
 				markRight: Math.max(...markRects.map((item) => item.right)),
 				markBottom: Math.max(...markRects.map((item) => item.bottom)),
 				stroke: win.getComputedStyle(rect).stroke,
+				strokeWidth: win.getComputedStyle(rect).strokeWidth,
 				backgrounds: marks.map((mark) => win.getComputedStyle(mark).backgroundColor),
 				markOutlines: marks.map((mark) => win.getComputedStyle(mark).outlineStyle),
 				fragmentCount: markRects.length,
@@ -2835,9 +2878,10 @@ test("note-linked highlight flashes use one padded highlight-color box at 50% zo
 		expect(box.top).toBeLessThan(box.markTop);
 		expect(box.right).toBeGreaterThan(box.markRight);
 		expect(box.bottom).toBeGreaterThan(box.markBottom);
-		expect(box.stroke).toBe("rgb(147, 239, 141)");
+		expect(box.stroke).toBe(background);
+		expect(box.strokeWidth).toBe("3px");
 		expect(box.fragmentCount).toBeGreaterThan(2);
-		expect(box.backgrounds).toEqual(["rgb(147, 239, 141)", "rgb(147, 239, 141)"]);
+		expect(box.backgrounds).toEqual([background, background]);
 		expect(box.markOutlines, "individual marks must not draw an outline during the flash").toEqual(["none", "none"]);
 		expect(box.fill).toBe("none");
 		expect(box.markers).toBe(0);
@@ -2848,6 +2892,10 @@ test("note-linked highlight flashes use one padded highlight-color box at 50% zo
 	await expect(outline).toHaveCount(0);
 	await pin.hover();
 	await assertSingleOutline();
+	await page.waitForTimeout(2200);
+	await assertSingleOutline();
+	await page.screenshot({ path: testInfo.outputPath("persistent-pin-outline.png") });
+	await page.mouse.move(700, 450);
 	await expect(outline).toHaveCount(0);
 	await expect(frame.locator('[data-singlefile-highlight-id="1"]').first()).toHaveCSS("outline-style", "none");
 	await page.mouse.move(700, 450);
@@ -2861,7 +2909,30 @@ test("note-linked highlight flashes use one padded highlight-color box at 50% zo
 	await frame.getByRole("button", { name: "Show linked highlight", exact: true }).click();
 	await assertSingleOutline();
 	await expect.poll(() => frame.locator('[data-singlefile-highlight-id="1"]').first()
-		.evaluate((element) => getComputedStyle(element).backgroundColor)).toBe("rgb(147, 239, 141)");
+		.evaluate((element) => getComputedStyle(element).backgroundColor)).toBe(background);
+});
+}
+
+test("Go to highlight keeps its enclosing box visible beyond two seconds and then clears it", async ({ page }) => {
+	await mountDistantLinkedNote(page);
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	const pin = page.locator('.hpp-note-pin[data-note-id="1"]');
+	await pin.click({ button: "right" });
+	await page.mouse.move(0, 0);
+	const before = await page.evaluate(() => ({ source: window.htmlEditorFlow.source, writes: window.htmlEditorFlow.writes() }));
+	await page.evaluate(() => window.htmlEditorFlow.clickMenuItem("Go to highlight"));
+	const outline = frame.locator("[data-hpp-highlight-flash]");
+	await expect(outline.locator("rect")).toHaveCount(1);
+	const animationDuration = await outline.locator("svg").evaluate((svg) =>
+		svg.getAnimations()[0]?.effect?.getComputedTiming().duration);
+	expect(animationDuration).toBe(3500);
+	await expect(outline.locator("rect")).toHaveCSS("stroke-width", "3px");
+	await page.waitForTimeout(2300);
+	await expect(outline.locator("rect")).toHaveCount(1);
+	expect(await outline.locator("svg").evaluate((svg) =>
+		Number(svg.ownerDocument.defaultView!.getComputedStyle(svg).opacity))).toBeGreaterThan(0.05);
+	await expect(outline).toHaveCount(0);
+	expect(await page.evaluate(() => ({ source: window.htmlEditorFlow.source, writes: window.htmlEditorFlow.writes() }))).toEqual(before);
 });
 
 test("highlight jumps flash with one enclosing outline instead of word boxes", async ({ page }) => {

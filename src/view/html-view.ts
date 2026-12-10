@@ -323,6 +323,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 	private cancelPendingFlash: (() => void) | null = null;
 	private flashAnimation: Animation | null = null;
 	private linkedHighlightMarkers: FindMarkers | null = null;
+	private notePinHighlightMarkers: FindMarkers[] = [];
 	private noteFlashAnimation: Animation | null = null;
 	private linkedNoteFlash: { path: string; id: string; until: number } | null = null;
 	private linkedHighlightFlash: { path: string; id: string; until: number } | null = null;
@@ -1156,8 +1157,6 @@ export class HtmlPlusPlusView extends EditableFileView {
 				notePin.addEventListener("mouseenter", () => {
 					this.hoveredNotePin = notePin;
 					updateDirection();
-					const live = this.nativeNoteById(id);
-					if (live && !this.notePlacement) this.flashHighlightForNote(live, false);
 					this.refreshNotePinAnchorOutline();
 				});
 				notePin.addEventListener("mouseleave", () => {
@@ -1167,10 +1166,6 @@ export class HtmlPlusPlusView extends EditableFileView {
 				});
 				notePin.addEventListener("focus", () => {
 					this.focusedNotePin = notePin;
-					if (this.hoveredNotePin !== notePin && !this.notePlacement && notePin.matches(":focus-visible")) {
-						const live = this.nativeNoteById(id);
-						if (live) this.flashHighlightForNote(live, false);
-					}
 					this.refreshNotePinAnchorOutline();
 				});
 				notePin.addEventListener("blur", () => {
@@ -1281,6 +1276,8 @@ export class HtmlPlusPlusView extends EditableFileView {
 	}
 
 	private refreshNotePinAnchorOutline(): void {
+		for (const markers of this.notePinHighlightMarkers) markers.clear();
+		this.notePinHighlightMarkers = [];
 		const doc = this.frame?.contentDocument;
 		if (!doc?.head) return;
 		doc.querySelectorAll<HTMLElement>(".hpp-note-pin-focus-target").forEach((element) => {
@@ -1302,14 +1299,27 @@ export class HtmlPlusPlusView extends EditableFileView {
 			style.dataset.hppUi = "";
 			doc.head.append(style);
 		}
-		style.textContent = ".hpp-note-pin-focus-target { outline: 2px solid var(--hpp-note-pin-focus-color) !important; outline-offset: 2px !important; }";
+		style.textContent = ".hpp-note-pin-focus-target { outline: 3px solid var(--hpp-note-pin-focus-color) !important; outline-offset: 2px !important; }";
 		for (const [id, pin] of this.notePins) {
 			if (!activePins.has(pin)) continue;
 			const host = this.nativeNoteById(id);
-			if (!host || this.highlightForNote(host)) continue;
-			const targets = this.notePinTargets(host, undefined);
+			if (!host) continue;
+			const highlight = this.highlightForNote(host);
+			const targets = this.notePinTargets(host, highlight);
 			const color = this.nativeNoteColor(id) ?? DEFAULT_COLOR;
 			const theme = this.containerEl.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
+			if (highlight) {
+				const setting = this.plugin.settings.noteHighlightFlash ?? "both";
+				if (this.notePlacement || (setting !== "highlight" && setting !== "both")) continue;
+				const range = doc.createRange();
+				range.selectNodeContents(highlight);
+				const background = doc.defaultView?.getComputedStyle(highlight).backgroundColor;
+				const outlineColor = background && background !== "transparent" && background !== "rgba(0, 0, 0, 0)"
+					? background : getHighlightColor(color, theme);
+				const markers = new FindMarkers(doc);
+				if (markers.showOutline(range, null, outlineColor, targets)) this.notePinHighlightMarkers.push(markers);
+				continue;
+			}
 			for (const target of targets) {
 				target.classList.add("hpp-note-pin-focus-target");
 				target.style.setProperty("--hpp-note-pin-focus-color", getHighlightColor(color, theme));
@@ -1423,7 +1433,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 			menu.addItem((item) => item
 				.setTitle("Go to highlight")
 				.setIcon("highlighter")
-				.onClick(() => this.flashHighlightForNote(host)));
+				.onClick(() => this.flashHighlightForNote(host, true, 3500)));
 		} else {
 			this.addCategoryItems(menu, this.nativeNoteColor(id) ?? undefined,
 				(color) => void this.changeNativeNoteColor(id, color));
@@ -2838,7 +2848,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 			.find((candidate) => this.findNativeNoteForHighlight(candidate) === host);
 	}
 
-	private flashHighlightForNote(host: HTMLElement, navigate = true): void {
+	private flashHighlightForNote(host: HTMLElement, navigate = true, duration = LINKED_FLASH_DURATION): void {
 		const setting = this.plugin.settings.noteHighlightFlash ?? "both";
 		const index = this.textIndex;
 		const doc = host.ownerDocument;
@@ -2850,9 +2860,9 @@ export class HtmlPlusPlusView extends EditableFileView {
 		if (setting !== "highlight" && setting !== "both") return;
 		const target = resolveSubpathRange(index, buildAnnotationSubpath({ type: "highlight", id }), doc.body);
 		if (target) {
-			this.linkedHighlightFlash = { path: this.file?.path ?? "", id, until: Date.now() + LINKED_FLASH_DURATION };
+			this.linkedHighlightFlash = { path: this.file?.path ?? "", id, until: Date.now() + duration };
 			this.scrollAndFlash(target.range, isColorName(target.color) ? target.color : DEFAULT_COLOR,
-				false, undefined, LINKED_FLASH_DURATION, "outline");
+				false, undefined, duration, "outline");
 		}
 	}
 
@@ -5083,6 +5093,8 @@ export class HtmlPlusPlusView extends EditableFileView {
 		this.cancelFlashTimer?.();
 		this.cancelFlashTimer = null;
 		this.clearLinkedHighlightMarkers();
+		for (const markers of this.notePinHighlightMarkers) markers.clear();
+		this.notePinHighlightMarkers = [];
 		this.flashAnimation?.cancel();
 		this.flashAnimation = null;
 		this.noteFlashAnimation?.cancel();
