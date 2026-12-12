@@ -16,6 +16,8 @@ export const PLUGIN_ID = "html-plus-plus";
 const PLUGIN_DIR = "obsidian-html-plus-plus";
 const PLUGIN_FILES = ["main.js", "manifest.json", "styles.css"];
 const SAVER_PLUGIN_ID = "perplexity-saver";
+const EMACS_PLUGIN_ID = "emacs-text-editor";
+const STEADY_LINKS_PLUGIN_ID = "steady-links";
 const SAVER_PLUGIN_DIR = "perplexity-saver";
 const REPO = path.resolve(__dirname, "..", "..");
 const VAULT_ID = "a1b2c3d4e5f60718";
@@ -63,9 +65,9 @@ function assertInsideTemp(target: string): void {
 // Same layout as the user's Main vault (plugin files point at this checkout),
 // but only the loaded files are linked, so the instance's data.json stays in
 // the temporary vault instead of the repository Main shares.
-function linkPluginFiles(pluginDir: string, repo = REPO, serverPort?: number): string {
+function linkPluginFiles(pluginDir: string, repo = REPO, serverPort?: number, files: readonly string[] = PLUGIN_FILES): string {
 	const modes = new Set<string>();
-	for (const name of PLUGIN_FILES) {
+	for (const name of files) {
 		const source = path.join(repo, name);
 		if (!fs.existsSync(source)) throw new Error(`${source} is missing; run npm run bundle first.`);
 		const target = path.join(pluginDir, name);
@@ -98,6 +100,8 @@ function writeVault(vault: string): void {
 	fs.writeFileSync(path.join(vault, "Embed.md"), "# Embed\n\n![[Snapshot.html#hl=1]]\n");
 	fs.writeFileSync(path.join(vault, "References.md"), "# References\n\n[[Snapshot.html#hl=1|This domain]]\n");
 	fs.writeFileSync(path.join(vault, "Suggestions.md"), "");
+	fs.writeFileSync(path.join(vault, "KeyboardMd.md"), "# Keyboard\n\n[[Long Target]] and more text\n");
+	fs.writeFileSync(path.join(vault, "Long Target.md"), "# Long Target\n\n" + Array.from({ length: 300 }, (_, i) => `Line ${i + 1} of a long markdown note.`).join("\n\n") + "\n");
 	fs.writeFileSync(path.join(vault, "Insert.md"), "");
 	fs.mkdirSync(path.join(vault, ".obsidian", "plugins", PLUGIN_DIR), { recursive: true });
 }
@@ -213,7 +217,7 @@ function compileHiddenDesktopLauncher(root: string): string {
 	return exe;
 }
 
-export async function launchObsidian(options: { incrementalSearchRepo?: string; perplexitySaverRepo?: string } = {}): Promise<ObsidianRun> {
+export async function launchObsidian(options: { incrementalSearchRepo?: string; perplexitySaverRepo?: string; emacsTextEditorRepo?: string; steadyLinksRepo?: string } = {}): Promise<ObsidianRun> {
 	const userConfigDir = realUserData();
 	const userConfig = userConfigDir ? path.join(userConfigDir, "obsidian.json") : null;
 	const userConfigHash = userConfig ? fileHash(userConfig) : null;
@@ -234,6 +238,17 @@ export async function launchObsidian(options: { incrementalSearchRepo?: string; 
 		const pluginDir = path.join(vault, ".obsidian", "plugins", "incremental-search");
 		fs.mkdirSync(pluginDir);
 		linkPluginFiles(pluginDir, options.incrementalSearchRepo);
+	}
+	if (options.emacsTextEditorRepo) {
+		const pluginDir = path.join(vault, ".obsidian", "plugins", EMACS_PLUGIN_ID);
+		fs.mkdirSync(pluginDir);
+		linkPluginFiles(pluginDir, options.emacsTextEditorRepo, undefined, ["main.js", "manifest.json"]);
+	}
+	if (options.steadyLinksRepo) {
+		const pluginDir = path.join(vault, ".obsidian", "plugins", STEADY_LINKS_PLUGIN_ID);
+		fs.mkdirSync(pluginDir);
+		linkPluginFiles(pluginDir, options.steadyLinksRepo, undefined, ["main.js", "manifest.json"]);
+		fs.writeFileSync(path.join(pluginDir, "data.json"), JSON.stringify({ keepLinksSteady: true }));
 	}
 	const saverPort = options.perplexitySaverRepo ? await freePort() : undefined;
 	if (options.perplexitySaverRepo && saverPort !== undefined) {
@@ -313,6 +328,18 @@ export async function launchObsidian(options: { incrementalSearchRepo?: string; 
 			await plugins.enablePluginAndSave(id);
 		}, PLUGIN_ID);
 		await waitFor("plugin load", () => page.evaluate((id) => !!(window as any).app.plugins.plugins[id], PLUGIN_ID), 15_000);
+		if (options.emacsTextEditorRepo) {
+			await page.evaluate(async (id) => {
+				await (window as any).app.plugins.enablePluginAndSave(id);
+			}, EMACS_PLUGIN_ID);
+			await waitFor("Emacs plugin load", () => page.evaluate((id) => !!(window as any).app.plugins.plugins[id], EMACS_PLUGIN_ID), 15_000);
+		}
+		if (options.steadyLinksRepo) {
+			await page.evaluate(async (id) => {
+				await (window as any).app.plugins.enablePluginAndSave(id);
+			}, STEADY_LINKS_PLUGIN_ID);
+			await waitFor("Steady Links load", () => page.evaluate((id) => !!(window as any).app.plugins.plugins[id], STEADY_LINKS_PLUGIN_ID), 15_000);
+		}
 		if (saverPort !== undefined) {
 			await page.evaluate(async (id) => {
 				const plugins = (window as any).app.plugins;

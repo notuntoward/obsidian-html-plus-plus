@@ -327,10 +327,34 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		this.registerHoverLinkSource("html-plus-plus", { display: "HTML++", defaultMod: true });
 		this.registerObsidianProtocolHandler("html-plus-plus", (params) => openExternalAnnotation(this.app, params));
 		registerHtmlHoverPreviews(this);
-		registerKeyboardPreview(this);
+		registerKeyboardPreview(this, {
+			onPeekOpenChange: (open) => this.setKeyboardPeekOpen(open),
+		});
 		this.registerHtmlExtensions();
 		this.prioritizeZoomHotkeys();
 		this.addSettingTab(new HtmlPlusPlusSettingTab(this.app, this));
+	}
+
+	private hotkeyBake: (() => void) | null = null;
+	private keyboardPeekOpen = false;
+
+	private setKeyboardPeekOpen(open: boolean): void {
+		if (this.keyboardPeekOpen === open) return;
+		this.keyboardPeekOpen = open;
+		this.hotkeyBake?.();
+	}
+
+	private static isModEnterHotkey(hotkey: unknown): boolean {
+		if (typeof hotkey !== "object" || hotkey === null) return false;
+		const { modifiers, key } = hotkey as { modifiers?: unknown; key?: unknown };
+		if (typeof key !== "string" || key !== "Enter") return false;
+		const mods = Array.isArray(modifiers)
+			? modifiers.map(String)
+			: typeof modifiers === "string"
+				? modifiers.split(",").map((m) => m.trim()).filter(Boolean)
+				: [];
+		const mod = Platform.isMacOS ? "Meta" : "Ctrl";
+		return mods.length === 1 && (mods[0] === "Mod" || mods[0] === mod);
 	}
 
 	private prioritizeZoomHotkeys(): void {
@@ -352,6 +376,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			`${this.manifest.id}:zoom-out-html-view`,
 		]);
 		const app = this.app;
+		const isKeyboardPeekOpen = (): boolean => this.keyboardPeekOpen;
 		let normalBindings: Array<{ id: string; hotkey: unknown }> | undefined;
 		// Obsidian runs the first matching command, so prioritize only while an HTML++ leaf is active.
 		const prioritizedBake: InternalHotkeyManager["bake"] = function (this: InternalHotkeyManager): void {
@@ -363,19 +388,26 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			}));
 			if (rebuild || !normalBindings) normalBindings = bindings;
 			const prioritizeZoom = getActiveLeafInFocusedWindow(app)?.view instanceof HtmlPlusPlusView;
+			const suppressModEnter = isKeyboardPeekOpen();
 			const orderedBindings = prioritizeZoom
 				? [
 					...normalBindings.filter(({ id }) => zoomCommandIds.has(id)),
 					...normalBindings.filter(({ id }) => !zoomCommandIds.has(id)),
 				]
 				: normalBindings;
-			this.bakedIds = orderedBindings.map(({ id }) => id);
-			this.bakedHotkeys = orderedBindings.map(({ hotkey }) => hotkey);
+			// While a keyboard peek is open, Mod+Enter pins it instead of opening a tab.
+			const visibleBindings = suppressModEnter
+				? orderedBindings.filter(({ hotkey }) => !HtmlPlusPlusPlugin.isModEnterHotkey(hotkey))
+				: orderedBindings;
+			this.bakedIds = visibleBindings.map(({ id }) => id);
+			this.bakedHotkeys = visibleBindings.map(({ hotkey }) => hotkey);
 		};
 		manager.bake = prioritizedBake;
 		manager.baked = false;
 		manager.bake();
+		this.hotkeyBake = () => manager.bake();
 		this.register(() => {
+			this.hotkeyBake = null;
 			if (manager.bake !== prioritizedBake) return;
 			manager.bake = originalBake;
 			manager.baked = false;
