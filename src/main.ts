@@ -37,6 +37,7 @@ import {
 } from "./view/copy-presets";
 import { openExternalAnnotation } from "./view/external-link";
 import { registerHtmlHoverPreviews } from "./view/hover-preview";
+import { registerKeyboardPreview } from "./view/keyboard-preview";
 import { AnnotationSuggest } from "./view/annotation-suggest";
 import { registerAnnotationEmbeds } from "./view/annotation-embed";
 import { isNoteHighlightFlash, type NoteHighlightFlash } from "./view/navigation";
@@ -326,6 +327,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		this.registerHoverLinkSource("html-plus-plus", { display: "HTML++", defaultMod: true });
 		this.registerObsidianProtocolHandler("html-plus-plus", (params) => openExternalAnnotation(this.app, params));
 		registerHtmlHoverPreviews(this);
+		registerKeyboardPreview(this);
 		this.registerHtmlExtensions();
 		this.prioritizeZoomHotkeys();
 		this.addSettingTab(new HtmlPlusPlusSettingTab(this.app, this));
