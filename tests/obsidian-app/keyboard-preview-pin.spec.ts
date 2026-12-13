@@ -46,13 +46,35 @@ test("html preview: Ctrl+Enter pins, Ctrl+N/P scroll inside the snapshot, Ctrl+G
 				return id === "editor:open-link-in-new-leaf" && hotkey?.key === "Enter";
 			});
 		});
+		const unrelatedModEnterBaked = () => page.evaluate(() => {
+			const manager = Reflect.get(Reflect.get(window, "app"), "hotkeyManager");
+			const ids: string[] = manager?.bakedIds ?? [];
+			const hotkeys: Array<{ modifiers?: string[]; key?: string }> = manager?.bakedHotkeys ?? [];
+			const hasMod = (modifiers: unknown): boolean => {
+				const list = Array.isArray(modifiers) ? modifiers : typeof modifiers === "string" ? modifiers.split(",") : [];
+				return list.map(String).map((m) => m.trim()).some((m) => m === "Mod" || m === "Ctrl" || m === "Meta");
+			};
+			return ids.some((id, index) => {
+				const hotkey = hotkeys[index];
+				return id === "editor:open-search" && hotkey?.key === "Enter" && hasMod(hotkey?.modifiers);
+			});
+		});
+		await page.evaluate(() => {
+			const app = Reflect.get(window, "app");
+			app.hotkeyManager.setHotkeys("editor:open-search", [{ modifiers: ["Mod"], key: "Enter" }]);
+			// Obsidian rebakes lazily; force a rebuild so the custom binding is visible in bakedIds.
+			app.hotkeyManager.bake();
+		});
 		expect(await modEnterBaked()).toBe(true);
+		await expect.poll(unrelatedModEnterBaked).toBe(true);
 
 		await page.keyboard.down("Control");
 		const popover = page.locator(".popover.hover-popover");
 		const preview = popover.locator(".hpp-html-preview");
 		await expect(preview).toBeVisible({ timeout: 4000 });
 		await expect.poll(modEnterBaked).toBe(false);
+		// The exact conflicting binding is suppressed; unrelated Mod+Enter commands are preserved.
+		expect(await unrelatedModEnterBaked()).toBe(true);
 		await page.keyboard.press("Control+Enter");
 		expect(await leafCount()).toBe(leavesBefore);
 		await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe("IFRAME");
