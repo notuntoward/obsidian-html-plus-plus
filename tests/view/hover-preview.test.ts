@@ -1,12 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { App, MarkdownView, Plugin, TFile, type Editor, type HoverParent, type HoverPopover, type LinkCache } from "obsidian";
-import { EditorView } from "@codemirror/view";
+import type { EditorView } from "@codemirror/view";
+import { editorViewOf } from "commons/editor";
 import { flashEditorLine } from "commons/flash";
 import { MockNotice } from "commons/testing/obsidian-mock";
 import { openFileInLeaf } from "commons/workspace";
 import { markMarkdownReference, openMarkdownReference, openPreviewTarget, registerHtmlHoverPreviews } from "../../src/view/hover-preview";
 
 vi.mock("commons/workspace", () => ({ openFileInLeaf: vi.fn() }));
+vi.mock("commons/editor", () => ({ editorViewOf: vi.fn(() => null) }));
 vi.mock("commons/flash", () => ({
 	flashEditorLine: vi.fn(() => document.createElement("div")),
 	LINE_FLASH_DEFAULT_PROFILE: { mode: "centered", durationMs: 1000, sizeChars: 15, opacity: 0.8 },
@@ -97,7 +99,7 @@ describe("HTML snapshot hover preview", () => {
 				request.write(request.read(cm));
 			}),
 		} as unknown as EditorView;
-		const findEditor = vi.spyOn(EditorView, "findFromDOM").mockReturnValue(cm);
+		const findEditor = vi.mocked(editorViewOf).mockReturnValue(cm);
 		vi.mocked(flashEditorLine).mockClear();
 		MockNotice.notices.length = 0;
 
@@ -112,7 +114,7 @@ describe("HTML snapshot hover preview", () => {
 		));
 		expect(cm.coordsAtPos).toHaveBeenCalledWith(12);
 		expect(MockNotice.notices).toHaveLength(0);
-		findEditor.mockRestore();
+		findEditor.mockReturnValue(null);
 	});
 
 	it.each(["main", "pop-out"])("waits for the Markdown editor to acquire a width in the %s document", async (location) => {
@@ -155,7 +157,7 @@ describe("HTML snapshot hover preview", () => {
 				request.write(request.read(cm));
 			}),
 		} as unknown as EditorView;
-		const findEditor = vi.spyOn(EditorView, "findFromDOM").mockReturnValue(cm);
+		const findEditor = vi.mocked(editorViewOf).mockReturnValue(cm);
 		const overlay = doc.createElement("div");
 		vi.mocked(flashEditorLine).mockImplementation(() => width ? overlay : null);
 		MockNotice.notices.length = 0;
@@ -167,7 +169,7 @@ describe("HTML snapshot hover preview", () => {
 		expect(MockNotice.notices).toHaveLength(0);
 
 		vi.mocked(flashEditorLine).mockReset().mockImplementation(() => document.createElement("div"));
-		findEditor.mockRestore();
+		findEditor.mockReturnValue(null);
 		content.remove();
 		frame?.remove();
 	});

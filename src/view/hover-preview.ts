@@ -1,5 +1,5 @@
 import { MarkdownView, Notice, TFile, parseLinktext, setIcon, type App, type Events, type HoverParent, type HoverPopover, type LinkCache, type Plugin, type WorkspaceLeaf } from "obsidian";
-import { EditorView } from "@codemirror/view";
+import { editorViewOf } from "commons/editor";
 import { flashEditorLine, LINE_FLASH_DEFAULT_PROFILE } from "commons/flash";
 import { parseAnnotationSubpath } from "commons/links";
 import { requestFrameIn, setTimeoutIn } from "commons/windows";
@@ -134,7 +134,7 @@ export async function openMarkdownReference(app: App, file: TFile, reference: Li
 			const content = markdownView.contentEl;
 			const win = content.ownerDocument.defaultView;
 			const editorContent = content.querySelector<HTMLElement>(".cm-content");
-			const cm = editorContent ? EditorView.findFromDOM(editorContent) : null;
+			const cm = editorViewOf(editorContent);
 			if (!win || !cm) {
 				new Notice("HTML++ selected the Markdown reference but could not flash it.");
 				return;
