@@ -13,7 +13,7 @@ import {
 import { onEachDocument, readClipboardIn } from "commons/windows";
 import { HIGHLIGHT_PALETTE, type HighlightColorName } from "commons/color";
 import { getActiveLeafInFocusedWindow, getRegisteredViewType, openFileInLeaf } from "commons/workspace";
-import { isModEnterBinding, registerHotkeyPolicy, type HotkeyPolicyRegistration } from "commons/keyboard";
+import { registerHotkeyPolicy, type HotkeyPolicyRegistration } from "commons/keyboard";
 import {
 	CaptureUrlModal,
 	createCaptureFolderPicker,
@@ -313,22 +313,13 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		this.registerHoverLinkSource("html-plus-plus", { display: "HTML++", defaultMod: true });
 		this.registerObsidianProtocolHandler("html-plus-plus", (params) => openExternalAnnotation(this.app, params));
 		registerHtmlHoverPreviews(this);
-		registerKeyboardPreview(this, {
-			onPeekOpenChange: (open) => this.setKeyboardPeekOpen(open),
-		});
+		registerKeyboardPreview(this);
 		this.registerHtmlExtensions();
 		this.registerHotkeys();
 		this.addSettingTab(new HtmlPlusPlusSettingTab(this.app, this));
 	}
 
 	private hotkeyPolicy: HotkeyPolicyRegistration | null = null;
-	private keyboardPeekOpen = false;
-
-	private setKeyboardPeekOpen(open: boolean): void {
-		if (this.keyboardPeekOpen === open) return;
-		this.keyboardPeekOpen = open;
-		this.hotkeyPolicy?.refresh();
-	}
 
 	private registerHotkeys(): void {
 		const zoomCommandIds = new Set([
@@ -336,12 +327,9 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			`${this.manifest.id}:zoom-out-html-view`,
 		]);
 		// Obsidian runs the first matching command, so zoom shortcuts are prioritized only while an HTML++ leaf is active.
+		// Peek suppression of editor:open-link-in-new-leaf is owned by the
+		// keyboard-peek session registered in registerKeyboardPreview.
 		this.hotkeyPolicy = registerHotkeyPolicy(this.app, {
-			suppress: (binding) =>
-				// While a keyboard peek is open, Mod+Enter pins it instead of opening a tab.
-				this.keyboardPeekOpen &&
-				binding.id === "editor:open-link-in-new-leaf" &&
-				isModEnterBinding(binding),
 			priority: (binding) =>
 				zoomCommandIds.has(binding.id) && getActiveLeafInFocusedWindow(this.app)?.view instanceof HtmlPlusPlusView
 					? 0

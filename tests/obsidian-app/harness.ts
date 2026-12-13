@@ -100,7 +100,8 @@ function writeVault(vault: string): void {
 	fs.writeFileSync(path.join(vault, "Embed.md"), "# Embed\n\n![[Snapshot.html#hl=1]]\n");
 	fs.writeFileSync(path.join(vault, "References.md"), "# References\n\n[[Snapshot.html#hl=1|This domain]]\n");
 	fs.writeFileSync(path.join(vault, "Suggestions.md"), "");
-	fs.writeFileSync(path.join(vault, "KeyboardMd.md"), "# Keyboard\n\n[[Long Target]] and more text\n");
+	fs.writeFileSync(path.join(vault, "KeyboardMd.md"), "# Keyboard\n\n[[Long Target]] and more text\n\n[[Short]] is a tiny note.\n");
+	fs.writeFileSync(path.join(vault, "Short.md"), "# Short\n\nA tiny note.\n");
 	fs.writeFileSync(path.join(vault, "Long Target.md"), "# Long Target\n\n" + Array.from({ length: 300 }, (_, i) => `Line ${i + 1} of a long markdown note.`).join("\n\n") + "\n");
 	fs.writeFileSync(path.join(vault, "Insert.md"), "");
 	fs.mkdirSync(path.join(vault, ".obsidian", "plugins", PLUGIN_DIR), { recursive: true });

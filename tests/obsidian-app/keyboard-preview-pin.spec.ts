@@ -78,6 +78,9 @@ test("html preview: Ctrl+Enter pins, Ctrl+N/P scroll inside the snapshot, Ctrl+G
 		await page.keyboard.press("Control+Enter");
 		expect(await leafCount()).toBe(leavesBefore);
 		await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe("IFRAME");
+		const hint = popover.locator(".commons-peek-hint");
+		await expect(hint).toBeVisible();
+		await expect(hint.locator("svg.svg-icon")).toHaveCount(1);
 		await page.keyboard.up("Control");
 		await page.waitForTimeout(1500);
 		await expect(preview).toBeVisible();
@@ -126,6 +129,16 @@ test("markdown preview: Ctrl+Enter pins, Ctrl+N scrolls the note, the Emacs edit
 			const pop = document.querySelector(".popover.hover-popover");
 			return pop ? document.activeElement !== document.body && pop.contains(document.activeElement) : false;
 		})).toBe(true);
+		// Markdown previews get the same header as HTML previews: path, pill, open button.
+		const header = popover.locator(".hpp-preview-title");
+		await expect(header).toBeVisible();
+		await expect(header).toContainText("Long Target.md");
+		const hint = header.locator(".commons-peek-hint");
+		await expect(hint).toBeVisible();
+		await expect(hint.locator("svg.svg-icon")).toHaveCount(1);
+		await expect(hint).toContainText("Esc");
+		expect(await hint.boundingBox()).toMatchObject({ width: expect.any(Number) });
+		expect((await hint.boundingBox())!.width).toBeLessThan(160);
 
 		const scrollTop = () => page.evaluate(() => {
 			const pop = document.querySelector(".popover.hover-popover");
@@ -144,6 +157,232 @@ test("markdown preview: Ctrl+Enter pins, Ctrl+N scrolls the note, the Emacs edit
 		await page.keyboard.press("Control+G");
 		await expect(popover).toHaveCount(0);
 		if (run.errors.length) throw new Error("Page errors: " + run.errors.join("\n"));
+	} finally {
+		await run.close();
+	}
+});
+
+test("pop-out: Ctrl+Enter pins the html preview, arrows scroll the iframe, Ctrl+G dismisses", async () => {
+	const run = await launchObsidian({ emacsTextEditorRepo: EMACS_REPO });
+	try {
+		await run.page.evaluate(async () => {
+			const app = Reflect.get(window, "app");
+			const file = app.vault.getFileByPath("References.md");
+			if (!file) throw new Error("missing References.md");
+			const leaf = app.workspace.getLeaf("window");
+			await leaf.openFile(file, { state: { mode: "source" } });
+			app.workspace.setActiveLeaf(leaf, { focus: true });
+		});
+		let popout: import("@playwright/test").Page | undefined;
+		await expect.poll(async () => {
+			for (const candidate of run.page.context().pages()) {
+				if (candidate !== run.page && await candidate.locator(".markdown-source-view .cm-content").count()) {
+					popout = candidate;
+					return true;
+				}
+			}
+			return false;
+		}).toBe(true);
+		const page = popout!;
+		await page.bringToFront();
+		const link = page.locator(".cm-content .cm-hmd-internal-link").first();
+		await expect(link).toBeVisible();
+		const box = (await link.boundingBox())!;
+		await page.mouse.move(box.x + 8, box.y + box.height / 2);
+		// Park the mouse away from the link before keyboard work.
+		await page.mouse.move(box.x + 8, box.y + 400);
+		await page.evaluate(() => {
+			const app = Reflect.get(window, "app");
+			const leaf = app.workspace.getLeavesOfType("markdown").find((l: { view?: { file?: { path?: string } } }) => l.view?.file?.path === "References.md");
+			const editor = leaf.view.editor;
+			const index = editor.getValue().indexOf("This domain");
+			editor.setCursor(editor.offsetToPos(index + 2));
+			editor.focus();
+		});
+
+		await page.keyboard.down("Control");
+		const popover = page.locator(".popover.hover-popover");
+		const preview = popover.locator(".hpp-html-preview");
+		await expect(preview).toBeVisible({ timeout: 4000 });
+		await page.keyboard.press("Control+Enter");
+		await page.keyboard.up("Control");
+		await page.waitForTimeout(500);
+		await expect(preview).toBeVisible();
+		await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe("IFRAME");
+
+		const frame = popover.locator("iframe.hpp-html-preview-frame");
+		const scrollTop = () => frame.evaluate((el: HTMLIFrameElement) => el.contentDocument!.scrollingElement!.scrollTop);
+		const before = await scrollTop();
+		await page.keyboard.press("ArrowDown");
+		await expect.poll(scrollTop).toBeGreaterThan(before);
+		const afterArrow = await scrollTop();
+		await page.keyboard.press("PageDown");
+		await expect.poll(scrollTop).toBeGreaterThan(afterArrow);
+
+		const cursorBefore = await page.evaluate(() => {
+			const app = Reflect.get(window, "app");
+			const leaf = app.workspace.getLeavesOfType("markdown").find((l: { view?: { file?: { path?: string } } }) => l.view?.file?.path === "References.md");
+			return leaf.view.editor.posToOffset(leaf.view.editor.getCursor());
+		});
+		await page.keyboard.press("Control+G");
+		await expect(popover).toHaveCount(0);
+		await expect.poll(() => page.evaluate(() => document.activeElement?.closest(".cm-editor") !== null)).toBe(true);
+		expect(await page.evaluate(() => {
+			const app = Reflect.get(window, "app");
+			const leaf = app.workspace.getLeavesOfType("markdown").find((l: { view?: { file?: { path?: string } } }) => l.view?.file?.path === "References.md");
+			return leaf.view.editor.posToOffset(leaf.view.editor.getCursor());
+		})).toBe(cursorBefore);
+		if (run.errors.length) throw new Error("Page errors: " + run.errors.join("\n"));
+	} finally {
+		await run.close();
+	}
+});
+
+for (const [label, note, linkText] of [
+	["markdown", "KeyboardMd.md", "[[Long Target]]"],
+	["html", "References.md", "This domain"],
+] as const) {
+	test(`holding Mod and pressing Enter never edits the note (${label} preview)`, async () => {
+		const run = await launchObsidian({ emacsTextEditorRepo: EMACS_REPO });
+		try {
+			await run.page.evaluate(async ({ note, linkText }) => {
+				const app = Reflect.get(window, "app");
+				const file = app.vault.getFileByPath(note);
+				if (!file) throw new Error(`missing ${note}`);
+				const leaf = app.workspace.getLeaf("tab");
+				await leaf.openFile(file, { state: { mode: "source" } });
+				app.workspace.setActiveLeaf(leaf, { focus: true });
+				const editor = leaf.view.editor;
+				const index = editor.getValue().indexOf(linkText);
+				editor.setCursor(editor.offsetToPos(index + 2));
+				editor.focus();
+			}, { note, linkText });
+			const box = await run.page.locator(".workspace-leaf.mod-active").boundingBox();
+			await run.page.mouse.move(box!.x + 8, box!.y + box!.height - 8);
+			const before = await run.page.evaluate(() => {
+				const app = Reflect.get(window, "app");
+				const editor = app.workspace.activeLeaf.view.editor;
+				return { value: editor.getValue(), cursor: editor.posToOffset(editor.getCursor()) };
+			});
+			await run.page.keyboard.down("Control");
+			const popover = run.page.locator(".popover.hover-popover");
+			await expect(popover).toBeVisible({ timeout: 4000 });
+			await run.page.keyboard.press("Enter");
+			await run.page.waitForTimeout(400);
+			expect(await popover.count()).toBe(1);
+			const after = await run.page.evaluate(() => {
+				const app = Reflect.get(window, "app");
+				const editor = app.workspace.activeLeaf.view.editor;
+				return { value: editor.getValue(), cursor: editor.posToOffset(editor.getCursor()) };
+			});
+			expect(after.value).toBe(before.value);
+			expect(after.cursor).toBe(before.cursor);
+			expect((await run.page.evaluate(() => Reflect.get(window, "app").workspace.activeLeaf.view.editor.getValue())).endsWith("\n\n")).toBe(false);
+			if (run.errors.length) throw new Error("Page errors: " + run.errors.join("\n"));
+		} finally {
+			await run.close();
+		}
+	});
+}
+
+test("a short note preview still pins and scroll keys are simply no-ops", async () => {
+	const run = await launchObsidian({ emacsTextEditorRepo: EMACS_REPO });
+	try {
+		const page = run.page;
+		await openNoteAtText(page, "KeyboardMd.md", "[[Short]]", 4);
+		const box = await page.locator(".workspace-leaf.mod-active").boundingBox();
+		await page.mouse.move(box!.x + 8, box!.y + box!.height - 8);
+		await page.keyboard.down("Control");
+		const popover = page.locator(".popover.hover-popover");
+		await expect(popover).toBeVisible({ timeout: 4000 });
+		await page.keyboard.press("Enter");
+		await page.keyboard.up("Control");
+		await page.waitForTimeout(300);
+		await expect(popover).toHaveCount(1);
+		await expect(popover.locator(".commons-peek-hint")).toBeVisible();
+		await expect.poll(() => page.evaluate(() => {
+			const pop = document.querySelector(".popover.hover-popover");
+			return pop ? document.activeElement !== document.body && pop.contains(document.activeElement) : false;
+		})).toBe(true);
+		const cursorBefore = await cursorOffset(page);
+		await page.keyboard.press("PageDown");
+		await page.keyboard.press("ArrowDown");
+		expect(await cursorOffset(page)).toBe(cursorBefore);
+		await page.keyboard.press("Control+G");
+		await expect(popover).toHaveCount(0);
+		if (run.errors.length) throw new Error("Page errors: " + run.errors.join(String.fromCharCode(10)));
+	} finally {
+		await run.close();
+	}
+});
+
+test("switching tabs while pinned hides the preview", async () => {
+	const run = await launchObsidian({ emacsTextEditorRepo: EMACS_REPO });
+	try {
+		const page = run.page;
+		await openNoteAtText(page, "KeyboardMd.md", "[[Long Target]]", 4);
+		const box = await page.locator(".workspace-leaf.mod-active").boundingBox();
+		await page.mouse.move(box!.x + 8, box!.y + box!.height - 8);
+		await page.keyboard.down("Control");
+		const popover = page.locator(".popover.hover-popover");
+		await expect(popover).toBeVisible({ timeout: 4000 });
+		await page.keyboard.press("Enter");
+		await page.keyboard.up("Control");
+		await page.waitForTimeout(300);
+		await expect(popover).toHaveCount(1);
+		await page.evaluate(async () => {
+			const app = Reflect.get(window, "app");
+			const file = app.vault.getFileByPath("References.md");
+			const leaf = app.workspace.getLeaf("tab");
+			await leaf.openFile(file, { state: { mode: "source" } });
+			app.workspace.setActiveLeaf(leaf, { focus: true });
+		});
+		await expect(popover).toHaveCount(0);
+		await expect(page.locator(".commons-peek-hint")).toHaveCount(0);
+		if (run.errors.length) throw new Error("Page errors: " + run.errors.join(String.fromCharCode(10)));
+	} finally {
+		await run.close();
+	}
+});
+
+test("a fast Mod+Enter opens one peek and never edits the note or opens a tab", async () => {
+	const run = await launchObsidian({ emacsTextEditorRepo: EMACS_REPO });
+	try {
+		const page = run.page;
+		await openNoteAtText(page, "KeyboardMd.md", "[[Long Target]]", 4);
+		const box = await page.locator(".workspace-leaf.mod-active").boundingBox();
+		await page.mouse.move(box!.x + 8, box!.y + box!.height - 8);
+		const before = await page.evaluate(() => {
+			const app = Reflect.get(window, "app");
+			const editor = app.workspace.activeLeaf.view.editor;
+			return {
+				value: editor.getValue(),
+				cursor: editor.posToOffset(editor.getCursor()),
+				leafs: app.workspace.getLeavesOfType("markdown").length,
+			};
+		});
+		await page.keyboard.down("Control");
+		await page.waitForTimeout(50);
+		await page.keyboard.press("Enter");
+		const popover = page.locator(".popover.hover-popover");
+		// The chord opens the peek immediately instead of waiting out the hold.
+		await expect(popover).toHaveCount(1, { timeout: 1500 });
+		// Well past the hold delay: still exactly one preview, still no tab, no edits.
+		await page.waitForTimeout(700);
+		await expect(popover).toHaveCount(1);
+		const after = await page.evaluate(() => {
+			const app = Reflect.get(window, "app");
+			const editor = app.workspace.activeLeaf.view.editor;
+			return {
+				value: editor.getValue(),
+				cursor: editor.posToOffset(editor.getCursor()),
+				leafs: app.workspace.getLeavesOfType("markdown").length,
+			};
+		});
+		expect(after).toEqual(before);
+		await page.keyboard.up("Control");
+		await expect(popover).toHaveCount(0);
+		if (run.errors.length) throw new Error("Page errors: " + run.errors.join(String.fromCharCode(10)));
 	} finally {
 		await run.close();
 	}
