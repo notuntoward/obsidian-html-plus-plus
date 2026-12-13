@@ -1,4 +1,4 @@
-import { MarkdownView, Notice, TFile, parseLinktext, setIcon, type App, type Events, type HoverParent, type HoverPopover, type LinkCache, type Plugin } from "obsidian";
+import { MarkdownView, Notice, TFile, parseLinktext, setIcon, type App, type Events, type HoverParent, type HoverPopover, type LinkCache, type Plugin, type WorkspaceLeaf } from "obsidian";
 import { EditorView } from "@codemirror/view";
 import { flashEditorLine, LINE_FLASH_DEFAULT_PROFILE } from "commons/flash";
 import { parseAnnotationSubpath } from "commons/links";
@@ -20,14 +20,28 @@ interface PreviewWindow extends Window {
 	MutationObserver: typeof MutationObserver;
 }
 
-export async function openPreviewTarget(app: App, file: TFile, subpath: string, preferredWindow: Window | null): Promise<void> {
+export interface OpenPreviewOptions {
+	/** False replaces `sourceLeaf` with the target instead of opening a tab. */
+	newLeaf?: boolean;
+	sourceLeaf?: WorkspaceLeaf | null;
+}
+
+export async function openPreviewTarget(
+	app: App,
+	file: TFile,
+	subpath: string,
+	preferredWindow: Window | null,
+	options: OpenPreviewOptions = {},
+): Promise<void> {
+	const { newLeaf = true, sourceLeaf = null } = options;
 	await openFileInLeaf(app, file, {
 		preferredWindow,
+		...(newLeaf ? {} : { reuseExisting: false, ...(sourceLeaf ? { preferredLeaf: sourceLeaf } : {}) }),
 		...(subpath ? { eState: { subpath } } : {}),
 	});
 }
 
-export function addPreviewHeader(content: HTMLElement, path: string, open: () => Promise<void>, reference?: LinkCache): void {
+export function addPreviewHeader(content: HTMLElement, path: string, open: () => void | Promise<void>, reference?: LinkCache): void {
 	const title = content.createDiv({ cls: "hpp-preview-title", prepend: true });
 	const label = title.createSpan({ text: path });
 	if (reference) {
@@ -43,9 +57,16 @@ export function addPreviewHeader(content: HTMLElement, path: string, open: () =>
 	setIcon(button, "maximize-2");
 	button.addEventListener("click", (event) => {
 		event.stopPropagation();
-		void open().catch((error: unknown) => {
+		try {
+			const result = open();
+			if (result) {
+				void result.catch((error: unknown) => {
+					new Notice("HTML++ could not open the preview target: " + String(error));
+				});
+			}
+		} catch (error) {
 			new Notice("HTML++ could not open the preview target: " + String(error));
-		});
+		}
 	});
 }
 

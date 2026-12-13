@@ -112,6 +112,12 @@ function openPeek(context: KeyboardPeekContext, kind: LinkKind, target: Keyboard
 	if (!win) return null;
 	if (doc.hasFocus() === false) return null;
 	const dest = view.file ? resolveDestination(app, view.file, current.linktext) : null;
+	const subpath = parseLinktext(current.linktext).subpath;
+	const sourceLeaf = view.leaf;
+	// Enter replaces the source tab; Mod+Enter (and the header button) open a tab.
+	const openTarget = dest
+		? (newLeaf: boolean) => openPreviewTarget(app, dest, subpath, win, { newLeaf, sourceLeaf })
+		: null;
 	const targetEl = resolveAnchorElement(view);
 	if (!targetEl) return null;
 	const mac = Platform.isMacOS;
@@ -121,6 +127,7 @@ function openPeek(context: KeyboardPeekContext, kind: LinkKind, target: Keyboard
 		metaKey: mac,
 	});
 	let popover: KeepAlivePopover | null = null;
+	let session: ReturnType<typeof createHoverPopoverSession> | null = null;
 	let cancelPoll: CancelTimer = () => {};
 	const pollForPopover = (attempt: number): void => {
 		const currentPopover: KeepAlivePopover | null = view.hoverPopover;
@@ -129,8 +136,10 @@ function openPeek(context: KeyboardPeekContext, kind: LinkKind, target: Keyboard
 			if (kind === "markdown" && dest) {
 				const embed = currentPopover.hoverEl.querySelector<HTMLElement>(".markdown-embed");
 				if (embed && !embed.querySelector(".hpp-preview-title")) {
-					const subpath = parseLinktext(current.linktext).subpath;
-					addPreviewHeader(embed, dest.path, () => openPreviewTarget(app, dest, subpath, win));
+					addPreviewHeader(embed, dest.path, () => {
+						if (session) session.open(true);
+						else void openPreviewTarget(app, dest, subpath, win);
+					});
 				}
 			}
 			try {
@@ -172,10 +181,11 @@ function openPeek(context: KeyboardPeekContext, kind: LinkKind, target: Keyboard
 			}
 		},
 	};
-	return createHoverPopoverSession({
+	session = createHoverPopoverSession({
 		app,
 		owner: win,
 		popover: handle,
+		openTarget: openTarget ?? undefined,
 		surface: kind === "annotation"
 			? (popoverEl) => popoverEl.querySelector<HTMLIFrameElement>("iframe.hpp-html-preview-frame") ?? undefined
 			: undefined,
@@ -186,6 +196,7 @@ function openPeek(context: KeyboardPeekContext, kind: LinkKind, target: Keyboard
 			return { parent: header, before };
 		},
 	});
+	return session;
 }
 
 function createProvider(kind: LinkKind, priority: number) {
