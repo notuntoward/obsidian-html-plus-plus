@@ -18,6 +18,7 @@ const PLUGIN_FILES = ["main.js", "manifest.json", "styles.css"];
 const SAVER_PLUGIN_ID = "perplexity-saver";
 const EMACS_PLUGIN_ID = "emacs-text-editor";
 const STEADY_LINKS_PLUGIN_ID = "steady-links";
+const WATCHWORD_PLUGIN_ID = "watchword";
 const SAVER_PLUGIN_DIR = "perplexity-saver";
 const REPO = path.resolve(__dirname, "..", "..");
 const VAULT_ID = "a1b2c3d4e5f60718";
@@ -218,7 +219,7 @@ function compileHiddenDesktopLauncher(root: string): string {
 	return exe;
 }
 
-export async function launchObsidian(options: { incrementalSearchRepo?: string; perplexitySaverRepo?: string; emacsTextEditorRepo?: string; steadyLinksRepo?: string } = {}): Promise<ObsidianRun> {
+export async function launchObsidian(options: { incrementalSearchRepo?: string; perplexitySaverRepo?: string; emacsTextEditorRepo?: string; steadyLinksRepo?: string; watchwordRepo?: string } = {}): Promise<ObsidianRun> {
 	const userConfigDir = realUserData();
 	const userConfig = userConfigDir ? path.join(userConfigDir, "obsidian.json") : null;
 	const userConfigHash = userConfig ? fileHash(userConfig) : null;
@@ -250,6 +251,11 @@ export async function launchObsidian(options: { incrementalSearchRepo?: string; 
 		fs.mkdirSync(pluginDir);
 		linkPluginFiles(pluginDir, options.steadyLinksRepo, undefined, ["main.js", "manifest.json"]);
 		fs.writeFileSync(path.join(pluginDir, "data.json"), JSON.stringify({ keepLinksSteady: true }));
+	}
+	if (options.watchwordRepo) {
+		const pluginDir = path.join(vault, ".obsidian", "plugins", WATCHWORD_PLUGIN_ID);
+		fs.mkdirSync(pluginDir);
+		linkPluginFiles(pluginDir, options.watchwordRepo, undefined, ["main.js", "manifest.json", "styles.css"]);
 	}
 	const saverPort = options.perplexitySaverRepo ? await freePort() : undefined;
 	if (options.perplexitySaverRepo && saverPort !== undefined) {
@@ -340,6 +346,12 @@ export async function launchObsidian(options: { incrementalSearchRepo?: string; 
 				await (window as any).app.plugins.enablePluginAndSave(id);
 			}, STEADY_LINKS_PLUGIN_ID);
 			await waitFor("Steady Links load", () => page.evaluate((id) => !!(window as any).app.plugins.plugins[id], STEADY_LINKS_PLUGIN_ID), 15_000);
+		}
+		if (options.watchwordRepo) {
+			await page.evaluate(async (id) => {
+				await (window as any).app.plugins.enablePluginAndSave(id);
+			}, WATCHWORD_PLUGIN_ID);
+			await waitFor("Watchword load", () => page.evaluate((id) => !!(window as any).app.plugins.plugins[id], WATCHWORD_PLUGIN_ID), 15_000);
 		}
 		if (saverPort !== undefined) {
 			await page.evaluate(async (id) => {

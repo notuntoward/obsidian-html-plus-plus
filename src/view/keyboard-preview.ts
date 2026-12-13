@@ -1,33 +1,27 @@
 import {
 	MarkdownView,
-	Platform,
 	TFile,
 	parseLinktext,
 	type App,
-	type HoverPopover,
 	type Plugin,
 } from "obsidian";
-import { EditorView } from "@codemirror/view";
 import { parseAnnotationSubpath } from "commons/links";
 import { addPreviewHeader, openPreviewTarget } from "./hover-preview";
-import { setTimeoutIn, type CancelTimer } from "commons/windows";
 import {
-	createHoverPopoverSession,
+	activeSourceView,
+	cursorAnchorElement,
+	openNativeHoverPreview,
 	registerKeyboardPeekProvider,
-	type HoverPopoverHandle,
 	type KeyboardPeekContext,
 	type KeyboardPeekSession,
 	type KeyboardPeekTarget,
+	type PreviewSession,
 } from "commons/keyboard-peek";
 
-const POLL_MS = 100;
-const KEEP_OPEN_ATTEMPTS = 20;
 const ANNOTATION_PRIORITY = -10;
 const MARKDOWN_FALLBACK_PRIORITY = 10;
 
 type LinkKind = "annotation" | "markdown";
-
-type KeepAlivePopover = HoverPopover & { setIsFocused?: (focused: boolean) => void };
 
 function resolveDestination(app: App, file: TFile, linktext: string): TFile | null {
 	const dest = app.metadataCache.getFirstLinkpathDest(parseLinktext(linktext).path, file.path);
@@ -75,31 +69,11 @@ function findLink(app: App, view: MarkdownView, kind: LinkKind): { key: string; 
 }
 
 function targetInView(context: KeyboardPeekContext, kind: LinkKind): { view: MarkdownView; key: string; linktext: string } | null {
-	const view = context.app.workspace.getActiveViewOfType(MarkdownView);
-	if (!view || view.getMode() !== "source") return null;
-	const doc = view.containerEl.ownerDocument;
-	if (doc.defaultView !== context.window) return null;
-	const active = doc.activeElement;
-	if (!active || typeof active.closest !== "function" || !active.closest(".cm-editor")) return null;
+	const view = activeSourceView(context, MarkdownView);
+	if (!view) return null;
 	const found = findLink(context.app, view, kind);
 	if (!found) return null;
 	return { view, ...found };
-}
-
-function resolveAnchorElement(view: MarkdownView): HTMLElement | null {
-	const content = view.contentEl.querySelector(".cm-content");
-	const cm = content ? EditorView.findFromDOM(content as HTMLElement) : null;
-	if (!cm) return null;
-	const offset = view.editor.posToOffset(view.editor.getCursor());
-	try {
-		const { node } = cm.domAtPos(offset);
-		const el: HTMLElement | null = node.nodeType === 1 ? (node as Element) as HTMLElement : node.parentElement;
-		if (!el) return null;
-		const anchor = el.closest("a, [data-href], .cm-link, .cm-hmd-internal-link");
-		return (anchor as HTMLElement | null) ?? el;
-	} catch {
-		return null;
-	}
 }
 
 function openPeek(context: KeyboardPeekContext, kind: LinkKind, target: KeyboardPeekTarget): KeyboardPeekSession | null {
@@ -118,73 +92,15 @@ function openPeek(context: KeyboardPeekContext, kind: LinkKind, target: Keyboard
 	const openTarget = dest
 		? (newLeaf: boolean) => openPreviewTarget(app, dest, subpath, win, { newLeaf, sourceLeaf })
 		: null;
-	const targetEl = resolveAnchorElement(view);
+	const targetEl = cursorAnchorElement(view);
 	if (!targetEl) return null;
-	const mac = Platform.isMacOS;
-	const event = new win.MouseEvent("mouseover", {
-		bubbles: true,
-		ctrlKey: !mac,
-		metaKey: mac,
-	});
-	let popover: KeepAlivePopover | null = null;
-	let session: ReturnType<typeof createHoverPopoverSession> | null = null;
-	let cancelPoll: CancelTimer = () => {};
-	const pollForPopover = (attempt: number): void => {
-		const currentPopover: KeepAlivePopover | null = view.hoverPopover;
-		if (currentPopover) {
-			popover = currentPopover;
-			if (kind === "markdown" && dest) {
-				const embed = currentPopover.hoverEl.querySelector<HTMLElement>(".markdown-embed");
-				if (embed && !embed.querySelector(".hpp-preview-title")) {
-					addPreviewHeader(embed, dest.path, () => {
-						if (session) session.open(true);
-						else void openPreviewTarget(app, dest, subpath, win);
-					});
-				}
-			}
-			try {
-				currentPopover.setIsFocused?.(true);
-			} catch {
-				// The popover may vanish on its own; the session hides it defensively.
-			}
-			return;
-		}
-		if (attempt < KEEP_OPEN_ATTEMPTS) {
-			cancelPoll = setTimeoutIn(win, () => pollForPopover(attempt + 1), POLL_MS);
-		}
-	};
-	setTimeoutIn(win, () => pollForPopover(0), 0);
-	app.workspace.trigger("hover-link", {
-		event,
-		source: "preview",
-		hoverParent: view,
-		targetEl,
-		linktext: current.linktext,
-		sourcePath: view.file?.path ?? "",
-	});
-	const handle: HoverPopoverHandle = {
-		getElement: () => (popover && popover.hoverEl.isConnected ? popover.hoverEl : null),
-		hide: () => {
-			cancelPoll();
-			const currentPopover: KeepAlivePopover | null = popover ?? view.hoverPopover;
-			popover = null;
-			if (!currentPopover) return;
-			try {
-				currentPopover.setIsFocused?.(false);
-			} catch {
-				// The popover may already be gone.
-			}
-			try {
-				(currentPopover as unknown as { hide?: () => void }).hide?.();
-			} catch {
-				// The popover may already be gone.
-			}
-		},
-	};
-	session = createHoverPopoverSession({
+	let session: PreviewSession | null = null;
+	session = openNativeHoverPreview({
 		app,
-		owner: win,
-		popover: handle,
+		view,
+		win,
+		linktext: current.linktext,
+		targetEl,
 		openTarget: openTarget ?? undefined,
 		surface: kind === "annotation"
 			? (popoverEl) => popoverEl.querySelector<HTMLIFrameElement>("iframe.hpp-html-preview-frame") ?? undefined
@@ -195,6 +111,17 @@ function openPeek(context: KeyboardPeekContext, kind: LinkKind, target: Keyboard
 			const before = header.querySelector(".hpp-preview-open");
 			return { parent: header, before };
 		},
+		onPopover: kind === "markdown" && dest
+			? (popover) => {
+				const embed = popover.hoverEl.querySelector<HTMLElement>(".markdown-embed");
+				if (embed && !embed.querySelector(".hpp-preview-title")) {
+					addPreviewHeader(embed, dest.path, () => {
+						if (session) session.open(true);
+						else void openPreviewTarget(app, dest, subpath, win);
+					});
+				}
+			}
+			: undefined,
 	});
 	return session;
 }

@@ -107,8 +107,9 @@ test("html preview: Ctrl+Enter pins, Ctrl+N/P scroll inside the snapshot, Ctrl+G
 	}
 });
 
-test("markdown preview: Ctrl+Enter pins, Ctrl+N scrolls the note, the Emacs editor does not move, Ctrl+G dismisses", async () => {
-	const run = await launchObsidian({ emacsTextEditorRepo: EMACS_REPO });
+for (const steady of [false, true]) {
+test(`markdown preview${steady ? " (Steady Links provider)" : ""}: Ctrl+Enter pins, Ctrl+N scrolls the note, the Emacs editor does not move, Ctrl+G dismisses`, async () => {
+	const run = await launchObsidian(steady ? { emacsTextEditorRepo: EMACS_REPO, steadyLinksRepo: STEADY_LINKS_REPO } : { emacsTextEditorRepo: EMACS_REPO });
 	try {
 		const page = run.page;
 		await openNoteAtText(page, "KeyboardMd.md", "[[Long Target]]", 4);
@@ -129,15 +130,18 @@ test("markdown preview: Ctrl+Enter pins, Ctrl+N scrolls the note, the Emacs edit
 			const pop = document.querySelector(".popover.hover-popover");
 			return pop ? document.activeElement !== document.body && pop.contains(document.activeElement) : false;
 		})).toBe(true);
-		// Markdown previews get the same header as HTML previews: path, pill, open button.
-		const header = popover.locator(".hpp-preview-title");
-		await expect(header).toBeVisible();
-		await expect(header).toContainText("Long Target.md");
-		const hint = header.locator(".commons-peek-hint");
+		// HTML++'s markdown previews get its header (path, pill, open button); Steady Links' own preview has none and shows the pill on the popover root.
+		const hint = steady
+			? popover.locator(":scope > .commons-peek-hint")
+			: popover.locator(".hpp-preview-title .commons-peek-hint");
+		if (!steady) {
+			const header = popover.locator(".hpp-preview-title");
+			await expect(header).toBeVisible();
+			await expect(header).toContainText("Long Target.md");
+		}
 		await expect(hint).toBeVisible();
 		await expect(hint.locator("svg.svg-icon")).toHaveCount(2);
 		await expect(hint).toContainText("Esc");
-		expect(await hint.boundingBox()).toMatchObject({ width: expect.any(Number) });
 		expect((await hint.boundingBox())!.width).toBeLessThan(160);
 
 		const scrollTop = () => page.evaluate(() => {
@@ -161,6 +165,7 @@ test("markdown preview: Ctrl+Enter pins, Ctrl+N scrolls the note, the Emacs edit
 		await run.close();
 	}
 });
+}
 
 test("pop-out: Ctrl+Enter pins the html preview, arrows scroll the iframe, Ctrl+G dismisses", async () => {
 	const run = await launchObsidian({ emacsTextEditorRepo: EMACS_REPO });
