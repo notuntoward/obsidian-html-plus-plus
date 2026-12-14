@@ -192,7 +192,7 @@ export async function renderHtmlHoverPreview(
 	const html = createSandboxedDocumentHtml(source, file.path, win.DOMParser, (path) => {
 		const resource = app.vault.getAbstractFileByPath(path);
 		return resource instanceof TFile ? app.vault.getResourcePath(resource) : null;
-	});
+	}, undefined, { snapshotPreview: true });
 	if (html === null) {
 		new Notice("HTML++ cannot preview self-extracting SingleFile archives.");
 		return;

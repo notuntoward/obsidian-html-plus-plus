@@ -44,6 +44,20 @@ function resolveRelativeUrl(
 	return resourcePath ? `${resourcePath}${url.search}${url.hash}` : null;
 }
 
+export interface SandboxedDocumentOptions {
+	/** Drop scripts and frame sources that the sandbox already blocks, so the preview logs no blocked-content errors. Layout is unchanged; the source HTML is never modified. */
+	snapshotPreview?: boolean;
+}
+
+function detachBlockedContent(root: ParentNode): void {
+	root.querySelectorAll("script").forEach((script) => script.remove());
+	root.querySelectorAll("iframe").forEach((frame) => {
+		frame.removeAttribute("src");
+		frame.removeAttribute("srcdoc");
+	});
+	root.querySelectorAll<HTMLTemplateElement>("template").forEach((template) => detachBlockedContent(template.content));
+}
+
 /** Create a display-only, scriptless document; the source HTML is never modified. */
 export function createSandboxedDocumentHtml(
 	source: string,
@@ -51,10 +65,12 @@ export function createSandboxedDocumentHtml(
 	Parser: DomParserConstructor,
 	resolveResourcePath: ResourcePathResolver,
 	noteStyle?: string,
+	options: SandboxedDocumentOptions = {},
 ): string | null {
 	const parsed = new Parser().parseFromString(source, "text/html");
 	if (parsed.documentElement.hasAttribute("data-sfz")) return null;
 	hideObscuringImagePlaceholders(parsed);
+	if (options.snapshotPreview) detachBlockedContent(parsed);
 
 	if (noteStyle) {
 		// Style notes inside their declarative shadow roots so the first paint never shows SingleFile's look.

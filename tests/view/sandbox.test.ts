@@ -112,6 +112,27 @@ describe("HTML++ sandbox document preparation", () => {
 		expect(() => patchNewHighlight(source, range, "blue")).not.toThrow();
 	});
 
+	it("keeps scripts in the editable document but drops blocked content from snapshot previews", () => {
+		const source = '<html><body><p>Body text</p><script>run()</script>' +
+			'<iframe src="https://www.googletagmanager.com/ns.html?id=GTM" width="200" height="100"></iframe>' +
+			'<iframe srcdoc="<p>inner</p>"></iframe>' +
+			'<template><script>deferred()</script></template>' +
+			'<img src="./page_files/photo.png"></body></html>';
+		const editable = new DOMParser().parseFromString(createSandboxedDocumentHtml(source, "page.html", window.DOMParser, () => "app://local/photo.png") ?? "", "text/html");
+		const preview = new DOMParser().parseFromString(createSandboxedDocumentHtml(source, "page.html", window.DOMParser, () => "app://local/photo.png", undefined, { snapshotPreview: true }) ?? "", "text/html");
+
+		const scriptCount = (doc: Document): number =>
+			doc.querySelectorAll("script").length + (doc.querySelector("template")?.content.querySelectorAll("script").length ?? 0);
+		expect(scriptCount(editable)).toBe(2);
+		expect(scriptCount(preview)).toBe(0);
+		expect(Array.from(preview.querySelectorAll("iframe"), (frame) => frame.hasAttribute("src") || frame.hasAttribute("srcdoc"))).toEqual([false, false]);
+		expect(Array.from(preview.querySelectorAll("iframe"), (frame) => `${frame.getAttribute("width")}x${frame.getAttribute("height")}`)).toEqual(["200x100", "nullxnull"]);
+		expect(preview.body.textContent).toContain("Body text");
+		expect(preview.querySelector("img")?.getAttribute("src")).toBe("app://local/photo.png");
+		expect(editable.querySelector<HTMLMetaElement>('meta[http-equiv="Content-Security-Policy"]')?.content)
+			.toBe(preview.querySelector<HTMLMetaElement>('meta[http-equiv="Content-Security-Policy"]')?.content);
+	});
+
 	it("removes only the overlay bytes from captured HTML", () => {
 		const overlay = '<img class="hide-when-no-script" aria-label="image unavailable">';
 		const source = `<!-- Saved header -->\n<html><body>🎨<div>${overlay}<img src="data:image/webp;base64,AAAA"></div><p>unchanged</p></body></html>`;

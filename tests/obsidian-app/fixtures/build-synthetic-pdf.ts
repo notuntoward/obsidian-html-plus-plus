@@ -1,0 +1,64 @@
+// Builds a small, deterministic PDF with a real text layer, so disposable specs
+// can link to PDF text without committing binary fixtures.
+
+interface PageLine {
+	text: string;
+	size: number;
+	x: number;
+	y: number;
+}
+
+interface PageRect {
+	rect: [number, number, number, number];
+	color?: [number, number, number];
+}
+
+/** Minimal PDF with Helvetica text and optional rectangles; `pages` is one array of lines per page. */
+export function buildSyntheticPdf(pages: PageLine[][], annotations: Partial<Record<number, PageRect[]>> = {}, background?: [number, number, number]): Buffer {
+	const objects: string[] = [];
+	const add = (body: string): number => {
+		objects.push(body);
+		return objects.length;
+	};
+	const reserve = (): number => add("");
+	const catalog = reserve();
+	const pagesObj = reserve();
+	const font = add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+	const pageIds = pages.map((lines, index) => {
+		const text = lines.map((line) => `BT /F1 ${line.size} Tf 1 0 0 1 ${line.x} ${line.y} Tm (${line.text.replace(/[\\()]/g, "\\$&")}) Tj ET`).join("\n");
+		// A page background makes the crop self-identifying even where no annotation covers it.
+		const content = (background ? `${background.join(" ")} rg 0 0 595 842 re f\n` : "") + text;
+		const contents = add(`<< /Length ${Buffer.byteLength(content, "latin1")} >>\nstream\n${content}\nendstream`);
+		const rects = annotations[index + 1] ?? [];
+		const annots = rects.length
+			? " /Annots [" + rects.map(({ rect, color = [1, 1, 0] }) =>
+				add(`<< /Type /Annot /Subtype /Square /Rect [${rect.join(" ")}] /C [${color.join(" ")}] /CA 0.5 /F 4 >>`) + " 0 R",
+			).join(" ") + "]"
+			: "";
+		return add(`<< /Type /Page /Parent ${pagesObj} 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 ${font} 0 R >> >> /Contents ${contents} 0 R${annots} >>`);
+	});
+	objects[catalog - 1] = `<< /Type /Catalog /Pages ${pagesObj} 0 R >>`;
+	objects[pagesObj - 1] = `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pageIds.length} >>`;
+	let out = "%PDF-1.4\n";
+	const offsets: number[] = [];
+	objects.forEach((body, index) => {
+		offsets.push(Buffer.byteLength(out, "latin1"));
+		out += `${index + 1} 0 obj\n${body}\nendobj\n`;
+	});
+	const xref = Buffer.byteLength(out, "latin1");
+	out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+	out += offsets.map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("");
+	out += `trailer\n<< /Size ${objects.length + 1} /Root ${catalog} 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+	return Buffer.from(out, "latin1");
+}
+
+/** Three pages of uppercase text on a light-red page; page 2 carries a yellow Square annotation and a numbered highlight line. */
+export function samplePdf(): { pdf: Buffer; highlight: PageRect; highlightText: string } {
+	const pages: PageLine[][] = [1, 2, 3].map((page) => [
+		{ text: `SYNTHETIC PAGE ${page}`, size: 28, x: 72, y: 760 },
+		{ text: `Page ${page} of the disposable keyboard-peek fixture.`, size: 14, x: 72, y: 700 },
+	]);
+	pages[1].push({ text: "HIGHLIGHTED SENTENCE IN THE SECOND PAGE", size: 18, x: 72, y: 640 });
+	const highlight: PageRect = { rect: [60, 180, 540, 420], color: [1, 1, 0] };
+	return { pdf: buildSyntheticPdf(pages, { 2: [highlight] }, [1, 0.8, 0.8]), highlight, highlightText: "HIGHLIGHTED SENTENCE" };
+}

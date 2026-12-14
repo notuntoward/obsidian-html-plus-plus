@@ -19,6 +19,7 @@ const SAVER_PLUGIN_ID = "perplexity-saver";
 const EMACS_PLUGIN_ID = "emacs-text-editor";
 const STEADY_LINKS_PLUGIN_ID = "steady-links";
 const WATCHWORD_PLUGIN_ID = "watchword";
+const PDF_PLUS_PLUGIN_ID = "pdf-plus";
 const SAVER_PLUGIN_DIR = "perplexity-saver";
 const REPO = path.resolve(__dirname, "..", "..");
 const VAULT_ID = "a1b2c3d4e5f60718";
@@ -26,11 +27,29 @@ const VAULT_ID = "a1b2c3d4e5f60718";
 // frame's scripts were blocked, which HTML++ does on purpose (sandboxed iframe).
 const IGNORED_CONSOLE_ERRORS = /ResizeObserver loop|Blocked script execution in 'about:srcdoc'/;
 
+export interface PinnedRelease {
+	repo: string;
+	version: string;
+}
+
+export interface PdfPlusOptions {
+	/** Official GitHub release download URL for the PDF++ manifest.json asset. */
+	release: PinnedRelease;
+	/** Enables PDF++ in the disposable vault and applies this setting on load. */
+	hoverPDFLinkToOpen: boolean;
+}
+
+export interface PinnedReleases {
+	/** Official GitHub release assets are copied into the temp folder, then linked into the vault. */
+	pdfPlusRelease: PinnedRelease;
+}
+
 export interface ObsidianRun {
 	page: Page;
 	vault: string;
 	linkMode: string;
 	saverPort?: number;
+	releases?: PinnedReleases;
 	errors: string[];
 	close(): Promise<void>;
 }
@@ -164,6 +183,39 @@ function reportFileChanges(root: string, before: Map<string, string>): void {
 	console.warn(`[obsidian-app] REPORT ONLY: ${changed.length} file(s) in ${root} changed during the run (possibly by your own Obsidian or sync):\n  ${changed.slice(0, 20).join("\n  ")}${changed.length > 20 ? "\n  ..." : ""}`);
 }
 
+// Copies a pinned official GitHub release into a temp folder, so the disposable
+// vault never loads whatever branch the sibling checkout happens to be on.
+async function preparePinnedRelease(manifestUrl: PinnedRelease, version: string): Promise<PinnedRelease> {
+	const match = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/releases\/download\/([^/]+)\/(.+)$/.exec(manifestUrl.repo);
+	if (!match) throw new Error(`Pinned release must be a GitHub release download URL: ${manifestUrl.repo}`);
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "hpp-release-"));
+	assertInsideTemp(root);
+	let asset = "";
+	let url = manifestUrl.repo;
+	for (;;) {
+		const response = await fetch(url);
+		const location = response.headers.get("location");
+		if (response.status >= 300 && response.status < 400 && location) {
+			url = new URL(location, url).toString();
+			continue;
+		}
+		if (!response.ok) throw new Error(`Could not download ${url}: HTTP ${response.status}`);
+		asset = await response.text();
+		break;
+	}
+	const parsedAsset = JSON.parse(asset) as { version?: unknown };
+	if (typeof parsedAsset.version !== "string") throw new Error(`Pinned manifest for ${version} has no version field`);
+	if (parsedAsset.version !== version) throw new Error(`Pinned manifest is version ${parsedAsset.version}, expected ${version}`);
+	fs.writeFileSync(path.join(root, "manifest.json"), asset);
+	for (const name of ["main.js", "styles.css"]) {
+		const response = await fetch(url.replace(/manifest\.json(?=([?#].*)?$)/, name));
+		if (!response.ok) throw new Error(`Could not download ${name} for ${version}: HTTP ${response.status}`);
+		fs.writeFileSync(path.join(root, name), Buffer.from(await response.arrayBuffer()));
+	}
+	fs.writeFileSync(path.join(root, "PINNED-RELEASE.txt"), `${match[1]}/${match[2]} ${match[3]}\n`);
+	return { repo: root, version };
+}
+
 async function freePort(): Promise<number> {
 	return new Promise((resolve, reject) => {
 		const server = createServer();
@@ -219,7 +271,7 @@ function compileHiddenDesktopLauncher(root: string): string {
 	return exe;
 }
 
-export async function launchObsidian(options: { incrementalSearchRepo?: string; perplexitySaverRepo?: string; emacsTextEditorRepo?: string; steadyLinksRepo?: string; watchwordRepo?: string } = {}): Promise<ObsidianRun> {
+export async function launchObsidian(options: { incrementalSearchRepo?: string; perplexitySaverRepo?: string; emacsTextEditorRepo?: string; steadyLinksRepo?: string; watchwordRepo?: string; pdfPlus?: PdfPlusOptions } = {}): Promise<ObsidianRun> {
 	const userConfigDir = realUserData();
 	const userConfig = userConfigDir ? path.join(userConfigDir, "obsidian.json") : null;
 	const userConfigHash = userConfig ? fileHash(userConfig) : null;
@@ -256,6 +308,13 @@ export async function launchObsidian(options: { incrementalSearchRepo?: string; 
 		const pluginDir = path.join(vault, ".obsidian", "plugins", WATCHWORD_PLUGIN_ID);
 		fs.mkdirSync(pluginDir);
 		linkPluginFiles(pluginDir, options.watchwordRepo, undefined, ["main.js", "manifest.json", "styles.css"]);
+	}
+	const releases: PinnedReleases | undefined = options.pdfPlus ? { pdfPlusRelease: await preparePinnedRelease(options.pdfPlus.release, options.pdfPlus.release.version) } : undefined;
+	if (releases) {
+		const pluginDir = path.join(vault, ".obsidian", "plugins", PDF_PLUS_PLUGIN_ID);
+		fs.mkdirSync(pluginDir);
+		linkPluginFiles(pluginDir, releases.pdfPlusRelease.repo, undefined, ["main.js", "manifest.json", "styles.css"]);
+		fs.writeFileSync(path.join(pluginDir, "data.json"), JSON.stringify({ hoverPDFLinkToOpen: options.pdfPlus!.hoverPDFLinkToOpen }));
 	}
 	const saverPort = options.perplexitySaverRepo ? await freePort() : undefined;
 	if (options.perplexitySaverRepo && saverPort !== undefined) {
@@ -353,6 +412,12 @@ export async function launchObsidian(options: { incrementalSearchRepo?: string; 
 			}, WATCHWORD_PLUGIN_ID);
 			await waitFor("Watchword load", () => page.evaluate((id) => !!(window as any).app.plugins.plugins[id], WATCHWORD_PLUGIN_ID), 15_000);
 		}
+		if (options.pdfPlus) {
+			await page.evaluate(async (id) => {
+				await (window as any).app.plugins.enablePluginAndSave(id);
+			}, PDF_PLUS_PLUGIN_ID);
+			await waitFor("PDF++ load", () => page.evaluate((id) => !!(window as any).app.plugins.plugins[id], PDF_PLUS_PLUGIN_ID), 15_000);
+		}
 		if (saverPort !== undefined) {
 			await page.evaluate(async (id) => {
 				const plugins = (window as any).app.plugins;
@@ -364,7 +429,7 @@ export async function launchObsidian(options: { incrementalSearchRepo?: string; 
 				return response?.ok ? true : null;
 			}, 15_000);
 		}
-		return { page, vault, linkMode, ...(saverPort === undefined ? {} : { saverPort }), errors, close };
+		return { page, vault, linkMode, ...(saverPort === undefined ? {} : { saverPort }), ...(releases ? { releases } : {}), errors, close };
 	} catch (error) {
 		await close().catch(() => undefined);
 		throw error;
