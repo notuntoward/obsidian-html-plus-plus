@@ -271,7 +271,7 @@ function compileHiddenDesktopLauncher(root: string): string {
 	return exe;
 }
 
-export async function launchObsidian(options: { incrementalSearchRepo?: string; perplexitySaverRepo?: string; emacsTextEditorRepo?: string; steadyLinksRepo?: string; watchwordRepo?: string; pdfPlus?: PdfPlusOptions } = {}): Promise<ObsidianRun> {
+export async function launchObsidian(options: { incrementalSearchRepo?: string; perplexitySaverRepo?: string; emacsTextEditorRepo?: string; steadyLinksRepo?: string; steadyLinksSettings?: Record<string, unknown>; watchwordRepo?: string; pdfPlus?: PdfPlusOptions } = {}): Promise<ObsidianRun> {
 	const userConfigDir = realUserData();
 	const userConfig = userConfigDir ? path.join(userConfigDir, "obsidian.json") : null;
 	const userConfigHash = userConfig ? fileHash(userConfig) : null;
@@ -302,7 +302,7 @@ export async function launchObsidian(options: { incrementalSearchRepo?: string; 
 		const pluginDir = path.join(vault, ".obsidian", "plugins", STEADY_LINKS_PLUGIN_ID);
 		fs.mkdirSync(pluginDir);
 		linkPluginFiles(pluginDir, options.steadyLinksRepo, undefined, ["main.js", "manifest.json"]);
-		fs.writeFileSync(path.join(pluginDir, "data.json"), JSON.stringify({ keepLinksSteady: true }));
+		fs.writeFileSync(path.join(pluginDir, "data.json"), JSON.stringify({ keepLinksSteady: true, ...(options.steadyLinksSettings ?? {}) }));
 	}
 	if (options.watchwordRepo) {
 		const pluginDir = path.join(vault, ".obsidian", "plugins", WATCHWORD_PLUGIN_ID);
