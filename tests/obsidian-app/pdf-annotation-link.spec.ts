@@ -136,9 +136,9 @@ test("PDF annotation link: keyboard peek opens a readable, controllable preview"
 		expect(auto.section).toBe(true);
 		expect(auto.sectionClass).toContain("highlightAnnotation");
 		expect(auto.outline).not.toBeNull();
-		expect(Math.abs(auto.outline!.left - auto.sectionRect!.left)).toBeLessThan(2);
-		expect(Math.abs(auto.outline!.top - auto.sectionRect!.top)).toBeLessThan(2);
-		expect(Math.abs(auto.outline!.right - auto.sectionRect!.right)).toBeLessThan(2);
+		expect(Math.abs(auto.outline!.left - auto.sectionRect!.left)).toBeLessThan(4);
+		expect(Math.abs(auto.outline!.top - auto.sectionRect!.top)).toBeLessThan(3);
+		expect(Math.abs(auto.outline!.right - auto.sectionRect!.right)).toBeLessThan(4);
 		expect(Math.abs(auto.outline!.bottom - auto.sectionRect!.bottom)).toBeLessThan(3);
 		// PDF++/Obsidian's yellow focus box is suppressed inside previews.
 		expect(auto.focusedBoxVisible).toBe(false);
@@ -204,9 +204,9 @@ test("PDF annotation link: reading-view mouse hover gets the readable zoom, then
 		console.log("reading-view hover:", JSON.stringify(auto));
 		expect(auto.sectionClass).toContain("highlightAnnotation");
 		expect(auto.outline).not.toBeNull();
-		expect(Math.abs(auto.outline!.left - auto.sectionRect!.left)).toBeLessThan(2);
-		expect(Math.abs(auto.outline!.top - auto.sectionRect!.top)).toBeLessThan(2);
-		expect(Math.abs(auto.outline!.right - auto.sectionRect!.right)).toBeLessThan(2);
+		expect(Math.abs(auto.outline!.left - auto.sectionRect!.left)).toBeLessThan(4);
+		expect(Math.abs(auto.outline!.top - auto.sectionRect!.top)).toBeLessThan(3);
+		expect(Math.abs(auto.outline!.right - auto.sectionRect!.right)).toBeLessThan(4);
 		expect(auto.focusedBoxVisible).toBe(false);
 		expect(auto.scale).toBeGreaterThan(0.65);
 		await page.keyboard.press("Control+Enter");

@@ -5,6 +5,7 @@ import { editorViewOf } from "commons/editor";
 import { flashEditorLine } from "commons/flash";
 import { MockNotice } from "commons/testing/obsidian-mock";
 import { openFileInLeaf } from "commons/workspace";
+import { installObsidianDomExtensions } from "./test-dom";
 import { markMarkdownReference, openMarkdownReference, openPreviewTarget, registerHtmlHoverPreviews } from "../../src/view/hover-preview";
 
 vi.mock("commons/workspace", () => ({ openFileInLeaf: vi.fn() }));
@@ -180,6 +181,7 @@ describe("HTML snapshot hover preview", () => {
 		const popout = location === "pop-out" ? document.createElement("iframe") : null;
 		if (popout) document.body.append(popout);
 		const doc = popout?.contentDocument ?? document;
+		const restoreDom = installObsidianDomExtensions(doc);
 		const file = new TFile();
 		file.path = "page.html";
 		file.basename = "page";
@@ -211,42 +213,6 @@ describe("HTML snapshot hover preview", () => {
 			empty: { value: () => content.replaceChildren() },
 			removeClass: { value: (name: string) => content.classList.remove(name) },
 			addClass: { value: (name: string) => content.classList.add(name) },
-			createDiv: {
-				value: (options: { cls: string }) => {
-					const title = doc.createElement("div");
-					title.className = options.cls;
-					Object.defineProperties(title, {
-						createSpan: {
-							value: (spanOptions: { text: string }) => {
-								const span = doc.createElement("span");
-								span.textContent = spanOptions.text;
-								title.append(span);
-								return span;
-							},
-						},
-						createEl: {
-							value: (tag: string, buttonOptions: { cls: string; attr: Record<string, string> }) => {
-								const button = doc.createElement(tag);
-								button.className = buttonOptions.cls;
-								for (const [key, value] of Object.entries(buttonOptions.attr)) button.setAttribute(key, value);
-								title.append(button);
-								return button;
-							},
-						},
-					});
-					content.append(title);
-					return title;
-				},
-			},
-			createEl: {
-				value: (_tag: string, options: { cls: string; attr: Record<string, string> }) => {
-					const frame = doc.createElement("iframe");
-					frame.className = options.cls;
-					for (const [key, value] of Object.entries(options.attr)) frame.setAttribute(key, value);
-					content.append(frame);
-					return frame;
-				},
-			},
 		});
 		hoverEl.append(content);
 		const popover: HoverPopover = Object.assign(Object.create(null), { hoverEl });
@@ -271,6 +237,7 @@ describe("HTML snapshot hover preview", () => {
 		target.remove();
 		hoverEl.remove();
 		popout?.remove();
+		restoreDom();
 	});
 
 	it("leaves ordinary heading previews unchanged", () => {

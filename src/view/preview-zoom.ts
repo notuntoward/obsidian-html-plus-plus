@@ -1,5 +1,6 @@
 import { matchLineRects, installOutlineStyles, mergeLineBoxes } from "commons/search";
 import { centerScrollRect } from "commons/geometry";
+import { elementsXHeightRatio, perceivedFontPx } from "commons/keyboard-peek";
 import {
 	computePreviewScale,
 	PREVIEW_CONTEXT_HIGHLIGHT_STRENGTH,
@@ -58,6 +59,8 @@ export interface HtmlPreviewController {
 export interface HtmlPreviewOptions {
 	autoReadable: boolean;
 	minReadablePx: number;
+	/** Note font x-height ratio; perceived-size matching falls back to CSS px when absent. */
+	noteXHeightRatio?: number | null;
 	highlightElements?: readonly HTMLElement[];
 }
 
@@ -81,19 +84,24 @@ function textParents(range: Range): HTMLElement[] {
 }
 
 /**
- * Rendered font size of the target text. CSS zoom on the root changes layout
- * but not computed font sizes in this engine, so the applied zoom is part of
- * the measurement rather than assumed to be included.
+ * Rendered font size of the target text, corrected for perceived size: fonts
+ * with a small x-height (e.g. LaTeX faces in saved pages) are scaled up so
+ * their lowercase glyphs match the note font instead of its nominal size.
+ * CSS zoom on the root changes layout but not computed font sizes in this
+ * engine, so the applied zoom is part of the measurement rather than assumed
+ * to be included.
  */
-function renderedFontPx(range: Range, zoomPercent: number): number | null {
+function renderedFontPx(range: Range, zoomPercent: number, noteRatio: number | null): number | null {
 	const win = range.commonAncestorContainer.ownerDocument?.defaultView;
 	if (!win) return null;
-	const sizes = textParents(range)
+	const parents = textParents(range);
+	const sizes = parents
 		.map((element) => Number.parseFloat(win.getComputedStyle(element).fontSize))
 		.filter((size) => Number.isFinite(size) && size > 0)
 		.sort((a, b) => a - b);
 	if (!sizes.length) return null;
-	return (sizes[Math.floor(sizes.length / 2)] ?? 0) * (zoomPercent / 100);
+	const median = (sizes[Math.floor(sizes.length / 2)] ?? 0) * (zoomPercent / 100);
+	return perceivedFontPx(median, elementsXHeightRatio(parents), noteRatio);
 }
 
 export function createHtmlPreviewController(
@@ -158,13 +166,13 @@ export function createHtmlPreviewController(
 		const wanted = Math.min(...boxes.map((line) => line.top));
 		const reference = { left: bodyRect.left, top: wanted, right: bodyRect.left + 1, bottom: wanted + 1, width: 1, height: 1 };
 		focus ??= createPreviewFocus(doc.documentElement);
-		focus.paint(boxes, { underline: true, coordinateScale: percent / 100, target: body, targetRect: toRect(reference) });
+		focus.paint(boxes, { coordinateScale: percent / 100, target: body, targetRect: toRect(reference) });
 		const path = focus.element?.querySelector("path")?.getBoundingClientRect();
 		if (path && Math.abs(path.top - wanted) > 0.5) {
 			const nudge = wanted - path.top;
 			reference.top = wanted + nudge;
 			reference.bottom = wanted + nudge + 1;
-			focus.paint(boxes, { underline: true, coordinateScale: percent / 100, target: body, targetRect: toRect(reference) });
+			focus.paint(boxes, { coordinateScale: percent / 100, target: body, targetRect: toRect(reference) });
 		}
 	}
 
@@ -220,7 +228,7 @@ export function createHtmlPreviewController(
 
 	function autoScale(): void {
 		const current = percent;
-		const font = renderedFontPx(range, current);
+		const font = renderedFontPx(range, current, options.noteXHeightRatio ?? null);
 		if (!font) {
 			basePercent = current;
 			render(true);

@@ -3,7 +3,7 @@ import { MarkdownView, Notice, TFile, parseLinktext, setIcon, type App, type Eve
 import { editorViewOf } from "commons/editor";
 import { flashEditorLine, LINE_FLASH_DEFAULT_PROFILE } from "commons/flash";
 import { parseAnnotationSubpath } from "commons/links";
-import { minReadablePreviewPx, type PreviewControls } from "commons/keyboard-peek";
+import { minReadablePreviewPx, noteXHeightRatio, type PreviewControls } from "commons/keyboard-peek";
 import { requestFrameIn, setTimeoutIn } from "commons/windows";
 import { openFileInLeaf } from "commons/workspace";
 import { createDocumentTextIndex } from "./document-text";
@@ -232,6 +232,7 @@ export async function renderHtmlHoverPreview(
 			autoReadable,
 			highlightElements: target.highlightElements,
 			minReadablePx: minReadablePreviewPx(popover.hoverEl.ownerDocument, popover.hoverEl),
+			noteXHeightRatio: noteXHeightRatio(popover.hoverEl.ownerDocument, popover.hoverEl),
 		});
 		previewControls.set(popover.hoverEl, controller);
 	});

@@ -7,6 +7,7 @@ import * as workspace from "commons/workspace";
 import { annotationHistoryShortcut, forwardIframeKeydown, HtmlPlusPlusView } from "../../src/view/html-view";
 import { createDocumentTextIndex } from "../../src/view/document-text";
 import { resolveSubpathRange, targetHighlightColor } from "../../src/view/navigation";
+import { installObsidianDomExtensions } from "./test-dom";
 
 describe("HTML++ quote navigation", () => {
 	it("opens snapshot web links in the containing pop-out window", () => {
@@ -827,37 +828,30 @@ describe("HTML++ quote navigation", () => {
 		document.body.append(popout);
 		const popoutDoc = document.implementation.createHTMLDocument("pop-out");
 		Object.defineProperty(popoutDoc, "defaultView", { value: popout.contentWindow });
+		const restoreDom = installObsidianDomExtensions(popoutDoc);
 		const hoverEl = popoutDoc.createElement("div");
 		const content = popoutDoc.createElement("div");
 		hoverEl.append(content);
-		const title = popoutDoc.createElement("div");
-		const label = popoutDoc.createElement("span");
-		const button = popoutDoc.createElement("button");
-		Object.defineProperty(label, "createSpan", { value: () => popoutDoc.createElement("span") });
-		Object.defineProperties(title, {
-			createSpan: { value: () => label },
-			createEl: { value: () => button },
-		});
-		const createDiv = vi.fn(() => title);
 		Object.defineProperties(content, {
-			createDiv: { value: createDiv },
 			addClass: { value: (name: string) => content.classList.add(name) },
 		});
 		const popover: HoverPopover = Object.assign(Object.create(null), { hoverEl });
 		hoverParent.hoverPopover = popover;
-		expect(createDiv).toHaveBeenCalledWith({
-			cls: "hpp-preview-title",
-			prepend: true,
-		});
+		const header = content.querySelector(".hpp-preview-title");
+		expect(header).not.toBeNull();
+		expect(header?.querySelector(".hpp-preview-reference")?.textContent).toContain("Open highlight");
+		const button = header?.querySelector("button.hpp-preview-open") as HTMLButtonElement | null;
+		expect(button).not.toBeNull();
 		expect(view.leaf.hoverPopover).toBe(popover);
 		expect(event.doc === frameDoc).toBe(true);
 		expect(target.doc === frameDoc && target.win === window).toBe(true);
 		const openFile = vi.spyOn(workspace, "openFileInLeaf").mockResolvedValue(view.leaf);
-		button.click();
+		button!.click();
 		expect(openFile).toHaveBeenCalledWith(view.app, source, expect.objectContaining({
 			preferredWindow: popout.contentWindow,
 		}));
 		openFile.mockRestore();
+		restoreDom();
 		popout.remove();
 	});
 });

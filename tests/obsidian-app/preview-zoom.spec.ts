@@ -49,7 +49,7 @@ test("PDF highlight preview zooms to readable text, outlines the target, and own
 			font: span ? Number.parseFloat(getComputedStyle(span).fontSize) : null,
 			target: span?.getBoundingClientRect().toJSON() ?? null,
 			outline: outline?.getBoundingClientRect().toJSON() ?? null,
-			outlineStyle: outline ? { dash: getComputedStyle(outline).strokeDasharray, opacity: getComputedStyle(outline).strokeOpacity } : null,
+			outlineStyle: outline ? { dash: getComputedStyle(outline).strokeDasharray, stroke: getComputedStyle(outline).stroke } : null,
 			spotlight: !!pop?.querySelector(".page.commons-preview-spotlight-page"),
 			fadedOpacity: section ? getComputedStyle(section).opacity : null,
 			scrollLeft: container?.scrollLeft ?? null,
@@ -68,8 +68,8 @@ test("PDF highlight preview zooms to readable text, outlines the target, and own
 		expect(auto.font).toBeGreaterThanOrEqual(11);
 		expect(auto.outline).not.toBeNull();
 		expect(auto.target).not.toBeNull();
-		expect(Math.abs((auto.outline?.left ?? 0) - (auto.target?.left ?? 0))).toBeLessThan(2);
-		expect(Math.abs((auto.outline?.top ?? 0) - (auto.target?.top ?? 0))).toBeLessThan(2);
+		expect(Math.abs((auto.outline?.left ?? 0) - (auto.target?.left ?? 0))).toBeLessThan(4);
+		expect(Math.abs((auto.outline?.top ?? 0) - (auto.target?.top ?? 0))).toBeLessThan(4);
 
 		await page.keyboard.press("Control+Enter");
 		await page.keyboard.up("Control");
@@ -152,8 +152,8 @@ test("HTML highlight preview zooms to readable text, outlines the target, and ow
 		expect(auto.zoom).toBeGreaterThanOrEqual(140);
 		expect(auto.target).not.toBeNull();
 		expect(auto.outline).not.toBeNull();
-		expect(Math.abs((auto.outline?.left ?? 0) - (auto.target?.left ?? 0))).toBeLessThan(2);
-		expect(Math.abs((auto.outline?.top ?? 0) - (auto.target?.top ?? 0))).toBeLessThan(2);
+		expect(Math.abs((auto.outline?.left ?? 0) - (auto.target?.left ?? 0))).toBeLessThan(4);
+		expect(Math.abs((auto.outline?.top ?? 0) - (auto.target?.top ?? 0))).toBeLessThan(4);
 
 		await page.keyboard.press("Control+Enter");
 		await page.keyboard.up("Control");
@@ -240,7 +240,7 @@ test("readable HTML preview centers a far highlight even when no zoom is needed"
 				spotlight: !!doc?.documentElement.hasAttribute("data-commons-spotlight"),
 				targetPaint: pixel(target, false), targetOriginal: pixel(target, true),
 				otherPaint: pixel(other, false), otherOriginal: pixel(other, true),
-				outlineStyle: outlinePath ? { dash: getComputedStyle(outlinePath).strokeDasharray, opacity: getComputedStyle(outlinePath).strokeOpacity } : null,
+				outlineStyle: outlinePath ? { dash: getComputedStyle(outlinePath).strokeDasharray, stroke: getComputedStyle(outlinePath).stroke } : null,
 				scrollY: win?.scrollY ?? 0,
 				outline: !!doc?.querySelector('path.commons-target-outline'),
 				scroller: doc?.scrollingElement?.tagName ?? null,
@@ -251,7 +251,7 @@ test("readable HTML preview centers a far highlight even when no zoom is needed"
 		expect(view.zoom).toBe(100);
 		expect(view.outline).toBe(true);
 		expect(view.outlineStyle?.dash).toBe("none");
-		expect(view.outlineStyle?.opacity).toBe("0.62");
+		expect(view.outlineStyle?.stroke).toBe("rgba(23, 26, 33, 0.85)");
 		expect(view.spotlight).toBe(true);
 		expect(view.targetPaint).toEqual(view.targetOriginal);
 		expect(view.targetPaint?.[3]).toBeGreaterThan(0);
@@ -316,13 +316,13 @@ test("readable HTML preview outlines each wrapped line of a long highlight", asy
 			};
 		});
 		expect(info.lineCount).toBeGreaterThan(1);
-		// One joined outline for the wrapped target plus the underline below it.
-		expect((info.d.match(/M/g) ?? []).length).toBe(2);
+		// One joined outline for the wrapped target (no separate underline).
+		expect((info.d.match(/M/g) ?? []).length).toBe(1);
 		expect(info.outline).not.toBeNull();
-		// The painted outline hugs the glyph edges: first and last line fragments included.
-		expect(Math.abs((info.outline?.left ?? 0) - info.union.left)).toBeLessThan(2);
-		expect(Math.abs((info.outline?.right ?? 0) - info.union.right)).toBeLessThan(2);
-		expect(Math.abs((info.outline?.top ?? 0) - info.union.top)).toBeLessThan(2);
+		// The painted outline is padded around the glyph edges: first and last line fragments included.
+		expect(Math.abs((info.outline?.left ?? 0) - info.union.left)).toBeLessThan(4);
+		expect(Math.abs((info.outline?.right ?? 0) - info.union.right)).toBeLessThan(4);
+		expect(Math.abs((info.outline?.top ?? 0) - info.union.top)).toBeLessThan(3);
 		expect(Math.abs((info.outline?.bottom ?? 0) - info.union.bottom)).toBeLessThan(3);
 		await page.keyboard.up("Control");
 	} finally {
