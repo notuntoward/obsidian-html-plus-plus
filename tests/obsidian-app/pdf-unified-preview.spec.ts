@@ -154,10 +154,9 @@ async function pdfLeaves(page: Page): Promise<number> {
 	return page.evaluate(() => (window as any).app.workspace.getLeavesOfType("pdf").length);
 }
 
-test("rectangle link: the keyboard peek shows one unified preview that outlines and centers the region", async () => {
+test("rectangle link: the default keyboard peek shows one unified preview that outlines and centers the region", async () => {
 	const run = await launchObsidian({
 		steadyLinksRepo: STEADY_LINKS_REPO,
-		steadyLinksSettings: { unifiedPdfPreview: true },
 		pdfPlus: { release: PDF_PLUS, hoverPDFLinkToOpen: false },
 	});
 	const page = run.page;
@@ -231,8 +230,12 @@ test("rectangle link: the keyboard peek shows one unified preview that outlines 
 	}
 });
 
-test("rectangle link: the default keyboard peek keeps PDF++'s native cropped embed", async () => {
-	const run = await launchObsidian({ steadyLinksRepo: STEADY_LINKS_REPO, pdfPlus: { release: PDF_PLUS, hoverPDFLinkToOpen: false } });
+test("rectangle link: the unifiedPdfPreview opt-out keeps PDF++'s native cropped embed", async () => {
+	const run = await launchObsidian({
+		steadyLinksRepo: STEADY_LINKS_REPO,
+		steadyLinksSettings: { unifiedPdfPreview: false },
+		pdfPlus: { release: PDF_PLUS, hoverPDFLinkToOpen: false },
+	});
 	const page = run.page;
 	const note = "RectDefault.md";
 	try {
@@ -253,12 +256,12 @@ test("rectangle link: the default keyboard peek keeps PDF++'s native cropped emb
 				outline: !!pop?.querySelector("path.commons-target-outline"),
 			};
 		});
-		console.log("default rect peek:", JSON.stringify(state));
-		expect(state, "the default is unchanged: PDF++'s cropped image, no commons chrome").toEqual({
+		console.log("opt-out rect peek:", JSON.stringify(state));
+		expect(state, "the opt-out is unchanged: PDF++'s cropped image, no commons chrome").toEqual({
 			viewer: false, header: null, open: false, outline: false,
 		});
 		const trace = await hoverTrace(page);
-		expect(trace[0].linktext, "the default hover keeps the rectangle subpath").toContain("rect=");
+		expect(trace[0].linktext, "the opt-out hover keeps the rectangle subpath").toContain("rect=");
 		await page.keyboard.up("Control");
 	} finally {
 		await page.keyboard.up("Control").catch(() => undefined);
@@ -384,11 +387,11 @@ test("PDF++ existing-tab mode is not hijacked by the unified preview", async () 
 	}
 });
 
-for (const unified of [false, true]) {
+for (const unified of [true, false]) {
 	test(`stock Obsidian (no PDF++): the annotation preview stays visible, unified chrome=${unified}`, async () => {
 		const run = await launchObsidian({
 			steadyLinksRepo: STEADY_LINKS_REPO,
-			...(unified ? { steadyLinksSettings: { unifiedPdfPreview: true } } : {}),
+			...(unified ? {} : { steadyLinksSettings: { unifiedPdfPreview: false } }),
 		});
 		const page = run.page;
 		const note = `StockPeek${unified ? "Unified" : "Default"}.md`;
