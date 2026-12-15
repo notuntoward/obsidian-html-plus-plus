@@ -11,6 +11,8 @@ interface PageLine {
 interface PageRect {
 	rect: [number, number, number, number];
 	color?: [number, number, number];
+	/** QuadPoints for a /Highlight annotation; omit for a /Square annotation. */
+	quad?: [number, number, number, number, number, number, number, number];
 }
 
 /** Minimal PDF with Helvetica text and optional rectangles; `pages` is one array of lines per page. */
@@ -31,8 +33,10 @@ export function buildSyntheticPdf(pages: PageLine[][], annotations: Partial<Reco
 		const contents = add(`<< /Length ${Buffer.byteLength(content, "latin1")} >>\nstream\n${content}\nendstream`);
 		const rects = annotations[index + 1] ?? [];
 		const annots = rects.length
-			? " /Annots [" + rects.map(({ rect, color = [1, 1, 0] }) =>
-				add(`<< /Type /Annot /Subtype /Square /Rect [${rect.join(" ")}] /C [${color.join(" ")}] /CA 0.5 /F 4 >>`) + " 0 R",
+			? " /Annots [" + rects.map(({ rect, color = [1, 1, 0], quad }) =>
+				add(quad
+					? `<< /Type /Annot /Subtype /Highlight /Rect [${rect.join(" ")}] /QuadPoints [${quad.join(" ")}] /C [${color.join(" ")}] /CA 0.5 /F 4 >>`
+					: `<< /Type /Annot /Subtype /Square /Rect [${rect.join(" ")}] /C [${color.join(" ")}] /CA 0.5 /F 4 >>`) + " 0 R",
 			).join(" ") + "]"
 			: "";
 		return add(`<< /Type /Page /Parent ${pagesObj} 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 ${font} 0 R >> >> /Contents ${contents} 0 R${annots} >>`);
@@ -52,13 +56,21 @@ export function buildSyntheticPdf(pages: PageLine[][], annotations: Partial<Reco
 	return Buffer.from(out, "latin1");
 }
 
-/** Three pages of uppercase text on a light-red page; page 2 carries a yellow Square annotation and a numbered highlight line. */
-export function samplePdf(): { pdf: Buffer; highlight: PageRect; highlightText: string } {
+/** Three pages of uppercase text on a light-red page. Page 2 carries a broad yellow Square annotation plus a highlight over the highlighted text line, like a PDF++ text highlight. */
+export function samplePdf(): { pdf: Buffer; highlight: PageRect; textHighlight: PageRect; highlightText: string } {
 	const pages: PageLine[][] = [1, 2, 3].map((page) => [
 		{ text: `SYNTHETIC PAGE ${page}`, size: 28, x: 72, y: 760 },
 		{ text: `Page ${page} of the disposable keyboard-peek fixture.`, size: 14, x: 72, y: 700 },
 	]);
-	pages[1].push({ text: "HIGHLIGHTED SENTENCE IN THE SECOND PAGE", size: 18, x: 72, y: 640 });
+	pages[1].push({ text: "HIGHLIGHTED SENTENCE IN THE SECOND PAGE", size: 11, x: 72, y: 640 });
 	const highlight: PageRect = { rect: [60, 180, 540, 420], color: [1, 1, 0] };
-	return { pdf: buildSyntheticPdf(pages, { 2: [highlight] }, [1, 0.8, 0.8]), highlight, highlightText: "HIGHLIGHTED SENTENCE" };
+	// A text highlight over the HIGHLIGHTED line (baseline 640, 11pt), like a
+	// PDF++ highlight: /Highlight renders as a highlightAnnotation section with
+	// no SVG shape children, and its rect is wider than the text itself.
+	const textHighlight: PageRect = {
+		rect: [60, 628, 400, 650],
+		quad: [60, 650, 400, 650, 60, 628, 400, 628],
+		color: [1, 1, 0],
+	};
+	return { pdf: buildSyntheticPdf(pages, { 2: [highlight, textHighlight] }, [1, 0.8, 0.8]), highlight, textHighlight, highlightText: "HIGHLIGHTED SENTENCE" };
 }

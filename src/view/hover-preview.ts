@@ -1,11 +1,14 @@
+import { createPreviewPathHeader } from "commons/preview-focus";
 import { MarkdownView, Notice, TFile, parseLinktext, setIcon, type App, type Events, type HoverParent, type HoverPopover, type LinkCache, type Plugin, type WorkspaceLeaf } from "obsidian";
 import { editorViewOf } from "commons/editor";
 import { flashEditorLine, LINE_FLASH_DEFAULT_PROFILE } from "commons/flash";
 import { parseAnnotationSubpath } from "commons/links";
+import { minReadablePreviewPx, type PreviewControls } from "commons/keyboard-peek";
 import { requestFrameIn, setTimeoutIn } from "commons/windows";
 import { openFileInLeaf } from "commons/workspace";
 import { createDocumentTextIndex } from "./document-text";
-import { resolveSubpathRange, setDocumentHighlight, targetHighlightColor } from "./navigation";
+import { resolveSubpathRange } from "./navigation";
+import { createHtmlPreviewController, type HtmlPreviewController } from "./preview-zoom";
 import { createSandboxedDocumentHtml } from "./sandbox";
 
 interface HoverLinkEvent {
@@ -42,8 +45,8 @@ export async function openPreviewTarget(
 }
 
 export function addPreviewHeader(content: HTMLElement, path: string, open: () => void | Promise<void>, reference?: LinkCache): void {
-	const title = content.createDiv({ cls: "hpp-preview-title", prepend: true });
-	const label = title.createSpan({ text: path });
+	const { header: title, label } = createPreviewPathHeader(content, path);
+	title.classList.add("hpp-preview-title");
 	if (reference) {
 		label.createSpan({
 			cls: "hpp-preview-reference",
@@ -168,12 +171,22 @@ export async function openMarkdownReference(app: App, file: TFile, reference: Li
 	});
 }
 
+const previewControls = new WeakMap<HTMLElement, HtmlPreviewController>();
+
+/** Zoom controls for a pinned HTML preview; null when the preview has no target yet. */
+export function htmlPreviewControlsFor(root: HTMLElement): PreviewControls | null {
+	const controller = previewControls.get(root);
+	if (!controller) return null;
+	return { zoom: (action) => controller.zoom(action) };
+}
+
 export async function renderHtmlHoverPreview(
 	app: App,
 	parent: HoverParent,
 	popover: HoverPopover,
 	file: TFile,
 	subpath: string,
+	autoReadable: boolean,
 ): Promise<void> {
 	let source: string;
 	try {
@@ -215,15 +228,12 @@ export async function renderHtmlHoverPreview(
 			new Notice("HTML++ could not find the linked target in the snapshot preview.");
 			return;
 		}
-		const start = target.range.startContainer;
-		const node = start.nodeType === Node.ELEMENT_NODE ? start.childNodes[target.range.startOffset] ?? start : start;
-		const element = target.note?.panel ?? (node.nodeType === Node.ELEMENT_NODE ? node as Element : node.parentElement);
-		element?.scrollIntoView({ block: "center" });
-		if (setDocumentHighlight(doc, "hpp-hover-target", [target.range])) {
-			const style = doc.createElement("style");
-			style.textContent = `::highlight(hpp-hover-target) { background-color: color-mix(in srgb, ${targetHighlightColor(popover.hoverEl)} 45%, transparent); }`;
-			doc.head.append(style);
-		}
+		const controller = createHtmlPreviewController(doc, target.range, {
+			autoReadable,
+			highlightElements: target.highlightElements,
+			minReadablePx: minReadablePreviewPx(popover.hoverEl.ownerDocument, popover.hoverEl),
+		});
+		previewControls.set(popover.hoverEl, controller);
 	});
 	frame.srcdoc = html;
 }
@@ -260,7 +270,7 @@ export function registerHtmlHoverPreviews(plugin: Plugin): void {
 			const popover = parent.hoverPopover;
 			if (!popover || popover === previous || !popover.hoverEl.isConnected) return;
 			cancel();
-			void renderHtmlHoverPreview(plugin.app, parent, popover, file, parsed.subpath);
+			void renderHtmlHoverPreview(plugin.app, parent, popover, file, parsed.subpath, (plugin as Plugin & { settings?: { readablePreviewZoom?: boolean } }).settings?.readablePreviewZoom !== false);
 		});
 		pending.set(target, cancel);
 		target.addEventListener("mouseleave", cancel, { once: true });

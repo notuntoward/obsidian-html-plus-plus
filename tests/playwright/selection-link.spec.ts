@@ -379,11 +379,11 @@ for (const width of [280, 760]) {
 		const previewColors = await target.evaluate((el) => {
 			const win = el.ownerDocument.defaultView!;
 			const normal = win.getComputedStyle(el);
-			const highlight = win.getComputedStyle(el, "::highlight(hpp-hover-target)");
-			return { text: normal.color, highlightText: highlight.color, background: highlight.backgroundColor };
+			return { className: el.getAttribute("class") ?? "", color: normal.color };
 		});
-		expect(previewColors.highlightText).toBe(previewColors.text);
-		expect(previewColors.background).toMatch(/(?:\/|,) 0\.\d+\)$/);
+		expect(previewColors.className).toContain("commons-preview-target-highlight");
+		const outline = frame.locator("path.commons-target-outline");
+		await expect(outline).toHaveCount(1);
 		await expect.poll(() => target.evaluate((el) => {
 			const rect = el.getBoundingClientRect();
 			return Math.abs((rect.top + rect.bottom) / 2 - el.ownerDocument.defaultView!.innerHeight / 2);

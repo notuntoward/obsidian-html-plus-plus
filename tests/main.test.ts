@@ -536,7 +536,7 @@ describe("HTML++ plugin", () => {
 		const group = groups.find(({ heading }) => heading === "Copying and links")!;
 		const notesGroup = groups.find(({ heading }) => heading === "Notes and highlights")!;
 		expect(notesGroup.items?.map((item) => "control" in item ? item.control?.key : undefined))
-			.toEqual(["tintOpenNoteAnchor", "noteHighlightFlash"]);
+			.toEqual(["tintOpenNoteAnchor", "readablePreviewZoom", "noteHighlightFlash"]);
 		const paletteGroup = groups.find(({ heading }) => heading === "Highlight palette")!;
 		expect(paletteGroup.items).toHaveLength(9);
 		expect(paletteGroup.items?.filter((item) => item.name.endsWith("appearance"))).toHaveLength(4);

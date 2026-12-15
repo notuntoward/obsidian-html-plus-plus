@@ -19,6 +19,7 @@ export interface NavigableNote {
 
 export interface NavigableRange {
 	range: Range;
+	highlightElements?: HTMLElement[];
 	color?: string;
 	note?: NavigableNote;
 }
@@ -103,6 +104,7 @@ export function resolveSubpathRange(
 		// The saved mark is authoritative; a link's color= is stale after a recolor.
 		return {
 			range,
+			highlightElements: elements,
 			color: classColor ?? annotation.color,
 		};
 	}

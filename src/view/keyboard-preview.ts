@@ -6,7 +6,7 @@ import {
 	type Plugin,
 } from "obsidian";
 import { parseAnnotationSubpath } from "commons/links";
-import { addPreviewHeader, openPreviewTarget } from "./hover-preview";
+import { addPreviewHeader, htmlPreviewControlsFor, openPreviewTarget } from "./hover-preview";
 import {
 	activeSourceView,
 	cursorAnchorElement,
@@ -104,6 +104,11 @@ function openPeek(context: KeyboardPeekContext, kind: LinkKind, target: Keyboard
 		openTarget: openTarget ?? undefined,
 		surface: kind === "annotation"
 			? (popoverEl) => popoverEl.querySelector<HTMLIFrameElement>("iframe.hpp-html-preview-frame") ?? undefined
+			: undefined,
+		controls: kind === "annotation"
+			? (popoverEl) => ({
+				zoom: (action) => htmlPreviewControlsFor(popoverEl)?.zoom?.(action) ?? null,
+			})
 			: undefined,
 		hintHost: (popoverEl) => {
 			const header = popoverEl.querySelector(".hpp-preview-title");

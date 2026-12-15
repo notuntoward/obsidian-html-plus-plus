@@ -114,6 +114,7 @@ import {
 	type NoteDraft,
 } from "./note-draft-recovery";
 import { createSandboxedDocumentHtml } from "./sandbox";
+import { applySnapshotZoomLayout } from "./snapshot-zoom";
 import {
 	installSnapshotGestures, MAX_SNAPSHOT_ZOOM, MIN_SNAPSHOT_ZOOM, type SnapshotZoomAnchor,
 } from "./snapshot-gestures";
@@ -3624,21 +3625,11 @@ export class HtmlPlusPlusView extends EditableFileView {
 
 	private applySnapshotZoom(doc = this.frame?.contentDocument, percent = this.toolbarState.zoomPercent): void {
 		const root = doc?.documentElement;
-		if (root) {
-			let style = doc.querySelector<HTMLStyleElement>("style[data-hpp-zoom-styles]");
-			if (!style) {
-				style = doc.createElement("style");
-				style.dataset.hppZoomStyles = "true";
-				style.dataset.hppUi = "true";
-				doc.head?.append(style);
-			}
+		if (root && doc) {
 			const viewport = doc.defaultView!.innerWidth;
 			const layout = this.snapshotLayoutWidths.get(doc) ?? { viewport, width: root.clientWidth };
-			layout.width += viewport - layout.viewport;
-			layout.viewport = viewport;
+			applySnapshotZoomLayout(doc, percent, layout);
 			this.snapshotLayoutWidths.set(doc, layout);
-			style.textContent = `html[data-hpp-zoom] { zoom: ${percent}% !important; width: ${layout.width}px !important; }`;
-			root.dataset.hppZoom = String(percent);
 			this.reflowNativeNotes?.();
 			if (this.toolbarState.selectedHighlight?.element.ownerDocument === doc) this.drawSelectedHighlightRegion();
 		}

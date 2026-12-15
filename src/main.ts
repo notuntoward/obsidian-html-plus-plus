@@ -68,6 +68,7 @@ export interface HtmlPlusPlusSettings
 	tintOpenNoteAnchor: boolean;
 	noteHighlightFlash: NoteHighlightFlash;
 	cleanupDesktopPreview: boolean;
+	readablePreviewZoom: boolean;
 	captureFolder: string;
 	autoPrepareCapture: boolean;
 	companionNote: boolean;
@@ -93,6 +94,7 @@ export const DEFAULT_SETTINGS: HtmlPlusPlusSettings = {
 	tintOpenNoteAnchor: true,
 	noteHighlightFlash: "both",
 	cleanupDesktopPreview: true,
+	readablePreviewZoom: true,
 	captureFolder: "HTML++ Captures",
 	autoPrepareCapture: false,
 	companionNote: false,
@@ -652,6 +654,11 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 						name: "Tint an open note's anchor",
 						desc: "Show a faint tint in the note's color on its attached region while the note is open.",
 						control: { type: "toggle", key: "tintOpenNoteAnchor" },
+					},
+					{
+						name: "Readable highlight previews",
+						desc: "Zoom a highlight link's preview until its text reaches your note text size, within the preview width, and outline the linked text. Turn off to keep each preview at its natural scale.",
+						control: { type: "toggle", key: "readablePreviewZoom" },
 					},
 					{
 						name: "Linked note and highlight flashing",
