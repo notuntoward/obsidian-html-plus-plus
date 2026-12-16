@@ -6,9 +6,11 @@ import {
 	type Plugin,
 } from "obsidian";
 import { parseAnnotationSubpath } from "commons/links";
+import { registerPdfFeatureOwner } from "commons/pdf";
 import { addPreviewHeader, htmlPreviewControlsFor, openPreviewTarget } from "./hover-preview";
 import {
 	activeSourceView,
+	createPdfPeekProvider,
 	cursorAnchorElement,
 	openNativeHoverPreview,
 	registerKeyboardPeekProvider,
@@ -144,10 +146,16 @@ function createProvider(kind: LinkKind, priority: number) {
 	};
 }
 
-export function registerKeyboardPreview(plugin: Plugin): void {
+export function registerKeyboardPreview(plugin: Plugin & { settings: { readablePreviewZoom: boolean } }): void {
 	const app = plugin.app;
 	const annotation = registerKeyboardPeekProvider(app, createProvider("annotation", ANNOTATION_PRIORITY));
 	const markdown = registerKeyboardPeekProvider(app, createProvider("markdown", MARKDOWN_FALLBACK_PRIORITY));
+	plugin.register(registerPdfFeatureOwner(app, "keyboard", 10, () => {
+		const pdf = registerKeyboardPeekProvider(app, createPdfPeekProvider({
+			readableZoom: () => plugin.settings.readablePreviewZoom !== false,
+		}));
+		return () => pdf.unregister();
+	}));
 	plugin.register(() => {
 		annotation.unregister();
 		markdown.unregister();

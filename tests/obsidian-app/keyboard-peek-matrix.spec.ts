@@ -46,19 +46,19 @@ interface Combo {
 }
 
 const COMBOS: Combo[] = [
-	{ name: "HPP alone", hpp: true, steady: false, watchword: false, emacs: false, providers: [-10, 10],
+	{ name: "HPP alone", hpp: true, steady: false, watchword: false, emacs: false, providers: [-10, 0, 10],
 		expect: { annotation: HPP_ANNOTATION, wikilink: HPP_MARKDOWN, timestamp: NONE, bare: NONE, screenshot: NONE } },
-	{ name: "Steady Links alone", hpp: false, steady: true, watchword: false, emacs: false, providers: [0],
+	{ name: "Steady Links alone", hpp: false, steady: true, watchword: false, emacs: false, providers: [0, 0],
 		expect: { wikilink: STEADY_MARKDOWN, timestamp: NONE, bare: NONE, screenshot: NONE } },
 	{ name: "Watchword alone", hpp: false, steady: false, watchword: true, emacs: false, providers: [0, 0],
 		expect: { wikilink: NONE, timestamp: WATCHWORD_TIMESTAMP, bare: WATCHWORD_TIMESTAMP, screenshot: WATCHWORD_IMAGE } },
-	{ name: "HPP + Steady Links", hpp: true, steady: true, watchword: false, emacs: true, providers: [-10, 0, 10],
+	{ name: "HPP + Steady Links", hpp: true, steady: true, watchword: false, emacs: true, providers: [-10, 0, 0, 10],
 		expect: { annotation: HPP_ANNOTATION, wikilink: STEADY_MARKDOWN, timestamp: NONE, bare: NONE, screenshot: NONE } },
-	{ name: "HPP + Watchword", hpp: true, steady: false, watchword: true, emacs: false, providers: [-10, 0, 0, 10],
+	{ name: "HPP + Watchword", hpp: true, steady: false, watchword: true, emacs: false, providers: [-10, 0, 0, 0, 10],
 		expect: { annotation: HPP_ANNOTATION, wikilink: HPP_MARKDOWN, timestamp: WATCHWORD_TIMESTAMP, bare: WATCHWORD_TIMESTAMP, screenshot: WATCHWORD_IMAGE } },
-	{ name: "Steady Links + Watchword", hpp: false, steady: true, watchword: true, emacs: false, providers: [0, 0, 0],
+	{ name: "Steady Links + Watchword", hpp: false, steady: true, watchword: true, emacs: false, providers: [0, 0, 0, 0],
 		expect: { wikilink: STEADY_MARKDOWN, timestamp: WATCHWORD_TIMESTAMP, bare: WATCHWORD_TIMESTAMP, screenshot: WATCHWORD_IMAGE } },
-	{ name: "all three with Emacs", hpp: true, steady: true, watchword: true, emacs: true, providers: [-10, 0, 0, 0, 10],
+	{ name: "all three with Emacs", hpp: true, steady: true, watchword: true, emacs: true, providers: [-10, 0, 0, 0, 0, 10],
 		expect: { annotation: HPP_ANNOTATION, wikilink: STEADY_MARKDOWN, timestamp: WATCHWORD_TIMESTAMP, bare: WATCHWORD_TIMESTAMP, screenshot: WATCHWORD_IMAGE } },
 ];
 const ALL = COMBOS[COMBOS.length - 1];
@@ -395,10 +395,10 @@ test("matrix: unloading and reloading providers restores providers, hotkey polic
 		await setEnabled(page, STEADY_ID, false);
 		await page.keyboard.up("Control");
 		await expectClean(page, baseline);
-		expect((await readPeek(page)).providers).toEqual([-10, 0, 0, 10]);
+		expect((await readPeek(page)).providers).toEqual([-10, 0, 0, 0, 10]);
 
 		await setEnabled(page, WATCHWORD_ID, false);
-		expect((await readPeek(page)).providers).toEqual([-10, 10]);
+		expect((await readPeek(page)).providers).toEqual([-10, 0, 10]);
 		await setEnabled(page, HPP_ID, false);
 		const gone = await readPeek(page);
 		expect(gone.providers, "providers after the last unload").toEqual([]);
@@ -406,17 +406,17 @@ test("matrix: unloading and reloading providers restores providers, hotkey polic
 		expect(gone.modEnterBaked, "Mod+Enter restored after the last unload").toBe(true);
 
 		await setEnabled(page, STEADY_ID, true);
-		expect((await readPeek(page)).providers).toEqual([0]);
+		expect((await readPeek(page)).providers).toEqual([0, 0]);
 		await runProbe(page, "wikilink", STEADY_MARKDOWN, false, 0);
 
 		await setEnabled(page, HPP_ID, true);
 		const hppBaseline = (await readPeek(page)).policies;
-		expect((await readPeek(page)).providers).toEqual([-10, 0, 10]);
+		expect((await readPeek(page)).providers).toEqual([-10, 0, 0, 10]);
 		await runProbe(page, "annotation", HPP_ANNOTATION, false, hppBaseline);
 		await runProbe(page, "wikilink", STEADY_MARKDOWN, false, hppBaseline);
 
 		await setEnabled(page, WATCHWORD_ID, true);
-		expect((await readPeek(page)).providers).toEqual([-10, 0, 0, 0, 10]);
+		expect((await readPeek(page)).providers).toEqual([-10, 0, 0, 0, 0, 10]);
 		await runProbe(page, "timestamp", WATCHWORD_TIMESTAMP, false, hppBaseline);
 		await pinAndDismiss(page, "timestamp", WATCHWORD_TIMESTAMP, false, hppBaseline);
 		if (run.errors.length) throw new Error("Page errors: " + run.errors.join("\n"));

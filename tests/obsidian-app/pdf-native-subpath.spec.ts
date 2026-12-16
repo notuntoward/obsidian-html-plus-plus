@@ -64,6 +64,27 @@ async function rectRegionClientTop(page: Page): Promise<number | null> {
 	}, RECT);
 }
 
+test("HTML++ alone navigates to the PDF rectangle", async () => {
+	const run = await launchObsidian();
+	const page = run.page;
+	try {
+		await seed(page);
+		await openSubpath(page, "page=2");
+		const baseline = (await pdfState(page)).scrollTop;
+		await openSubpath(page, `page=2&rect=${RECT.join(",")}`);
+		const state = await pdfState(page);
+		expect(state.currentPage).toBe(2);
+		expect(state.scrollTop, "HTML++ rectangle navigation moves the viewport").not.toBe(baseline);
+		const containerTop = await page.evaluate(() => document.querySelector<HTMLElement>(".pdf-viewer-container")?.getBoundingClientRect().top ?? 0);
+		const regionTop = await rectRegionClientTop(page);
+		expect(regionTop).not.toBeNull();
+		expect(Math.abs((regionTop as number) - containerTop - 8)).toBeLessThan(40);
+		expect(run.errors).toEqual([]);
+	} finally {
+		await run.close();
+	}
+});
+
 test("stock Obsidian honors page, annotation, selection, offset natively and rect via commons", async () => {
 	test.setTimeout(180_000);
 	const run = await launchObsidian({ steadyLinksRepo: STEADY_LINKS_REPO });

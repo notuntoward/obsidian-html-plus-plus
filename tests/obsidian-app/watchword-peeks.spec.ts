@@ -61,6 +61,36 @@ async function videoLeafCount(page: Page): Promise<number> {
 	return page.evaluate(() => Reflect.get(window, "app").workspace.getLeavesOfType("perplexity-saver-video").length);
 }
 
+async function mockYouTube(page: Page): Promise<void> {
+	await page.route("https://www.youtube.com/embed/**", (route) => route.fulfill({
+		contentType: "text/html",
+		body: `<!doctype html><html data-seconds="0" data-playing="false"><body><script>
+			let ready = false, requested = false, id, seconds = 0, state = -1;
+			const reply = (event, info) => parent.postMessage(JSON.stringify({ event, id, info }), "*");
+			addEventListener("message", event => {
+				let message; try { message = JSON.parse(event.data); } catch { return; }
+				if (message.event === "listening" && !requested) {
+					requested = true; id = message.id;
+					setTimeout(() => { ready = true; reply("onReady"); }, 500);
+				}
+				if (!ready || message.event !== "command") return;
+				if (message.func === "seekTo") seconds = message.args[0];
+				if (message.func === "playVideo") state = 1;
+				if (message.func === "pauseVideo") state = 2;
+				document.documentElement.dataset.seconds = String(seconds);
+				document.documentElement.dataset.playing = String(state === 1);
+				reply("infoDelivery", { currentTime: seconds, playerState: state, duration: 600 });
+			});
+		</script></body></html>`,
+	}));
+}
+
+async function expectPlayback(page: Page, seconds: number): Promise<void> {
+	const player = page.frameLocator(".perplexity-saver-video-iframe").locator("html");
+	await expect(player, "player actually seeks to the paired timestamp").toHaveAttribute("data-seconds", String(seconds), { timeout: 10000 });
+	await expect(player, "player actually receives the play command").toHaveAttribute("data-playing", "true");
+}
+
 test("timestamp peek: excerpt, pin, scroll, Enter opens the player, no network before Enter", async () => {
 	const run = await launchObsidian({ watchwordRepo: WATCHWORD_REPO });
 	const page = run.page;
@@ -70,6 +100,7 @@ test("timestamp peek: excerpt, pin, scroll, Enter opens the player, no network b
 		if (/youtube\.com|youtu\.be|googlevideo\.com/.test(req.url()) && !openAllowed) videoRequests.push(req.url());
 	});
 	try {
+		await mockYouTube(page);
 		await page.evaluate(async () => {
 			await Reflect.get(window, "app").plugins.disablePluginAndSave("html-plus-plus");
 		});
@@ -106,6 +137,7 @@ test("timestamp peek: excerpt, pin, scroll, Enter opens the player, no network b
 		await page.keyboard.press("Enter");
 		await expect(popover).toHaveCount(0);
 		await expect.poll(() => videoLeafCount(page), { timeout: 10_000 }).toBeGreaterThan(0);
+		await expectPlayback(page, 125);
 		if (run.errors.length) throw new Error("Page errors: " + run.errors.join("\n"));
 	} finally {
 		await page.keyboard.up("Control").catch(() => undefined);
@@ -117,6 +149,7 @@ test("screenshot peek: native image preview, pin, Enter opens the paired timesta
 	const run = await launchObsidian({ watchwordRepo: WATCHWORD_REPO });
 	const page = run.page;
 	try {
+		await mockYouTube(page);
 		await page.evaluate(async () => {
 			await Reflect.get(window, "app").plugins.disablePluginAndSave("html-plus-plus");
 		});
@@ -132,6 +165,7 @@ test("screenshot peek: native image preview, pin, Enter opens the paired timesta
 
 		await page.keyboard.press("Enter");
 		await expect.poll(() => videoLeafCount(page), { timeout: 10_000 }).toBeGreaterThan(0);
+		await expectPlayback(page, 125);
 		if (run.errors.length) throw new Error("Page errors: " + run.errors.join("\n"));
 	} finally {
 		await page.keyboard.up("Control").catch(() => undefined);

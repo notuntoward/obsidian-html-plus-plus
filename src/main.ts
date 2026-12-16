@@ -11,6 +11,7 @@ import {
 	type WorkspaceLeaf,
 } from "obsidian";
 import { onEachDocument, readClipboardIn } from "commons/windows";
+import { installPdfRectEmbeds, installPdfSubpathNavigation, installReadingPdfPreview, registerPdfFeatureOwner, registerPdfSharedFeature } from "commons/pdf";
 import { HIGHLIGHT_PALETTE, type HighlightColorName } from "commons/color";
 import { getActiveLeafInFocusedWindow, getRegisteredViewType, openFileInLeaf } from "commons/workspace";
 import { registerHotkeyPolicy, type HotkeyPolicyRegistration } from "commons/keyboard";
@@ -314,6 +315,13 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		});
 		this.registerHoverLinkSource("html-plus-plus", { display: "HTML++", defaultMod: true });
 		this.registerObsidianProtocolHandler("html-plus-plus", (params) => openExternalAnnotation(this.app, params));
+		this.register(registerPdfSharedFeature(this.app, "navigation", () => installPdfSubpathNavigation(this.app)));
+		this.register(registerPdfSharedFeature(this.app, "embed", () => installPdfRectEmbeds(this.app)));
+		this.register(registerPdfFeatureOwner(this.app, "reading", 10, () => installReadingPdfPreview(this.app, {
+			readableZoom: () => this.settings.readablePreviewZoom !== false,
+			unifiedPreview: () => true,
+			onOpenError: (error) => { new Notice("HTML++ could not open the PDF preview target: " + String(error)); },
+		})));
 		registerHtmlHoverPreviews(this);
 		registerKeyboardPreview(this);
 		this.registerHtmlExtensions();

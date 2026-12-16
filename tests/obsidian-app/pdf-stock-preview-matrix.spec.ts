@@ -185,7 +185,7 @@ for (const syntax of ["Markdown", "wiki"] as const) {
 					expect(state.page!.top).toBeLessThan(state.viewport!.bottom);
 					if (kind === "offset") {
 						const targetY = state.page!.top + state.page!.height * (842 - 300) / 842;
-						const viewportY = state.viewport!.top;
+						const viewportY = state.viewport!.top + state.viewport!.height / 2;
 						expect(Math.abs(targetY - viewportY)).toBeLessThan(30);
 					}
 					if (kind === "selection" || kind === "annotation" || kind === "rectangle") {
@@ -228,7 +228,7 @@ for (const syntax of ["Markdown", "wiki"] as const) {
 }
 
 for (const [number, y] of [[3, 600], [4, 400]] as const) {
-	test("table offset on page " + number + " aligns the linked point with the viewer top", async () => {
+	test("table offset on page " + number + " centers preview context and preserves the full-viewer XYZ destination", async () => {
 		test.setTimeout(60_000);
 		const run = await launchObsidian({ steadyLinksRepo: STEADY_LINKS_REPO });
 		const page = run.page;
@@ -250,8 +250,9 @@ for (const [number, y] of [[3, 600], [4, 400]] as const) {
 				const target = root.querySelector(".page[data-page-number=\"" + number + "\"]");
 				if (!scroller || !target) return Infinity;
 				const box = target.getBoundingClientRect();
-				return Math.abs(box.top + box.height * (842 - y) / 842 - scroller.getBoundingClientRect().top);
-			}, { number, y }), { timeout: 3000, message: "preview uses the same top-aligned XYZ destination as the full viewer" }).toBeLessThan(12);
+				const viewport = scroller.getBoundingClientRect();
+				return Math.abs(box.top + box.height * (842 - y) / 842 - viewport.top - viewport.height / 2);
+			}, { number, y }), { timeout: 3000, message: "preview keeps visible context above and below the XYZ point" }).toBeLessThan(12);
 			await page.keyboard.press("Control+Enter");
 			await page.keyboard.up("Control");
 			await page.keyboard.press("Enter");
@@ -306,7 +307,7 @@ for (const trigger of ["caret", "exposed caret", "exposed mouse"] as const) {
 				await leaf.openFile(note, { state: { mode: "source" } });
 				app.workspace.setActiveLeaf(leaf, { focus: true });
 			}, { bytes: Array.from(samplePdf().pdf), name: PDF_NAME, rect: RECT });
-			await expect(page.locator(".steady-links-pdf-rect-canvas")).toBeVisible();
+			await expect(page.locator(".commons-pdf-rect-canvas")).toBeVisible();
 			if (trigger === "caret") {
 				await page.getByText("Before the crop", { exact: true }).click();
 				await page.keyboard.press("Home");
@@ -328,7 +329,7 @@ for (const trigger of ["caret", "exposed caret", "exposed mouse"] as const) {
 			await expect(popover, "embed uses the unified rectangle preview").toHaveClass(/commons-pdf-preview-enhanced/, { timeout: 7000 });
 			await expect(popover).toHaveCount(1);
 			await expect(popover.locator(".pdf-viewer-container")).toHaveCount(1);
-			await expect(popover.locator(".steady-links-pdf-rect-canvas, .steady-links-pdf-rect-open")).toHaveCount(0);
+			await expect(popover.locator(".commons-pdf-rect-canvas, .steady-links-pdf-rect-open")).toHaveCount(0);
 			await expect.poll(async () => (await inspect(page)).outlinePainted).toBe(true);
 			await expect(page.locator(".steady-links-pdf-rect-open")).toHaveCount(0);
 			if (trigger !== "exposed mouse") {

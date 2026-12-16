@@ -44,7 +44,7 @@ async function openNote(page: Page, path: string, cropped: boolean): Promise<voi
 					const embed = document.querySelector(".markdown-preview-view .internal-embed.pdf-embed");
 					if (!embed) return false;
 					if (!cropped) return !!embed.querySelector(".page canvas");
-					const crop = embed.querySelector(".steady-links-pdf-rect-canvas");
+					const crop = embed.querySelector(".commons-pdf-rect-canvas");
 					return !!crop && !!crop.getAttribute("data-rendered");
 				}, cropped),
 			{ timeout: 25_000 },
@@ -56,7 +56,7 @@ function geometry(page: Page) {
 	return page.evaluate(() => {
 		const embed = document.querySelector<HTMLElement>(".markdown-preview-view .internal-embed.pdf-embed")!;
 		const toolbar = embed.querySelector<HTMLElement>(".pdf-toolbar");
-		const crop = embed.querySelector<HTMLCanvasElement>(".steady-links-pdf-rect-canvas");
+		const crop = embed.querySelector<HTMLCanvasElement>(".commons-pdf-rect-canvas");
 		return {
 			embedH: Math.round(embed.getBoundingClientRect().height),
 			toolbarVisible: toolbar ? getComputedStyle(toolbar).display !== "none" : false,
@@ -68,7 +68,7 @@ function geometry(page: Page) {
 /** Colour classes inside the crop canvas: near-white page, orange/blue bars, dark text. */
 function cropContent(page: Page) {
 	return page.evaluate(() => {
-		const canvas = document.querySelector<HTMLCanvasElement>(".markdown-preview-view .steady-links-pdf-rect-canvas");
+		const canvas = document.querySelector<HTMLCanvasElement>(".markdown-preview-view .commons-pdf-rect-canvas");
 		if (!canvas) return null;
 		const data = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height).data;
 		let dark = 0;
@@ -86,6 +86,81 @@ function cropContent(page: Page) {
 		return { dark, white, orange, blue, total: canvas.width * canvas.height };
 	});
 }
+
+test("synthetic PDF text is visible against its colored background", async () => {
+	const run = await launchObsidian();
+	try {
+		await seedSynthetic(run.page);
+		await openNote(run.page, "SynthFull.md", false);
+		await expect.poll(() => run.page.evaluate(() => {
+			const canvas = document.querySelector<HTMLCanvasElement>(".markdown-preview-view .pdf-embed .page[data-page-number='2'] canvas");
+			if (!canvas || !canvas.width || !canvas.height) return null;
+			const x = Math.floor(canvas.width * 70 / 595);
+			const y = Math.floor(canvas.height * 50 / 842);
+			const width = Math.ceil(canvas.width * 350 / 595);
+			const height = Math.ceil(canvas.height * 50 / 842);
+			const pixels = canvas.getContext("2d")!.getImageData(x, y, width, height).data;
+			let dark = 0;
+			for (let i = 0; i < pixels.length; i += 4) {
+				if (pixels[i] < 100 && pixels[i + 1] < 100 && pixels[i + 2] < 100 && pixels[i + 3] > 200) dark++;
+			}
+			return dark;
+		}), { timeout: 15000, message: "dark text pixels must be visible in the page heading" }).toBeGreaterThan(20);
+		expect(run.errors).toEqual([]);
+	} finally {
+		await run.close();
+	}
+});
+
+test("HTML++ alone renders the synthetic PDF rectangle crop", async () => {
+	const run = await launchObsidian();
+	const page = run.page;
+	try {
+		await seedSynthetic(page);
+		await openNote(page, "SynthRect.md", true);
+		const state = await geometry(page);
+		expect(state.toolbarVisible, "HTML++ crop hides the full-page toolbar").toBe(false);
+		expect(state.embedH, "HTML++ crop does not retain full-page height").toBeLessThanOrEqual(270);
+		const crop = state.crop;
+		expect(crop).not.toBeNull();
+		expect(Math.abs(crop!.cssW - 480)).toBeLessThanOrEqual(6);
+		expect(Math.abs(crop!.cssH - 240)).toBeLessThanOrEqual(6);
+		const pixel = await page.evaluate(() => {
+			const canvas = document.querySelector<HTMLCanvasElement>(".markdown-preview-view .commons-pdf-rect-canvas")!;
+			return Array.from(canvas.getContext("2d")!.getImageData(Math.floor(canvas.width / 2), Math.floor(canvas.height / 2), 1, 1).data);
+		});
+		expect(pixel[0]).toBeGreaterThan(240);
+		expect(pixel[1]).toBeGreaterThan(180);
+		expect(pixel[1]).toBeLessThan(230);
+		expect(pixel[3]).toBe(255);
+		expect(run.errors).toEqual([]);
+	} finally {
+		await run.close();
+	}
+});
+
+test("an existing PDF crop survives plugin ownership changes", async () => {
+	const run = await launchObsidian({ steadyLinksRepo: STEADY_LINKS_REPO });
+	const page = run.page;
+	try {
+		await page.evaluate(async () => (window as any).app.plugins.disablePluginAndSave("steady-links"));
+		await seedSynthetic(page);
+		await openNote(page, "SynthRect.md", true);
+		const crop = page.locator(".markdown-preview-view .commons-pdf-rect-canvas[data-rendered]");
+		await expect(crop).toHaveCount(1);
+		await page.evaluate(async () => (window as any).app.plugins.enablePluginAndSave("steady-links"));
+		await expect(crop, "existing crop survives enabling Steady Links").toHaveCount(1, { timeout: 5000 });
+		await page.evaluate(async () => (window as any).app.plugins.disablePluginAndSave("html-plus-plus"));
+		await expect(crop, "existing crop survives disabling HTML++").toHaveCount(1, { timeout: 5000 });
+		await page.evaluate(async () => (window as any).app.plugins.enablePluginAndSave("html-plus-plus"));
+		await expect(crop, "existing crop survives re-enabling HTML++").toHaveCount(1, { timeout: 5000 });
+		await page.evaluate(async () => (window as any).app.plugins.disablePluginAndSave("steady-links"));
+		await expect(crop, "existing crop survives disabling Steady Links").toHaveCount(1, { timeout: 5000 });
+		expect(run.errors).toEqual([]);
+	} finally {
+		await run.close();
+	}
+});
 
 test("stock Obsidian renders rect embeds as a crop and honors width", async () => {
 	test.setTimeout(240_000);

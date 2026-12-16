@@ -1,4 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { launchObsidian, type PinnedRelease } from "./harness";
 import { samplePdf } from "./fixtures/build-synthetic-pdf";
 
@@ -153,6 +156,265 @@ function measure(page: Page) {
 async function pdfLeaves(page: Page): Promise<number> {
 	return page.evaluate(() => (window as any).app.workspace.getLeavesOfType("pdf").length);
 }
+
+test("HTML++ supplies a PDF keyboard preview when Steady Links is absent", async () => {
+	const run = await launchObsidian();
+	const page = run.page;
+	const note = "PdfFallback.md";
+	try {
+		await seedPdf(page);
+		await seedNote(page, note, "[[sample.pdf#page=2]]", "source");
+		await placeCaret(page, note, "[[sample.pdf");
+		await parkMouse(page);
+		await page.keyboard.down("Control");
+		try {
+			await expect.poll(() => page.locator(".popover.hover-popover .pdf-viewer-container").count(), {
+				message: "HTML++ PDF fallback opens one preview",
+				timeout: 12000,
+			}).toBe(1);
+			await expect.poll(() => page.locator(".popover.hover-popover.commons-pdf-preview-enhanced").count(), {
+				message: "HTML++ PDF fallback enhances the preview",
+				timeout: 12000,
+			}).toBe(1);
+			await expect.poll(() => page.evaluate(() => {
+				const pop = document.querySelector<HTMLElement>(".popover.hover-popover")!;
+				const viewport = pop.querySelector<HTMLElement>(".pdf-viewer-container")!.getBoundingClientRect();
+				const center = (viewport.top + viewport.bottom) / 2;
+				const visible = [...pop.querySelectorAll<HTMLElement>(".page[data-page-number]")].find((item) => {
+					const rect = item.getBoundingClientRect();
+					return rect.top <= center && rect.bottom >= center;
+				});
+				return visible?.dataset.pageNumber ?? null;
+			}), { message: "HTML++ PDF fallback centers page 2", timeout: 12000 }).toBe("2");
+		} finally {
+			await page.keyboard.up("Control");
+		}
+		if (run.errors.length) throw new Error("Page errors: " + run.errors.join("\n"));
+	} finally {
+		await run.close();
+	}
+});
+
+test("Steady Links disabled keyboard setting suppresses HTML++ until Steady Links unloads", async () => {
+	const run = await launchObsidian({ steadyLinksRepo: STEADY_LINKS_REPO, steadyLinksSettings: { keyboardPeek: false } });
+	const page = run.page;
+	const note = "PdfOwnerDisabled.md";
+	try {
+		await seedPdf(page);
+		await seedNote(page, note, "[[sample.pdf#page=2]]", "source");
+		await placeCaret(page, note, "[[sample.pdf");
+		await parkMouse(page);
+		await page.keyboard.down("Control");
+		await page.waitForTimeout(1500);
+		expect(await page.locator(".popover.hover-popover").count()).toBe(0);
+		await page.keyboard.up("Control");
+		await page.evaluate(async () => (window as any).app.plugins.disablePluginAndSave("steady-links"));
+		await placeCaret(page, note, "[[sample.pdf");
+		await page.keyboard.down("Control");
+		await expect.poll(() => page.locator(".popover.hover-popover.commons-pdf-preview-enhanced").count(), { timeout: 12000 }).toBe(1);
+		await page.evaluate(async () => (window as any).app.plugins.enablePluginAndSave("steady-links"));
+		await expect.poll(() => page.locator(".popover.hover-popover").count()).toBe(0);
+		await page.keyboard.up("Control");
+		if (run.errors.length) throw new Error("Page errors: " + run.errors.join("\n"));
+	} finally {
+		await run.close();
+	}
+});
+
+test("PDF keyboard ownership transfers from Steady Links to HTML++ on unload", async () => {
+	const run = await launchObsidian({ steadyLinksRepo: STEADY_LINKS_REPO, steadyLinksSettings: { unifiedPdfPreview: false } });
+	const page = run.page;
+	const note = "PdfOwnerTransfer.md";
+	try {
+		await seedPdf(page);
+		await seedNote(page, note, "[[sample.pdf#page=2]]", "source");
+		await placeCaret(page, note, "[[sample.pdf");
+		await parkMouse(page);
+		await page.keyboard.down("Control");
+		await expect.poll(() => page.locator(".popover.hover-popover .pdf-viewer-container").count(), { timeout: 12000 }).toBe(1);
+		expect(await page.locator(".popover.hover-popover.commons-pdf-preview-enhanced").count()).toBe(0);
+		await page.evaluate(async () => (window as any).app.plugins.disablePluginAndSave("steady-links"));
+		await expect.poll(() => page.locator(".popover.hover-popover").count()).toBe(0);
+		await page.keyboard.up("Control");
+		await placeCaret(page, note, "[[sample.pdf");
+		await page.keyboard.down("Control");
+		await expect.poll(() => page.locator(".popover.hover-popover.commons-pdf-preview-enhanced").count(), { timeout: 12000 }).toBe(1);
+		await page.keyboard.up("Control");
+		if (run.errors.length) throw new Error("Page errors: " + run.errors.join("\n"));
+	} finally {
+		await run.close();
+	}
+});
+
+test("HTML++ alone enhances reading-view PDF hover", async () => {
+	const run = await launchObsidian();
+	const page = run.page;
+	try {
+		await seedPdf(page);
+		await seedNote(page, "PdfReadingFallback.md", "[[sample.pdf#page=2&selection=2,0,2,20]]", "preview");
+		const link = page.locator(".markdown-preview-view a.internal-link").first();
+		await expect(link).toBeVisible();
+		const box = (await link.boundingBox())!;
+		await page.mouse.move(box.x + 4, box.y + box.height / 2);
+		await page.keyboard.down("Control");
+		await expect(page.locator(".popover.hover-popover .pdf-viewer-container")).toHaveCount(1, { timeout: 12000 });
+		await expect.poll(() => page.locator(".popover.hover-popover[data-commons-pdf-preview]").count(), {
+			message: "HTML++ reading hover has PDF controls",
+			timeout: 12000,
+		}).toBe(1);
+		await expect(page.locator(".popover.hover-popover path.commons-target-outline")).toHaveCount(1, { timeout: 12000 });
+		const geometry = await page.evaluate(() => {
+			const popup = document.querySelector<HTMLElement>(".popover.hover-popover")!;
+			const text = popup.querySelector<HTMLElement>('.page[data-page-number="2"] .textLayerNode[data-idx="2"]')!;
+			const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
+			let glyphs: Node | null;
+			do { glyphs = walker.nextNode(); } while (glyphs && !glyphs.textContent?.length);
+			if (!glyphs) throw new Error("Missing linked sentence glyphs");
+			const range = document.createRange();
+			range.setStart(glyphs, 0);
+			range.setEnd(glyphs, 20);
+			const target = range.getBoundingClientRect();
+			const outline = popup.querySelector<SVGPathElement>("path.commons-target-outline")!.getBoundingClientRect();
+			const viewport = popup.querySelector<HTMLElement>(".pdf-viewer-container")!.getBoundingClientRect();
+			return { selected: range.toString(), target: { left: target.left, right: target.right, top: target.top, bottom: target.bottom }, outline: { left: outline.left, right: outline.right, top: outline.top, bottom: outline.bottom }, viewport: { top: viewport.top, bottom: viewport.bottom } };
+		});
+		expect(geometry.selected).toBe("Page 2 of the dispos");
+		expect(geometry.outline.left).toBeLessThan(geometry.target.right);
+		expect(geometry.outline.right).toBeGreaterThan(geometry.target.left);
+		expect(geometry.outline.top).toBeLessThan(geometry.target.bottom);
+		expect(geometry.outline.bottom).toBeGreaterThan(geometry.target.top);
+		expect(geometry.target.bottom).toBeGreaterThan(geometry.viewport.top);
+		expect(geometry.target.top).toBeLessThan(geometry.viewport.bottom);
+		await page.keyboard.press("Control+Enter");
+		await page.keyboard.up("Control");
+		await expect(page.locator(".popover.hover-popover.commons-peek-pinned")).toHaveCount(1);
+		await page.keyboard.press("Escape");
+		if (run.errors.length) throw new Error("Page errors: " + run.errors.join("\n"));
+	} finally {
+		await page.keyboard.up("Control").catch(() => undefined);
+		await run.close();
+	}
+});
+
+test("Steady Links reading-preview opt-out takes precedence until unload", async () => {
+	const run = await launchObsidian({ steadyLinksRepo: STEADY_LINKS_REPO, steadyLinksSettings: { readablePreviewZoom: false } });
+	const page = run.page;
+	try {
+		await seedPdf(page);
+		await seedNote(page, "PdfReadingOptOut.md", "[[sample.pdf#page=2&selection=2,0,2,20]]", "preview");
+		const link = page.locator(".markdown-preview-view a.internal-link").first();
+		await expect(link).toBeVisible();
+		const box = (await link.boundingBox())!;
+		await page.keyboard.down("Control");
+		await page.mouse.move(box.x + 4, box.y + box.height / 2);
+		await expect(page.locator(".popover.hover-popover .pdf-viewer-container")).toHaveCount(1, { timeout: 12000 });
+		await page.waitForTimeout(1500);
+		expect(await page.locator(".popover.hover-popover[data-commons-pdf-preview]").count()).toBe(0);
+		await page.keyboard.up("Control");
+		await page.mouse.move(8, 8);
+		await page.evaluate(async () => (window as any).app.plugins.disablePluginAndSave("steady-links"));
+		await page.keyboard.down("Control");
+		await page.mouse.move(box.x + 4, box.y + box.height / 2);
+		await expect(page.locator(".popover.hover-popover[data-commons-pdf-preview]")).toHaveCount(1, { timeout: 12000 });
+		if (run.errors.length) throw new Error("Page errors: " + run.errors.join("\n"));
+	} finally {
+		await page.keyboard.up("Control").catch(() => undefined);
+		await run.close();
+	}
+});
+
+test("reading hover transfers ownership and closes the pinned prior session", async () => {
+	const run = await launchObsidian({ steadyLinksRepo: STEADY_LINKS_REPO });
+	const page = run.page;
+	try {
+		const sha = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
+		expect(sha(join(run.vault, ".obsidian", "plugins", "obsidian-html-plus-plus", "main.js"))).toBe(sha(join(process.cwd(), "main.js")));
+		expect(sha(join(run.vault, ".obsidian", "plugins", "steady-links", "main.js"))).toBe(sha(join(STEADY_LINKS_REPO, "main.js")));
+		await seedPdf(page);
+		await seedNote(page, "PdfReadingOwner.md", "[[sample.pdf#page=2&selection=2,0,2,20]]", "preview");
+		const link = page.locator(".markdown-preview-view a.internal-link").first();
+		await expect(link).toBeVisible();
+		const box = (await link.boundingBox())!;
+		await page.keyboard.down("Control");
+		await page.mouse.move(box.x + 4, box.y + box.height / 2);
+		const popup = page.locator(".popover.hover-popover[data-commons-pdf-preview]");
+		await expect(popup).toHaveCount(1, { timeout: 12000 });
+		await page.keyboard.press("Control+Enter");
+		await expect(popup).toHaveClass(/commons-peek-pinned/);
+		await page.evaluate(async () => (window as any).app.plugins.disablePluginAndSave("steady-links"));
+		await expect(page.locator(".popover.hover-popover")).toHaveCount(0);
+		await page.keyboard.up("Control");
+		await page.mouse.move(8, 8);
+		await page.keyboard.down("Control");
+		await page.mouse.move(box.x + 4, box.y + box.height / 2);
+		await expect(popup).toHaveCount(1, { timeout: 12000 });
+		await expect(page.locator(".popover.hover-popover path.commons-target-outline")).toHaveCount(1, { timeout: 12000 });
+		await page.keyboard.press("Control+Enter");
+		await expect(popup).toHaveClass(/commons-peek-pinned/);
+		await page.evaluate(async () => (window as any).app.plugins.enablePluginAndSave("steady-links"));
+		await expect(page.locator(".popover.hover-popover")).toHaveCount(0);
+		if (run.errors.length) throw new Error("Page errors: " + run.errors.join("\n"));
+	} finally {
+		await page.keyboard.up("Control").catch(() => undefined);
+		await run.close();
+	}
+});
+
+test("HTML++ alone previews PDF links with PDF++ enabled", async () => {
+	const run = await launchObsidian({ pdfPlus: { release: PDF_PLUS, hoverPDFLinkToOpen: false } });
+	const page = run.page;
+	try {
+		await seedPdf(page);
+		const annotation = await discoverAnnotationId(page);
+		await seedNote(page, "PdfPlusFallback.md", "[[sample.pdf#page=2]]", "source");
+		await placeCaret(page, "PdfPlusFallback.md", "[[sample.pdf");
+		await parkMouse(page);
+		await page.keyboard.down("Control");
+		await expect(page.locator(".popover.hover-popover.commons-pdf-preview-enhanced")).toHaveCount(1, { timeout: 12000 });
+		await page.keyboard.up("Control");
+		await expect(page.locator(".popover.hover-popover")).toHaveCount(0);
+		await seedNote(page, "PdfPlusReading.md", `[[sample.pdf#page=2&annotation=${annotation}]]`, "preview");
+		const link = page.locator(".markdown-preview-view a.internal-link").last();
+		await expect(link).toBeVisible();
+		const box = (await link.boundingBox())!;
+		await page.mouse.move(box.x + 4, box.y + box.height / 2);
+		await expect(page.locator(".popover.hover-popover[data-commons-pdf-preview]")).toHaveCount(1, { timeout: 12000 });
+		await expect(page.locator(".popover.hover-popover path.commons-target-outline")).toHaveCount(1, { timeout: 12000 });
+		const errors = previewErrors(run.errors);
+		if (errors.length) throw new Error("Page errors: " + errors.join("\n"));
+	} finally {
+		await page.keyboard.up("Control").catch(() => undefined);
+		await run.close();
+	}
+});
+
+test("Steady Links reading-preview setting wins over HTML++ when they differ", async () => {
+	const run = await launchObsidian({ steadyLinksRepo: STEADY_LINKS_REPO });
+	const page = run.page;
+	try {
+		await page.evaluate(() => { (window as any).app.plugins.plugins["html-plus-plus"].settings.readablePreviewZoom = false; });
+		await seedPdf(page);
+		await seedNote(page, "PdfConflictingSettings.md", "[[sample.pdf#page=2&selection=2,0,2,20]]", "preview");
+		const link = page.locator(".markdown-preview-view a.internal-link").first();
+		await expect(link).toBeVisible();
+		const box = (await link.boundingBox())!;
+		await page.keyboard.down("Control");
+		await page.mouse.move(box.x + 4, box.y + box.height / 2);
+		await expect(page.locator(".popover.hover-popover[data-commons-pdf-preview]")).toHaveCount(1, { timeout: 12000 });
+		await page.keyboard.up("Control");
+		await page.mouse.move(8, 8);
+		await page.evaluate(async () => (window as any).app.plugins.disablePluginAndSave("steady-links"));
+		await page.keyboard.down("Control");
+		await page.mouse.move(box.x + 4, box.y + box.height / 2);
+		await expect(page.locator(".popover.hover-popover .pdf-viewer-container")).toHaveCount(1, { timeout: 12000 });
+		await page.waitForTimeout(1500);
+		expect(await page.locator(".popover.hover-popover[data-commons-pdf-preview]").count()).toBe(0);
+		if (run.errors.length) throw new Error("Page errors: " + run.errors.join("\n"));
+	} finally {
+		await page.keyboard.up("Control").catch(() => undefined);
+		await run.close();
+	}
+});
 
 test("rectangle link: the default keyboard peek shows one unified preview that outlines and centers the region", async () => {
 	const run = await launchObsidian({

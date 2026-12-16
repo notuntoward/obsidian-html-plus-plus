@@ -20,7 +20,7 @@ interface PageRect {
 }
 
 /** Minimal PDF with Helvetica text and optional rectangles; `pages` is one array of lines per page. */
-export function buildSyntheticPdf(pages: PageLine[][], annotations: Partial<Record<number, PageRect[]>> = {}, background?: [number, number, number]): Buffer {
+export function buildSyntheticPdf(pages: PageLine[][], annotations: Partial<Record<number, PageRect[]>> = {}, background?: [number, number, number], pageHeight = 842): Buffer {
 	const objects: string[] = [];
 	const add = (body: string): number => {
 		objects.push(body);
@@ -64,7 +64,7 @@ export function buildSyntheticPdf(pages: PageLine[][], annotations: Partial<Reco
 			return `BT /F1 ${line.size} Tf ${matrix} ${line.x} ${line.y} Tm (${pdfString}) Tj ET`;
 		}).join("\n");
 		// A page background makes the crop self-identifying even where no annotation covers it.
-		const content = (background ? `${background.join(" ")} rg 0 0 595 842 re f\n` : "") + text;
+		const content = (background ? `q ${background.join(" ")} rg 0 0 595 ${pageHeight} re f Q\n` : "") + text;
 		const contents = add(`<< /Length ${Buffer.byteLength(content, "latin1")} >>\nstream\n${content}\nendstream`);
 		const rects = annotations[index + 1] ?? [];
 		const annots = rects.length
@@ -74,7 +74,7 @@ export function buildSyntheticPdf(pages: PageLine[][], annotations: Partial<Reco
 					: `<< /Type /Annot /Subtype /Square /Rect [${rect.join(" ")}] /C [${color.join(" ")}] /CA 0.5 /F 4 >>`) + " 0 R",
 			).join(" ") + "]"
 			: "";
-		return add(`<< /Type /Page /Parent ${pagesObj} 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 ${font} 0 R >> >> /Contents ${contents} 0 R${annots} >>`);
+		return add(`<< /Type /Page /Parent ${pagesObj} 0 R /MediaBox [0 0 595 ${pageHeight}] /Resources << /Font << /F1 ${font} 0 R >> >> /Contents ${contents} 0 R${annots} >>`);
 	});
 	objects[catalog - 1] = `<< /Type /Catalog /Pages ${pagesObj} 0 R >>`;
 	objects[pagesObj - 1] = `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pageIds.length} >>`;
@@ -91,13 +91,49 @@ export function buildSyntheticPdf(pages: PageLine[][], annotations: Partial<Reco
 	return Buffer.from(out, "latin1");
 }
 
+/** The six selection cases used by the copy-output and preview regressions. */
+export function selectionPdf(background: [number, number, number] = [1, 1, 1]): Buffer {
+	return buildSyntheticPdf([
+		[{ text: "SYNTHETIC PAGE 1", size: 28, x: 72, y: 760 }],
+		[
+			{ text: "SYNTHETIC PAGE 2", size: 28, x: 72, y: 760 },
+			{ text: "Page 2 of the disposable keyboard-peek fixture.", size: 14, x: 72, y: 700 },
+			{ text: "HIGHLIGHTED SENTENCE IN THE SECOND PAGE", size: 11, x: 72, y: 640 },
+			{ text: "BASELINE SELECTION", size: 14, x: 72, y: 600 },
+			{ text: "REPEATED PHRASE", size: 14, x: 72, y: 560 },
+			{ text: "REPEATED PHRASE", size: 14, x: 72, y: 530 },
+			{ text: "office", pdfString: "of\\200ce", usesFiLigature: true, size: 16, x: 72, y: 500 },
+			{ text: "SPLIT ", size: 16, x: 72, y: 470 },
+			{ text: "TOKENS", size: 14, x: 122, y: 470 },
+			{ text: "MULTILINE FIRST", size: 14, x: 72, y: 430 },
+			{ text: "MULTILINE LAST", size: 14, x: 72, y: 400 },
+			{ text: "ROTATED TEXT", size: 14, x: 350, y: 350, rotation: 90 },
+		],
+		[{ text: "SYNTHETIC PAGE 3", size: 28, x: 72, y: 760 }],
+	].map((lines) => lines.map((line) => ({
+		...line,
+		y: line.text === "MULTILINE LAST" ? 1260 : line.text === "REPEATED PHRASE" && line.y === 560 ? 1900 : line.y * 3,
+	}))), {}, background, 2526);
+}
+
+export function highlightContextPdf(): Buffer {
+	return buildSyntheticPdf([[
+		{ text: "PDF HIGHLIGHT TARGET", size: 18, x: 72, y: 700 },
+		{ text: "OTHER PDF HIGHLIGHT", size: 18, x: 72, y: 660 },
+	]], { 1: [
+		{ rect: [60, 690, 360, 720], quad: [60, 720, 360, 720, 60, 690, 360, 690], color: [1, 1, 0] },
+		{ rect: [60, 650, 360, 680], quad: [60, 680, 360, 680, 60, 650, 360, 650], color: [1, 1, 0] },
+	] }, [1, 1, 1]);
+}
+
 /** Three pages of uppercase text on a light-red page. Page 2 carries a broad yellow Square annotation plus a highlight over the highlighted text line, like a PDF++ text highlight. */
-export function samplePdf(): { pdf: Buffer; highlight: PageRect; textHighlight: PageRect; highlightText: string } {
+export function samplePdf(options: { background?: [number, number, number]; cropTarget?: boolean } = {}): { pdf: Buffer; highlight: PageRect; textHighlight: PageRect; highlightText: string } {
 	const pages: PageLine[][] = [1, 2, 3].map((page) => [
 		{ text: `SYNTHETIC PAGE ${page}`, size: 28, x: 72, y: 760 },
 		{ text: `Page ${page} of the disposable keyboard-peek fixture.`, size: 14, x: 72, y: 700 },
 	]);
 	pages[1].push({ text: "HIGHLIGHTED SENTENCE IN THE SECOND PAGE", size: 11, x: 72, y: 640 });
+	if (options.cropTarget) pages[1].push({ text: "CROP TARGET", size: 18, x: 120, y: 300 });
 	const highlight: PageRect = { rect: [60, 180, 540, 420], color: [1, 1, 0] };
 	// A text highlight over the HIGHLIGHTED line (baseline 640, 11pt), like a
 	// PDF++ highlight: /Highlight renders as a highlightAnnotation section with
@@ -107,5 +143,5 @@ export function samplePdf(): { pdf: Buffer; highlight: PageRect; textHighlight: 
 		quad: [60, 650, 400, 650, 60, 628, 400, 628],
 		color: [1, 1, 0],
 	};
-	return { pdf: buildSyntheticPdf(pages, { 2: [highlight, textHighlight] }, [1, 0.8, 0.8]), highlight, textHighlight, highlightText: "HIGHLIGHTED SENTENCE" };
+	return { pdf: buildSyntheticPdf(pages, { 2: [highlight, textHighlight] }, options.background ?? [1, 0.8, 0.8]), highlight, textHighlight, highlightText: "HIGHLIGHTED SENTENCE" };
 }

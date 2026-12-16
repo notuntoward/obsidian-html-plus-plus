@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { launchObsidian, type PinnedRelease } from "./harness";
-import { buildSyntheticPdf } from "./fixtures/build-synthetic-pdf";
+import { buildSyntheticPdf, selectionPdf } from "./fixtures/build-synthetic-pdf";
 
 const PDF_PLUS: PinnedRelease = {
 	repo: "https://github.com/RyotaUshio/obsidian-pdf-plus/releases/download/0.40.31/manifest.json",
@@ -80,7 +80,7 @@ async function installClipboardCapture(page: Page): Promise<void> {
 		if (!descriptor?.configurable) throw new Error("Clipboard writer cannot be safely intercepted");
 		Reflect.set(window, "pdfPlusClipboardWriteDescriptor", descriptor);
 		item.addEventListener("pointerup", (event) => {
-			const writeText = async (text: string) => Reflect.set(window, "pdfPlusCopyOutput", text);
+			const writeText = async (text: string) => { Reflect.set(window, "pdfPlusCopyOutput", text); };
 			try {
 				Object.defineProperty(clipboard, "writeText", { ...descriptor, value: writeText });
 				if (clipboard.writeText !== writeText) throw new Error("Clipboard interception did not take effect");
@@ -146,6 +146,43 @@ async function setSteadyLinksEnabled(page: Page, enabled: boolean): Promise<void
 	await expect.poll(() => page.evaluate(() => !!(window as any).app.plugins.plugins["steady-links"])).toBe(enabled);
 }
 
+async function verifyPageOnlyControl(page: Page, outputs: string[]): Promise<void> {
+	await page.addStyleTag({ content: ".pdf-viewer-container { max-height: 120px !important; }" });
+	const link = page.locator('a.internal-link[data-href="sample.pdf#page=2"]').last();
+	await expect(link).toBeVisible();
+	await link.click();
+	const ranges = outputs.map((output) => {
+		const params = new URLSearchParams(output.slice(output.indexOf("#") + 1, output.indexOf("|")));
+		const values = params.get("selection")?.split(",").map(Number);
+		if (values?.length !== 4 || !values.every(Number.isFinite)) throw new Error("Expected a PDF text-selection range");
+		return { first: values[0], last: values[2] };
+	});
+	await expect.poll(() => page.evaluate((ranges) => {
+		const app = (window as any).app;
+		const leaf = app.workspace.getLeavesOfType("pdf").find((item: any) => item.view?.file?.path === "sample.pdf");
+		const root = leaf?.view?.containerEl as HTMLElement | undefined;
+		const scroller = root?.querySelector<HTMLElement>(".pdf-viewer-container");
+		const page = root?.querySelector<HTMLElement>('.page[data-page-number="2"]');
+		const nodes = Array.from(page?.querySelectorAll<HTMLElement>(".textLayerNode[data-idx]") ?? []);
+		const viewport = scroller?.getBoundingClientRect();
+		const pageRect = page?.getBoundingClientRect();
+		if (!viewport || viewport.height === 0 || !pageRect || pageRect.bottom <= viewport.top || pageRect.top >= viewport.bottom ||
+			!ranges.every((range) => nodes.some((node) => Number(node.dataset.idx) === range.first) && nodes.some((node) => Number(node.dataset.idx) === range.last))) return null;
+		return ranges.map((range) => nodes
+			.filter((node) => Number(node.dataset.idx) >= range.first && Number(node.dataset.idx) <= range.last)
+			.some((node) => {
+				const rect = node.getBoundingClientRect();
+				return rect.width > 0 && rect.height > 0 && rect.bottom > viewport.top && rect.top < viewport.bottom && rect.right > viewport.left && rect.left < viewport.right;
+			}));
+	}, ranges), { timeout: 15_000, message: "page-only navigation must leave every selection outside the constrained viewport" }).toEqual(outputs.map(() => false));
+	await page.evaluate(async (note) => {
+		const app = (window as any).app;
+		const leaf = app.workspace.getLeaf("tab");
+		await leaf.openFile(app.vault.getFileByPath(note), { state: { mode: "preview", source: true } });
+		app.workspace.setActiveLeaf(leaf, { focus: true });
+	}, COPY_NOTE);
+}
+
 async function verifyCopiedLink(page: Page, expectedText: string, expectedOutput: string, outputIndex: number): Promise<void> {
 	if (outputIndex > 0) {
 		await page.evaluate(async (note) => {
@@ -171,7 +208,7 @@ async function verifyCopiedLink(page: Page, expectedText: string, expectedOutput
 			return leaf.view?.file?.path === "sample.pdf" && highlight?.type === "text" && highlight.page === pageNumber && JSON.stringify(highlight.range) === JSON.stringify(expectedRange);
 		});
 	}, { pageNumber, expectedRange })).toBe(true);
-	const landing = await page.evaluate(({ pageNumber, expectedRange }) => {
+	await expect.poll(() => page.evaluate(({ pageNumber, expectedRange }) => {
 		const app = (window as any).app;
 		const leaf = app.workspace.getLeavesOfType("pdf").find((item: any) => {
 			const highlight = item.view?.viewer?.child?.subpathHighlight;
@@ -193,17 +230,46 @@ async function verifyCopiedLink(page: Page, expectedText: string, expectedOutput
 		const viewport = scroller?.getBoundingClientRect();
 		const visible = selectedNodes.length > 0 && !!viewport && selectedNodes.every((node) => {
 			const rect = node.getBoundingClientRect();
-			return rect.width > 0 && rect.height > 0 && rect.bottom > viewport.top && rect.top < viewport.bottom;
+			return rect.width > 0 && rect.height > 0 && rect.bottom > viewport.top && rect.top < viewport.bottom && rect.right > viewport.left && rect.left < viewport.right;
 		});
+		const textPointAt = (element: HTMLElement | undefined, offset: number) => {
+			if (!element) return null;
+			const walker = element.ownerDocument.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+			while (walker.nextNode()) {
+				const node = walker.currentNode as Text;
+				if (offset <= node.length) return { node, offset };
+				offset -= node.length;
+			}
+			return null;
+		};
+		const start = textPointAt(nodes.find((node) => Number(node.dataset.idx) === beginIndex), beginOffset);
+		const end = textPointAt(nodes.find((node) => Number(node.dataset.idx) === endIndex), endOffset);
+		const range = start && end ? start.node.ownerDocument.createRange() : null;
+		if (range && start && end) {
+			range.setStart(start.node, start.offset);
+			range.setEnd(end.node, end.offset);
+		}
+		const fragments = Array.from(range?.getClientRects() ?? []).filter((rect) => rect.width > 0 && rect.height > 0);
+		const rangeVisible = !!viewport && fragments.length > 0 && fragments.every((rect) =>
+			rect.bottom > viewport.top && rect.top < viewport.bottom && rect.right > viewport.left && rect.left < viewport.right);
+		const repeated = expectedRange[0][0] === 8
+			? nodes.filter((node) => node.textContent === "REPEATED PHRASE")
+			: [];
+		const competingOffscreen = expectedRange[0][0] !== 8 || (repeated.length === 2 && !!viewport && repeated.some((node) => {
+			if (Number(node.dataset.idx) === expectedRange[0][0]) return false;
+			const rect = node.getBoundingClientRect();
+			return rect.bottom <= viewport.top || rect.top >= viewport.bottom || rect.right <= viewport.left || rect.left >= viewport.right;
+		}));
 		return {
 			file: leaf?.view?.file?.path,
 			page: leaf?.view?.viewer?.child?.subpathHighlight?.page,
 			range: leaf?.view?.viewer?.child?.subpathHighlight?.range,
 			selectedText,
 			visible,
+			rangeVisible,
+			competingOffscreen,
 		};
-	}, { pageNumber, expectedRange });
-	expect(landing).toMatchObject({ file: "sample.pdf", page: pageNumber, range: expectedRange, selectedText: expectedText, visible: true });
+	}, { pageNumber, expectedRange }), { timeout: 15_000 }).toMatchObject({ file: "sample.pdf", page: pageNumber, range: expectedRange, selectedText: expectedText, visible: true, rangeVisible: true, competingOffscreen: true });
 }
 
 test("captures PDF++ 0.40.31 outputs and verifies each copied text range in both viewer paths", async () => {
@@ -214,29 +280,13 @@ test("captures PDF++ 0.40.31 outputs and verifies each copied text range in both
 	const splitText = "SPLIT TOKENS";
 	const multilineText = "MULTILINE FIRST MULTILINE LAST";
 	const rotatedText = "ROTATED TEXT";
-	const pdf = buildSyntheticPdf([
-		[{ text: "SYNTHETIC PAGE 1", size: 28, x: 72, y: 760 }],
-		[
-			{ text: "SYNTHETIC PAGE 2", size: 28, x: 72, y: 760 },
-			{ text: baselineText + ".", size: 14, x: 72, y: 700 },
-			{ text: "HIGHLIGHTED SENTENCE IN THE SECOND PAGE", size: 11, x: 72, y: 640 },
-			{ text: "BASELINE SELECTION", size: 14, x: 72, y: 600 },
-			{ text: repeatedText, size: 14, x: 72, y: 560 },
-			{ text: repeatedText, size: 14, x: 72, y: 530 },
-			{ text: "office", pdfString: "of\\200ce", usesFiLigature: true, size: 16, x: 72, y: 500 },
-			{ text: "SPLIT ", size: 16, x: 72, y: 470 },
-			{ text: "TOKENS", size: 14, x: 122, y: 470 },
-			{ text: "MULTILINE FIRST", size: 14, x: 72, y: 430 },
-			{ text: "MULTILINE LAST", size: 14, x: 72, y: 400 },
-			{ text: rotatedText, size: 14, x: 350, y: 350, rotation: 90 },
-		],
-		[{ text: "SYNTHETIC PAGE 3", size: 28, x: 72, y: 760 }],
-	], {}, [1, 0.8, 0.8]);
+	const pdf = selectionPdf([1, 0.8, 0.8]);
 	const plainPdf = buildSyntheticPdf([[{ text: "PLAIN TEXT", size: 14, x: 72, y: 700 }]]).toString("latin1");
 	expect(plainPdf).not.toContain("/ToUnicode");
 	expect(pdf.toString("latin1")).toContain("/ToUnicode");
 
-	let outputs: string[] = [];
+	const outputs: string[] = [];
+	let caseNames: string[] = [];
 	const combinedRun = await launchObsidian({
 		steadyLinksRepo: STEADY_LINKS_REPO,
 		pdfPlus: { release: PDF_PLUS, hoverPDFLinkToOpen: false },
@@ -270,24 +320,26 @@ test("captures PDF++ 0.40.31 outputs and verifies each copied text range in both
 			{ name: "multi-line selection", target: combinedRun.page.locator(TEXT_LAYER).filter({ hasText: "MULTILINE FIRST" }), start: "MULTILINE FIRST", endTarget: combinedRun.page.locator(TEXT_LAYER).filter({ hasText: "MULTILINE LAST" }), end: "MULTILINE LAST", expectedText: multilineText, expectedOutput: "[[sample.pdf#page=2&selection=14,0,15,14&color=yellow|sample, p.2]]" },
 			{ name: "rotated selection", target: combinedRun.page.locator(TEXT_LAYER).filter({ hasText: rotatedText }), start: rotatedText, end: rotatedText, expectedText: rotatedText, expectedOutput: "[[sample.pdf#page=2&selection=16,0,16,12&color=yellow|sample, p.2]]" },
 		];
-		for (const copyCase of cases) {
+		caseNames = cases.map((copyCase) => copyCase.name);
+		for (const copyCase of cases) await test.step("Copy: " + copyCase.name, async () => {
 			await expect(copyCase.target).toHaveCount(1, { timeout: 15_000 });
 			await selectTextByMouse(combinedRun.page, copyCase.target, copyCase.start, copyCase.endTarget ?? copyCase.target, copyCase.end, copyCase.expectedText);
 			const output = await copyWithYellowPalette(combinedRun.page);
 			expect(output).toBe(copyCase.expectedOutput);
 			outputs.push(output);
-		}
+		});
 		await combinedRun.page.evaluate(async ({ note, outputs }) => {
 			const app = (window as any).app;
 			for (const leaf of app.workspace.getLeavesOfType("pdf")) leaf.detach();
-			const noteFile = await app.vault.create(note, outputs.join("\n\n"));
+			const noteFile = await app.vault.create(note, ["[[sample.pdf#page=2|Page-only control]]", ...outputs].join("\n\n"));
 			const leaf = app.workspace.getLeaf("tab");
 			await leaf.openFile(noteFile, { state: { mode: "preview", source: true } });
 			app.workspace.setActiveLeaf(leaf, { focus: true });
 		}, { note: COPY_NOTE, outputs });
 		await expect.poll(() => combinedRun.page.evaluate(({ pdf, note }) => (window as any).app.metadataCache.getFirstLinkpathDest(pdf, note)?.path ?? null, { pdf: "sample.pdf", note: COPY_NOTE })).toBe("sample.pdf");
 		await setSteadyLinksEnabled(combinedRun.page, true);
-		for (let i = 0; i < cases.length; i++) await verifyCopiedLink(combinedRun.page, cases[i].expectedText, outputs[i], i);
+		await test.step("PDF++ and Steady Links: page-only control", () => verifyPageOnlyControl(combinedRun.page, outputs));
+		for (let i = 0; i < cases.length; i++) await test.step("PDF++ and Steady Links: " + cases[i].name, () => verifyCopiedLink(combinedRun.page, cases[i].expectedText, outputs[i], i));
 	} finally {
 		await restoreClipboardCapture(combinedRun.page);
 		await combinedRun.close();
@@ -300,15 +352,16 @@ test("captures PDF++ 0.40.31 outputs and verifies each copied text range in both
 		await stockRun.page.evaluate(async ({ bytes, note, outputs }) => {
 			const app = (window as any).app;
 			await app.vault.createBinary("sample.pdf", Uint8Array.from(bytes).buffer);
-			const noteFile = await app.vault.create(note, outputs.join("\n\n"));
+			const noteFile = await app.vault.create(note, ["[[sample.pdf#page=2|Page-only control]]", ...outputs].join("\n\n"));
 			const leaf = app.workspace.getLeaf("tab");
 			await leaf.openFile(noteFile, { state: { mode: "preview", source: true } });
 			app.workspace.setActiveLeaf(leaf, { focus: true });
 		}, { bytes: Array.from(pdf), note: COPY_NOTE, outputs });
 		await closeStartupSettings(stockRun.page);
 		await expect.poll(() => stockRun.page.evaluate(({ pdf, note }) => (window as any).app.metadataCache.getFirstLinkpathDest(pdf, note)?.path ?? null, { pdf: "sample.pdf", note: COPY_NOTE })).toBe("sample.pdf");
+		await test.step("Stock Obsidian: page-only control", () => verifyPageOnlyControl(stockRun.page, outputs));
 		const expectedTexts = [baselineText, repeatedText, "office", splitText, multilineText, rotatedText];
-		for (let i = 0; i < expectedTexts.length; i++) await verifyCopiedLink(stockRun.page, expectedTexts[i], outputs[i], i);
+		for (let i = 0; i < expectedTexts.length; i++) await test.step("Stock Obsidian: " + caseNames[i], () => verifyCopiedLink(stockRun.page, expectedTexts[i], outputs[i], i));
 		expect(await stockRun.page.evaluate(() => !!(window as any).app.plugins.plugins["pdf-plus"])).toBe(false);
 		expect(hash(join(STEADY_LINKS_REPO, "main.js"))).toBe(steadyLinksHash);
 	} finally {

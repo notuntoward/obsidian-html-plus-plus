@@ -1,5 +1,6 @@
 import { hideObscuringImagePlaceholders } from "../capture-image-placeholders";
 import { makePlotlySnapshotsResponsive } from "../plotly-snapshot";
+import { insertHighlightsStylesheet } from "single-file-core/core/notes.js";
 
 export type ResourcePathResolver = (vaultPath: string) => string | null;
 export type DomParserConstructor = new () => DOMParser;
@@ -71,6 +72,7 @@ export function createSandboxedDocumentHtml(
 	if (parsed.documentElement.hasAttribute("data-sfz")) return null;
 	hideObscuringImagePlaceholders(parsed);
 	if (options.snapshotPreview) detachBlockedContent(parsed);
+	if (options.snapshotPreview && parsed.querySelector(".single-file-highlight")) insertHighlightsStylesheet(parsed);
 
 	if (noteStyle) {
 		// Style notes inside their declarative shadow roots so the first paint never shows SingleFile's look.
