@@ -145,9 +145,27 @@ test("HTML highlight preview zooms to readable text, outlines the target, and ow
 		});
 		const box = (await link.boundingBox())!;
 		await page.mouse.move(box.x + 4, box.y + box.height / 2);
+		await page.evaluate(() => {
+			const states = new Set<string>();
+			const start = performance.now();
+			const sample = () => {
+				for (const el of document.querySelectorAll<HTMLElement>(".popover.hover-popover, .notice")) {
+					const box = el.getBoundingClientRect();
+					const style = getComputedStyle(el);
+					if (box.width && box.height && style.visibility === "visible" && Number(style.opacity) >= 0.1) {
+						const frame = el.querySelector<HTMLIFrameElement>("iframe.hpp-html-preview-frame");
+						states.add(JSON.stringify({ kind: el.matches(".notice") ? "notice" : frame?.contentDocument?.body?.textContent?.trim() ? "rendered" : "placeholder", text: el.textContent?.trim().slice(0, 100), box: [Math.round(box.width), Math.round(box.height)] }));
+					}
+				}
+				if (performance.now() - start < 2000) requestAnimationFrame(sample);
+			};
+			(window as any).__previewFrameStates = states;
+			requestAnimationFrame(sample);
+		});
 		await page.keyboard.down("Control");
 		await expect(page.locator(".popover.hover-popover iframe.hpp-html-preview-frame")).toHaveCount(1, { timeout: 12000 });
 		await page.waitForTimeout(1200);
+		expect(await page.evaluate(() => [...(window as any).__previewFrameStates].map((state: string) => JSON.parse(state).kind)), "filename-only placeholder must not paint before the HTML preview").toEqual(["rendered"]);
 		const auto = await read();
 		expect(auto.zoom).toBeGreaterThanOrEqual(140);
 		expect(auto.target).not.toBeNull();

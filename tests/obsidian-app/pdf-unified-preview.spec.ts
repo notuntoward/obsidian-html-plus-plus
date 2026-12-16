@@ -432,3 +432,48 @@ for (const unified of [true, false]) {
 		}
 	});
 }
+
+test("stock Obsidian (no PDF++): the annotation preview zooms to the target and outlines it", async () => {
+	const run = await launchObsidian({ steadyLinksRepo: STEADY_LINKS_REPO });
+	const page = run.page;
+	const note = "StockZoom.md";
+	try {
+		expect(await page.evaluate(() => !!(window as any).app.plugins.plugins["pdf-plus"]), "PDF++ is absent").toBe(false);
+		await seedPdf(page);
+		const annotationId = await discoverAnnotationId(page);
+		await seedNote(page, note, `# stock\n\n[[sample.pdf#page=2&annotation=${annotationId}]] annotated link\n`, "source");
+		await placeCaret(page, note, "[[sample.pdf");
+		await parkMouse(page);
+		await page.keyboard.down("Control");
+		const popover = page.locator(".popover.hover-popover");
+		await expect.poll(() => popover.locator(".pdf-viewer-container").count(), { timeout: 12000 }).toBe(1);
+		await expect.poll(() => page.evaluate(() => !!document.querySelector(".popover.hover-popover.commons-pdf-preview-enhanced")), { timeout: 12000 }).toBe(true);
+		const state = await page.evaluate(() => {
+			const pop = document.querySelector<HTMLElement>(".popover.hover-popover");
+			const scroller = pop?.querySelector<HTMLElement>(".pdf-viewer-container");
+			const pageEl = pop?.querySelector<HTMLElement>('.page[data-page-number="2"]');
+			const outline = pop?.querySelector<SVGPathElement>("path.commons-target-outline");
+			const outlineRect = outline?.getBoundingClientRect();
+			return {
+				enhanced: !!pop?.classList.contains("commons-pdf-preview-enhanced"),
+				header: pop?.querySelector(".commons-preview-path")?.textContent ?? null,
+				pill: pop?.querySelector(".commons-peek-zoom")?.textContent ?? null,
+				pageWidth: pageEl ? Math.round(pageEl.getBoundingClientRect().width) : null,
+				scrollTop: scroller?.scrollTop ?? null,
+				outline: outlineRect ? { w: Math.round(outlineRect.width), h: Math.round(outlineRect.height) } : null,
+			};
+		});
+		console.log("stock zoom:", JSON.stringify(state));
+		expect(state.enhanced).toBe(true);
+		expect(state.header).toBe("sample.pdf");
+		expect(state.outline).not.toBeNull();
+		expect(state.outline!.w).toBeGreaterThan(50);
+		// Readable zoom: the rendered page is wider than its unzoomed fit width.
+		expect(state.pageWidth).toBeGreaterThan(500);
+		const errors = previewErrors(run.errors);
+		if (errors.length) throw new Error("Page errors: " + errors.join("\n"));
+	} finally {
+		await page.keyboard.up("Control").catch(() => undefined);
+		await run.close();
+	}
+});

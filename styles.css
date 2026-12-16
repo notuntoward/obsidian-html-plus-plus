@@ -938,3 +938,5 @@
 	left: 0;
 	z-index: 1;
 }
+
+.hpp-preview-waiting { visibility: hidden; }

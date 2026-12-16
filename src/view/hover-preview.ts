@@ -187,11 +187,13 @@ export async function renderHtmlHoverPreview(
 	file: TFile,
 	subpath: string,
 	autoReadable: boolean,
+	reveal: () => void,
 ): Promise<void> {
 	let source: string;
 	try {
 		source = await app.vault.cachedRead(file);
 	} catch (error) {
+		reveal();
 		new Notice("HTML++ could not read the snapshot preview: " + String(error));
 		return;
 	}
@@ -199,6 +201,7 @@ export async function renderHtmlHoverPreview(
 	const content = popover.hoverEl.querySelector<HTMLElement>(":scope > .file-embed.mod-generic");
 	const win = popover.hoverEl.ownerDocument.defaultView as PreviewWindow | null;
 	if (!content || !win?.DOMParser) {
+		reveal();
 		new Notice("HTML++ could not prepare the snapshot preview.");
 		return;
 	}
@@ -207,6 +210,7 @@ export async function renderHtmlHoverPreview(
 		return resource instanceof TFile ? app.vault.getResourcePath(resource) : null;
 	}, undefined, { snapshotPreview: true });
 	if (html === null) {
+		reveal();
 		new Notice("HTML++ cannot preview self-extracting SingleFile archives.");
 		return;
 	}
@@ -225,6 +229,7 @@ export async function renderHtmlHoverPreview(
 		if (!doc?.body || !frameWin || doc.URL !== "about:srcdoc") return;
 		const target = resolveSubpathRange(createDocumentTextIndex(doc.body), subpath, doc.body);
 		if (!target) {
+			reveal();
 			new Notice("HTML++ could not find the linked target in the snapshot preview.");
 			return;
 		}
@@ -235,6 +240,7 @@ export async function renderHtmlHoverPreview(
 			noteXHeightRatio: noteXHeightRatio(popover.hoverEl.ownerDocument, popover.hoverEl),
 		});
 		previewControls.set(popover.hoverEl, controller);
+		reveal();
 	});
 	frame.srcdoc = html;
 }
@@ -271,7 +277,18 @@ export function registerHtmlHoverPreviews(plugin: Plugin): void {
 			const popover = parent.hoverPopover;
 			if (!popover || popover === previous || !popover.hoverEl.isConnected) return;
 			cancel();
-			void renderHtmlHoverPreview(plugin.app, parent, popover, file, parsed.subpath, (plugin as Plugin & { settings?: { readablePreviewZoom?: boolean } }).settings?.readablePreviewZoom !== false);
+			const root = popover.hoverEl;
+			root.classList.add("hpp-preview-waiting");
+			let cancelReveal = () => {};
+			const reveal = (): void => {
+				cancelReveal();
+				root.classList.remove("hpp-preview-waiting");
+			};
+			cancelReveal = setTimeoutIn(win, reveal, 2500);
+			void renderHtmlHoverPreview(plugin.app, parent, popover, file, parsed.subpath, (plugin as Plugin & { settings?: { readablePreviewZoom?: boolean } }).settings?.readablePreviewZoom !== false, reveal).catch((error: unknown) => {
+				reveal();
+				console.error("HTML++ could not render the snapshot preview", error);
+			});
 		});
 		pending.set(target, cancel);
 		target.addEventListener("mouseleave", cancel, { once: true });

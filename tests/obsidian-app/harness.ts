@@ -301,7 +301,7 @@ export async function launchObsidian(options: { incrementalSearchRepo?: string; 
 	if (options.steadyLinksRepo) {
 		const pluginDir = path.join(vault, ".obsidian", "plugins", STEADY_LINKS_PLUGIN_ID);
 		fs.mkdirSync(pluginDir);
-		linkPluginFiles(pluginDir, options.steadyLinksRepo, undefined, ["main.js", "manifest.json"]);
+		linkPluginFiles(pluginDir, options.steadyLinksRepo, undefined, ["main.js", "manifest.json", "styles.css"]);
 		fs.writeFileSync(path.join(pluginDir, "data.json"), JSON.stringify({ keepLinksSteady: true, ...(options.steadyLinksSettings ?? {}) }));
 	}
 	if (options.watchwordRepo) {
