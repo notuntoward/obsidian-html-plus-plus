@@ -9,10 +9,21 @@ drop the original product requirements. The primary product is an Obsidian
 reader and annotator for existing SingleFile/Zotero HTML snapshots. New-page
 capture is secondary.
 
+## PDF annotation integration
+
+The cross-repository [HTML++/PDF++ integration plan](../../obsidian-commons/docs/pdf-annotator/PLAN.md)
+is keyboard-peek Stage 13. It begins with a feature inventory and user-gated
+decisions; the plan itself does not authorize implementation. The user decided
+Stage 13 precedes this recovery plan's Phase 16, which remains separately gated
+and should be reassessed after Stage 13. Phase 16 remains intact:
+PDF rectangle links and HTML image capture have distinct outputs and gates,
+even if they eventually share interaction or controls.
+
 Do not begin implementation from this plan until it has been reviewed. Each
-phase below has an explicit scope and exit gate. Work stops at a failed gate;
-later phases do not start on the assumption that an incomplete feature is
-"close enough."
+phase below has an explicit scope and exit gate. Do not pass a failed gate or
+start dependent work on the assumption that an incomplete feature is "close
+enough"; continue independent authorized work where possible. Checkpoints are
+opportunities to report progress, not automatic stops or requests to continue.
 
 ## Product goals, ordered
 

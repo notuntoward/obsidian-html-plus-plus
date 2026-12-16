@@ -1,6 +1,11 @@
 # HTML++ handoff
 
-## Current stage: Phase 15 complete; next is Phase 16 equation and graph capture
+## Current roadmap: Phase 15 complete; PDF integration scoping and Phase 16
+
+The [HTML++/PDF++ integration plan](../../obsidian-commons/docs/pdf-annotator/PLAN.md)
+records the feature inventory, user decisions and six PDF++ copy goldens.
+Stage 13 precedes Phase 16; the Stage 13.0 rendered-target gate remains open.
+The PDF plan does not authorize implementation by itself.
 
 Phase 15 ([Copy destination contract](RECOVERY_PLAN.md#phase-15-second-pass-linking-copy-presets-and-keyboard-preview))
 is implemented, including per-slot action overrides and the keyboard-preview
@@ -9,7 +14,9 @@ follow-up and the stock SingleFile/Zotero round trip in Obsidian.
 
 ### Starting the next session
 
-1. Read `AGENTS.md`, this header and [Phase 16](RECOVERY_PLAN.md#phase-16-equation-and-graph-capture)
+1. Read `AGENTS.md` and this header. For PDF integration, begin at Stage 13.0
+   of the linked cross-repository plan; for equation and graph capture, read
+   [Phase 16](RECOVERY_PLAN.md#phase-16-equation-and-graph-capture)
    (16a feasibility proofs before any 16b output; reuse Phase 14's read-only
    element targeting, not its deletion logic).
 2. Branch `commons-adoption` in HTML++ and `obsidian-commons`; HTML++ still

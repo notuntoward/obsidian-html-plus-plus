@@ -6,6 +6,10 @@ interface PageLine {
 	size: number;
 	x: number;
 	y: number;
+	rotation?: number;
+	/** Optional PDF literal-string body, for encoded glyph fixtures. */
+	pdfString?: string;
+	usesFiLigature?: boolean;
 }
 
 interface PageRect {
@@ -25,9 +29,40 @@ export function buildSyntheticPdf(pages: PageLine[][], annotations: Partial<Reco
 	const reserve = (): number => add("");
 	const catalog = reserve();
 	const pagesObj = reserve();
-	const font = add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+	const hasFiLigature = pages.some((lines) => lines.some((line) => line.usesFiLigature));
+	let fontEncoding = "/Encoding /WinAnsiEncoding";
+	if (hasFiLigature) {
+		const toUnicodeMap = [
+			"/CIDInit /ProcSet findresource begin",
+			"12 dict begin",
+			"begincmap",
+			"/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def",
+			"/CMapName /Adobe-Identity-UCS def",
+			"/CMapType 2 def",
+			"1 begincodespacerange",
+			"<00> <FF>",
+			"endcodespacerange",
+			"1 beginbfchar",
+			"<80> <00660069>",
+			"endbfchar",
+			"endcmap",
+			"CMapName currentdict /CMap defineresource pop",
+			"end",
+			"end",
+		].join("\n");
+		const toUnicode = add("<< /Length " + Buffer.byteLength(toUnicodeMap, "latin1") + " >>\nstream\n" + toUnicodeMap + "\nendstream");
+		fontEncoding = "/Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [128 /fi] >> /ToUnicode " + toUnicode + " 0 R";
+	}
+	const font = add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica " + fontEncoding + " >>");
 	const pageIds = pages.map((lines, index) => {
-		const text = lines.map((line) => `BT /F1 ${line.size} Tf 1 0 0 1 ${line.x} ${line.y} Tm (${line.text.replace(/[\\()]/g, "\\$&")}) Tj ET`).join("\n");
+		const text = lines.map((line) => {
+			const radians = (line.rotation ?? 0) * Math.PI / 180;
+			const matrix = [Math.cos(radians), Math.sin(radians), -Math.sin(radians), Math.cos(radians)]
+				.map((value) => Number(value.toFixed(6)))
+				.join(" ");
+			const pdfString = line.pdfString ?? line.text.replace(/[\\()]/g, "\\$&");
+			return `BT /F1 ${line.size} Tf ${matrix} ${line.x} ${line.y} Tm (${pdfString}) Tj ET`;
+		}).join("\n");
 		// A page background makes the crop self-identifying even where no annotation covers it.
 		const content = (background ? `${background.join(" ")} rg 0 0 595 842 re f\n` : "") + text;
 		const contents = add(`<< /Length ${Buffer.byteLength(content, "latin1")} >>\nstream\n${content}\nendstream`);
