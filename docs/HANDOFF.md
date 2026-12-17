@@ -1,5 +1,69 @@
 # HTML++ handoff
 
+## 2026-12-16 — Stage 13.3 desktop checkpoint accepted
+
+- The user accepted the lighter highlight. After that change, commons passed
+  916 tests, the three affected consumer builds passed (including HTML++ 302
+  unit tests), HTML++ browser tests passed 206, and the final disposable
+  preview/backlink run passed 26. The initial parallel run timed out in two
+  tests; the affected full gates passed when rerun sequentially.
+- The verified rebuilt production artifact is
+  `C:\Users\scott\repos\obsidian-html-plus-plus\main.js`, SHA-256
+  `83b24e23327b03abca7075c151bd6f8e42ef0267a5f9717a0c8f32ff5ff14203`.
+  PDF virtualization, real-device mobile parity and selection coexistence
+  with PDF++ in the disposable fixture remain unverified. PDF note creation
+  and sidebar navigation are deferred to Stage 13.4. No publication was
+  requested.
+
+## 2026-12-17 — PDF backlink paint acceptance pending
+
+- The user reported washed-out highlighted text. A stricter painted-pixel
+  regression reproduced about 48 luminance levels of glyph brightening; a
+  lighter tint and layer-level multiply blending now keep the test delta below
+  12 while retaining a visible tint. The real-session visual check is pending.
+- Focused commons PDF tests passed 60 cases, community lint for the changed
+  source and typecheck passed, and the two backlink plus three required preview
+  disposable-app specs passed 26 cases with PDF++ on and off. Earlier full
+  gates predate this change; rerun the affected full gates after user acceptance.
+- The verified production bundle is
+  `C:\Users\scott\repos\obsidian-html-plus-plus\main.js`, SHA-256
+  `83b24e23327b03abca7075c151bd6f8e42ef0267a5f9717a0c8f32ff5ff14203`.
+  PDF++'s own layer blocked text selection in the disposable fixture, and
+  virtualization and mobile parity remain unverified. The user deferred PDF
+  note creation and the PDF sidebar to Stage 13.4.
+
+## 2026-12-17 — PDF backlink rendering follow-up
+
+- Commons now paints translucent, layer-aligned backlinks, waits for delayed
+  viewer readiness, cleans up overlay layers and refuses to identify saved
+  selections by PDF++ transient selection markup.
+- Disposable Obsidian checks pass with PDF++ 0.40.31 on and off: saved glyphs
+  stay visible and aligned, the overlay returns after closing the PDF and
+  reloading HTML++, the PDF and Markdown fixture bytes remain unchanged, and
+  the arrival outline visibly flashes and fades on a revisit. The user's
+  missing flash did not reproduce here; real-session acceptance remains open.
+- The user clarified that deleting the Markdown link removes the PDF highlight.
+  The user confirmed that removing the highlight with the last link is desired.
+- The focused app plus three required preview specs passed 25 cases. Commons
+  PDF tests passed 25 cases and its typecheck passed. The full commons and
+  consumer gates remain deferred pending user verification.
+- The verified production bundle is
+  `C:\Users\scott\repos\obsidian-html-plus-plus\main.js`, SHA-256
+  `2c8cc8b350c80d0862bf76cf34cd5265d143cb1a7d35ee6c2b0c4c62f71dbdaa`.
+  Zoom/rotation, overlap, simultaneous views and selection interaction still
+  need evidence; no real vault was opened.
+
+## 2026-12-16 — Stage 13.3 PDF backlink discovery foundation
+
+- HTML++ now installs a commons-owned PDF backlink overlay for saved Markdown
+  links and embeds. Resolved selections are painted independently in the PDF
+  text layer; double-click opens and selects the exact source occurrence.
+- Ambiguous or unresolved saved targets report visible status instead of
+  painting guessed text. Copying without saving the link remains non-durable.
+- Focused commons discovery/overlay regressions and HTML++ navigation
+  type/tests pass. Reload, virtualization, overlap/coexistence and real-device
+  acceptance remain separate Stage 13.3 gates.
+
 ## 2026-12-16 — Stage 13.2 PDF selection copy
 
 - Native PDF text selections now copy PDF++-compatible links through the existing

@@ -13,7 +13,7 @@ import {
 	type WorkspaceLeaf,
 } from "obsidian";
 import { onEachDocument, ownerWindow, readClipboardIn, writeClipboardIn } from "commons/windows";
-import { buildPdfSelectionSubpath, capturePdfTextSelection, installPdfRectEmbeds, isPdfView, installPdfSubpathNavigation, installReadingPdfPreview, registerPdfFeatureOwner, registerPdfSharedFeature, type PdfTextSelection } from "commons/pdf";
+import { buildPdfSelectionSubpath, capturePdfTextSelection, installPdfBacklinkHighlights, installPdfRectEmbeds, isPdfView, installPdfSubpathNavigation, installReadingPdfPreview, parsePdfSubpath, registerPdfFeatureOwner, registerPdfSharedFeature, type PdfBacklinkOccurrence, type PdfTextSelection } from "commons/pdf";
 import { HIGHLIGHT_PALETTE, getHighlightColor, getHighlightTextColor, type HighlightColorName } from "commons/color";
 import { focusLeafAndWindow, getActiveLeafInFocusedWindow, getRegisteredViewType, isLeafAttached, openFileInLeaf } from "commons/workspace";
 import { registerHotkeyPolicy, type HotkeyPolicyRegistration } from "commons/keyboard";
@@ -31,6 +31,7 @@ import {
 	revealInFileManager,
 } from "./capture";
 import { HtmlPlusPlusView } from "./view/html-view";
+import { openMarkdownReference } from "./view/hover-preview";
 import {
 	anySlotCopies,
 	CHOOSER_PRESETS,
@@ -116,6 +117,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 	private lastCapturedFile: TFile | null = null;
 	private lastMarkdownTarget: { leaf: WorkspaceLeaf; path: string } | null = null;
 	private pdfSelections = new WeakMap<Document, PdfTextSelection>();
+	private pdfBacklinkStatus = "";
 
 	/** The Markdown editor the user most recently worked in; Auto-focus and Auto-paste never choose another one. */
 	recentMarkdownTarget(): { leaf: WorkspaceLeaf; path: string } | null {
@@ -552,6 +554,59 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		});
 		this.register(registerPdfSharedFeature(this.app, "navigation", () => installPdfSubpathNavigation(this.app)));
 		this.register(registerPdfSharedFeature(this.app, "embed", () => installPdfRectEmbeds(this.app)));
+		this.register(installPdfBacklinkHighlights(this.app, {
+			getColor: (occurrence: PdfBacklinkOccurrence) => {
+				const subpath = parsePdfSubpath(occurrence.subpath);
+				const name = HIGHLIGHT_PALETTE.find((entry) => entry.name === subpath.color)?.name ?? "yellow";
+				const leaf = getActiveLeafInFocusedWindow(this.app);
+				const doc = leaf?.view.containerEl?.ownerDocument;
+				const theme = doc?.body.classList.contains("theme-dark") ? "dark" : "light";
+				return getHighlightColor(name, theme);
+			},
+			onStatus: (backlinks) => {
+				const status = [
+					...backlinks.resolved.map((entry) => `resolved:${entry.sourcePath}:${entry.reference.original}`),
+					...backlinks.ambiguous.map((entry) => `ambiguous:${entry.sourcePath}:${entry.reference.original}`),
+					...backlinks.unresolved.map((entry) => `unresolved:${entry.sourcePath}:${entry.reference.original}`),
+				].join("|");
+				if (status === this.pdfBacklinkStatus) return;
+				this.pdfBacklinkStatus = status;
+				if (backlinks.ambiguous.length) {
+					new Notice(`HTML++ found ${backlinks.ambiguous.length} ambiguous PDF backlink target${backlinks.ambiguous.length === 1 ? "" : "s"}.`, 0);
+				} else if (backlinks.unresolved.length) {
+					new Notice(`HTML++ found ${backlinks.unresolved.length} unresolved PDF backlink target${backlinks.unresolved.length === 1 ? "" : "s"}.`, 0);
+				}
+			},
+			onActivate: (occurrences: PdfBacklinkOccurrence[], event: MouseEvent) => {
+				const win = event.view ?? ownerWindow(getActiveLeafInFocusedWindow(this.app)?.view.containerEl);
+				const open = (occurrence: PdfBacklinkOccurrence): void => {
+					const source = this.app.vault.getAbstractFileByPath(occurrence.sourcePath);
+					if (!(source instanceof TFile)) {
+						new Notice("HTML++ could not find the PDF backlink source note.");
+						return;
+					}
+					void openMarkdownReference(
+						this.app,
+						source,
+						occurrence.reference,
+						occurrence.occurrence,
+						occurrence.matchCount,
+						win,
+					).catch((error: unknown) => new Notice("HTML++ could not open the PDF backlink: " + String(error)));
+				};
+				if (occurrences.length === 1) {
+					open(occurrences[0]);
+					return;
+				}
+				const menu = new Menu();
+				for (const occurrence of occurrences) {
+					menu.addItem((item) => item
+						.setTitle(`${occurrence.sourcePath} (line ${occurrence.reference.position.start.line + 1})`)
+						.onClick(() => open(occurrence)));
+				}
+				menu.showAtPosition({ x: event.clientX, y: event.clientY }, win?.document);
+			},
+		}));
 		this.register(registerPdfFeatureOwner(this.app, "reading", 10, () => installReadingPdfPreview(this.app, {
 			readableZoom: () => this.settings.readablePreviewZoom !== false,
 			unifiedPreview: () => true,

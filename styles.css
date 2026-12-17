@@ -940,3 +940,17 @@
 }
 
 .hpp-preview-waiting { visibility: hidden; }
+.commons-pdf-backlink-status {
+	position: absolute;
+	top: 8px;
+	right: 8px;
+	z-index: 30;
+	max-width: min(280px, calc(100% - 16px));
+	padding: 6px 8px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 6px;
+	background: var(--background-primary);
+	color: var(--text-muted);
+	font-size: var(--font-smallest);
+	box-shadow: var(--shadow-s);
+}
