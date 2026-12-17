@@ -75,6 +75,8 @@ export interface CopyTarget {
 	title: string;
 	url: string;
 	id: string;
+	page?: number;
+	selection?: string;
 }
 
 export function displayTemplateFor(settings: CopyPresetSettings, preset: LinkTemplatePreset): string | null {
@@ -113,6 +115,8 @@ export function renderCopyPayload(settings: CopyPresetSettings, target: CopyTarg
 		// Avoid parsing snapshot metadata unless a template actually requests it.
 		get url() { return target.url; },
 		id: target.id,
+		page: target.page === undefined ? "" : String(target.page),
+		selection: target.selection ?? "",
 	};
 	const displayTemplate = displayTemplateFor(settings, preset) ?? "{{text}}";
 	const display = singleLine(renderLinkTemplate(displayTemplate, values)) || target.basename;

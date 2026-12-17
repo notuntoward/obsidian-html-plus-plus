@@ -1,5 +1,33 @@
 # HTML++ handoff
 
+## 2026-12-16 — Stage 13.2 PDF selection copy
+
+- Native PDF text selections now copy PDF++-compatible links through the existing
+  HTML++ copy presets. The fallback four-color palette appears when PDF++ is
+  absent; it does not replace PDF++'s palette when PDF++ is loaded.
+- Selection capture uses commons sparse text-item IDs and character offsets.
+  Unsupported cross-page, stale or toolbar selections are rejected visibly.
+  Clipboard failures and missing/closed Markdown auto-paste targets report
+  their exact outcome instead of success.
+- Follow-up regression: opening Obsidian's command palette can clear the live
+  browser `Selection` after a valid PDF selection. The command now uses the
+  last validated selection snapshot, while command-palette key events no
+  longer erase that snapshot; a disposable test clears the range, invokes the
+  real command-palette item and verifies the clipboard payload.
+- Verification: the consumer build passed lint, community review, README
+  checks, typecheck and 302 unit tests; `npm run test:browser` passed all 206
+  cases; the disposable PDF-copy spec passed all 7 cases, including clipboard
+  denial, stale selection, closed auto-paste target, pop-out keyboard use in
+  light/dark themes and all six PDF++ 0.40.31 reciprocal goldens.
+- The production artifact fingerprint is verified in
+  `C:\Users\scott\repos\obsidian-html-plus-plus\main.js`. User testing already
+  confirmed the command, popup copy, auto-paste and unchanged PDF. No real vault
+  was opened for the final gate; actual Obsidian visual acceptance remains
+  separate from this disposable-app validation.
+- No PDF bytes are changed and no backlink overlay is rendered by copy. Saving
+  the copied link in a Markdown note is still the durable source for later
+  backlink work (Stage 13.3).
+
 ## Current roadmap: Phase 15 complete; PDF integration scoping and Phase 16
 
 The [HTML++/PDF++ integration plan](../../obsidian-commons/docs/pdf-annotator/PLAN.md)

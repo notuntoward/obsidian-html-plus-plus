@@ -120,6 +120,146 @@ async function copyWithYellowPalette(page: Page): Promise<string> {
 	}
 }
 
+async function copyWithHtmlPalette(page: Page): Promise<string> {
+	await page.evaluate(() => {
+		Reflect.deleteProperty(window, "pdfSelectionCopyOutput");
+		Reflect.deleteProperty(window, "pdfSelectionClipboardError");
+		const clipboard = navigator.clipboard;
+		const descriptor = Object.getOwnPropertyDescriptor(clipboard, "writeText");
+		if (!descriptor?.configurable) throw new Error("Clipboard writer cannot be safely intercepted");
+		Reflect.set(window, "pdfSelectionClipboardDescriptor", descriptor);
+		Object.defineProperty(clipboard, "writeText", {
+			...descriptor,
+			value: async (text: string) => {
+				Reflect.set(window, "pdfSelectionCopyOutput", text);
+			},
+		});
+	});
+	try {
+		await page.locator('.hpp-pdf-copy-palette button[data-highlight-color="yellow"]').click();
+		const output = await page.evaluate(() => Reflect.get(window, "pdfSelectionCopyOutput"));
+		if (typeof output !== "string") throw new Error("HTML++ PDF palette did not write a link through the clipboard API");
+		return output;
+	} finally {
+		await page.evaluate(() => {
+			const descriptor = Reflect.get(window, "pdfSelectionClipboardDescriptor") as PropertyDescriptor | undefined;
+			if (descriptor) Object.defineProperty(navigator.clipboard, "writeText", descriptor);
+			Reflect.deleteProperty(window, "pdfSelectionClipboardDescriptor");
+		});
+	}
+}
+
+async function copyWithHtmlCommand(page: Page): Promise<string> {
+	await page.evaluate(() => {
+		const clipboard = navigator.clipboard;
+		const descriptor = Object.getOwnPropertyDescriptor(clipboard, "writeText");
+		if (!descriptor?.configurable) throw new Error("Clipboard writer cannot be safely intercepted");
+		Reflect.set(window, "pdfSelectionClipboardDescriptor", descriptor);
+		Reflect.deleteProperty(window, "pdfSelectionCommandOutput");
+		Object.defineProperty(clipboard, "writeText", {
+			...descriptor,
+			value: async (text: string) => { Reflect.set(window, "pdfSelectionCommandOutput", text); },
+		});
+		window.getSelection()?.removeAllRanges();
+	});
+	try {
+		await runHtmlCopyCommand(page);
+		await expect.poll(async () =>
+			typeof await page.evaluate(() => Reflect.get(window, "pdfSelectionCommandOutput")) === "string",
+		{ timeout: 5000 }).toBe(true);
+		const output = await page.evaluate(() => Reflect.get(window, "pdfSelectionCommandOutput"));
+		if (typeof output !== "string") throw new Error("HTML++ PDF command did not write the cached selection through the clipboard API");
+		return output;
+	} finally {
+		await page.evaluate(() => {
+			const descriptor = Reflect.get(window, "pdfSelectionClipboardDescriptor") as PropertyDescriptor | undefined;
+			if (descriptor) Object.defineProperty(navigator.clipboard, "writeText", descriptor);
+			Reflect.deleteProperty(window, "pdfSelectionClipboardDescriptor");
+		});
+	}
+}
+
+async function runHtmlCopyCommand(page: Page): Promise<void> {
+	await page.keyboard.press("Control+P");
+	const prompt = page.locator(".prompt-input");
+	await expect(prompt).toBeVisible();
+	await prompt.fill("Copy PDF selection link");
+	await expect(page.locator(".suggestion-item.is-selected")).toContainText("Copy PDF selection link");
+	await page.keyboard.press("Enter");
+	await expect(prompt).not.toBeVisible();
+}
+
+async function installClipboardSink(page: Page, outputKey: string): Promise<void> {
+	await page.evaluate((outputKey) => {
+		const descriptor = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+		if (descriptor && !descriptor.configurable) throw new Error("Clipboard property cannot be safely intercepted");
+		Reflect.set(window, "pdfSelectionClipboardProperty", descriptor ?? null);
+		Object.defineProperty(navigator, "clipboard", {
+			configurable: true,
+			value: { writeText: async (text: string) => { Reflect.set(window, outputKey, text); } },
+		});
+	}, outputKey);
+}
+
+async function restoreClipboardProperty(page: Page): Promise<void> {
+	await page.evaluate(() => {
+		const descriptor = Reflect.get(window, "pdfSelectionClipboardProperty") as PropertyDescriptor | null;
+		if (descriptor) Object.defineProperty(navigator, "clipboard", descriptor);
+		else Reflect.deleteProperty(navigator, "clipboard");
+		Reflect.deleteProperty(window, "pdfSelectionClipboardProperty");
+	});
+}
+
+async function openPdfInMain(page: Page, pdf: Buffer): Promise<void> {
+	await page.evaluate(async ({ bytes }) => {
+		const app = (window as any).app;
+		await app.vault.createBinary("sample.pdf", Uint8Array.from(bytes).buffer);
+		const leaf = app.workspace.getLeaf("tab");
+		await leaf.openFile(app.vault.getFileByPath("sample.pdf"));
+		app.workspace.setActiveLeaf(leaf, { focus: true });
+		Reflect.set(window, "pdfPlusSelectionLeaf", leaf);
+	}, { bytes: Array.from(pdf) });
+	await focusPdf(page);
+	await scrollPdfPageIntoView(page, 2);
+}
+
+async function scrollPdfPageIntoView(page: Page, pageNumber: number): Promise<void> {
+	const pdfPage = page.locator(`.pdf-viewer-container .page[data-page-number="${pageNumber}"]`);
+	await expect(pdfPage).toHaveCount(1, { timeout: 15_000 });
+	await pdfPage.evaluate((element) => {
+		const viewer = element.closest<HTMLElement>(".pdf-viewer-container");
+		if (!viewer) throw new Error("PDF page has no viewer container");
+		viewer.scrollTop += element.getBoundingClientRect().top - viewer.getBoundingClientRect().top - 8;
+	});
+}
+
+async function openPdfInPopout(main: Page, pdf: Buffer): Promise<Page> {
+	await main.evaluate(async ({ bytes }) => {
+		const app = (window as any).app;
+		await app.vault.createBinary("sample.pdf", Uint8Array.from(bytes).buffer);
+		const leaf = app.workspace.getLeaf("window");
+		await leaf.openFile(app.vault.getFileByPath("sample.pdf"));
+		app.workspace.setActiveLeaf(leaf, { focus: true });
+		const win = leaf.view.containerEl.ownerDocument.defaultView;
+		if (!win) throw new Error("PDF pop-out window is unavailable");
+		Reflect.set(win, "pdfPlusSelectionLeaf", leaf);
+	}, { bytes: Array.from(pdf) });
+	let popout: Page | undefined;
+	await expect.poll(async () => {
+		for (const candidate of main.context().pages()) {
+			if (candidate !== main && await candidate.locator(".pdf-viewer-container").count()) {
+				popout = candidate;
+				return true;
+			}
+		}
+		return false;
+	}, { timeout: 15_000 }).toBe(true);
+	if (!popout) throw new Error("PDF pop-out was not found");
+	await focusPdf(popout);
+	await scrollPdfPageIntoView(popout, 2);
+	return popout;
+}
+
 async function closeStartupSettings(page: Page): Promise<void> {
 	for (const candidate of page.context().pages()) {
 		if (candidate !== page && candidate.url() === "about:blank" && (await candidate.title()).startsWith("Settings - ")) await candidate.close();
@@ -192,12 +332,15 @@ async function verifyCopiedLink(page: Page, expectedText: string, expectedOutput
 			app.workspace.setActiveLeaf(leaf, { focus: true });
 		}, COPY_NOTE);
 	}
-	const params = new URLSearchParams(expectedOutput.slice(expectedOutput.indexOf("#") + 1, expectedOutput.indexOf("|")));
+	const fragmentEnd = expectedOutput.includes("|")
+		? expectedOutput.indexOf("|")
+		: expectedOutput.indexOf("]]");
+	const params = new URLSearchParams(expectedOutput.slice(expectedOutput.indexOf("#") + 1, fragmentEnd));
 	const pageNumber = Number(params.get("page"));
 	const values = params.get("selection")?.split(",").map(Number);
 	if (values?.length !== 4 || !values.every(Number.isFinite) || !Number.isInteger(pageNumber)) throw new Error("Expected a PDF page and text-selection range");
 	const expectedRange = [[values[0], values[1]], [values[2], values[3]]];
-	const expectedHref = expectedOutput.slice(2, expectedOutput.indexOf("|"));
+	const expectedHref = expectedOutput.slice(2, fragmentEnd);
 	const link = page.locator('a.internal-link[data-href="' + expectedHref + '"]').last();
 	await expect(link).toBeVisible();
 	await link.click();
@@ -271,6 +414,307 @@ async function verifyCopiedLink(page: Page, expectedText: string, expectedOutput
 		};
 	}, { pageNumber, expectedRange }), { timeout: 15_000 }).toMatchObject({ file: "sample.pdf", page: pageNumber, range: expectedRange, selectedText: expectedText, visible: true, rangeVisible: true, competingOffscreen: true });
 }
+
+test("copies an ordinary PDF text selection through the HTML++ fallback palette", async () => {
+	test.setTimeout(180_000);
+	const steadyLinksHash = hash(join(STEADY_LINKS_REPO, "main.js"));
+	const expectedText = "Page 2 of the disposable keyboard-peek fixture";
+	const pdf = selectionPdf([1, 0.8, 0.8]);
+	const stockRun = await launchObsidian({ steadyLinksRepo: STEADY_LINKS_REPO });
+	try {
+		await setSteadyLinksEnabled(stockRun.page, false);
+		await stockRun.page.evaluate(async ({ bytes }) => {
+			const app = (window as any).app;
+			await app.vault.createBinary("sample.pdf", Uint8Array.from(bytes).buffer);
+			const leaf = app.workspace.getLeaf("tab");
+			await leaf.openFile(app.vault.getFileByPath("sample.pdf"));
+			app.workspace.setActiveLeaf(leaf, { focus: true });
+			Reflect.set(window, "pdfPlusSelectionLeaf", leaf);
+		}, { bytes: Array.from(pdf) });
+		await focusPdf(stockRun.page);
+		const target = stockRun.page.locator('.pdf-viewer-container .page[data-page-number="2"] .textLayer > span').filter({ hasText: expectedText });
+		await expect(target).toHaveCount(1, { timeout: 15_000 });
+		await selectTextByMouse(stockRun.page, target, expectedText, target, expectedText, expectedText);
+		await expect(stockRun.page.locator('.hpp-pdf-copy-palette')).toBeVisible({ timeout: 15_000 });
+		const output = await copyWithHtmlPalette(stockRun.page);
+		expect(output).toBe("[[sample.pdf#page=2&selection=2,0,2,46&color=yellow]]");
+		await stockRun.page.evaluate(async ({ note, output }) => {
+			const app = (window as any).app;
+			for (const leaf of app.workspace.getLeavesOfType("pdf")) leaf.detach();
+			const noteFile = await app.vault.create(note, output);
+			const leaf = app.workspace.getLeaf("tab");
+			await leaf.openFile(noteFile, { state: { mode: "preview", source: true } });
+			app.workspace.setActiveLeaf(leaf, { focus: true });
+		}, { note: COPY_NOTE, output });
+		await verifyCopiedLink(stockRun.page, expectedText, output, 0);
+		expect(await stockRun.page.evaluate(() => !!(window as any).app.plugins.plugins["pdf-plus"])).toBe(false);
+		expect(hash(join(STEADY_LINKS_REPO, "main.js"))).toBe(steadyLinksHash);
+	} finally {
+		await stockRun.close();
+	}
+	expect(stockRun.errors).toEqual([]);
+});
+
+test("copies the last valid PDF selection when the command palette collapses the browser range", async () => {
+	test.setTimeout(180_000);
+	const expectedText = "Page 2 of the disposable keyboard-peek fixture";
+	const pdf = selectionPdf([1, 0.8, 0.8]);
+	const run = await launchObsidian({ steadyLinksRepo: STEADY_LINKS_REPO });
+	try {
+		await setSteadyLinksEnabled(run.page, false);
+		await run.page.evaluate(async ({ bytes }) => {
+			const app = (window as any).app;
+			await app.vault.createBinary("sample.pdf", Uint8Array.from(bytes).buffer);
+			const leaf = app.workspace.getLeaf("tab");
+			await leaf.openFile(app.vault.getFileByPath("sample.pdf"));
+			app.workspace.setActiveLeaf(leaf, { focus: true });
+			Reflect.set(window, "pdfPlusSelectionLeaf", leaf);
+		}, { bytes: Array.from(pdf) });
+		await focusPdf(run.page);
+		const target = run.page.locator('.pdf-viewer-container .page[data-page-number="2"] .textLayer > span').filter({ hasText: expectedText });
+		await expect(target).toHaveCount(1, { timeout: 15_000 });
+		await selectTextByMouse(run.page, target, expectedText, target, expectedText, expectedText);
+		await expect(run.page.locator(".hpp-pdf-copy-palette")).toBeVisible({ timeout: 15_000 });
+		const output = await copyWithHtmlCommand(run.page);
+		expect(output).toBe("[[sample.pdf#page=2&selection=2,0,2,46&color=yellow]]");
+		await expect(run.page.getByText("PDF selection link copied. It becomes a durable backlink only after saving it in a note.")).toBeVisible();
+	} finally {
+		await run.close();
+	}
+	expect(run.errors).toEqual([]);
+});
+
+test("reports clipboard denial and does not auto-paste the PDF link", async () => {
+	test.setTimeout(180_000);
+	const expectedText = "Page 2 of the disposable keyboard-peek fixture";
+	const run = await launchObsidian({ steadyLinksRepo: STEADY_LINKS_REPO });
+	try {
+		await setSteadyLinksEnabled(run.page, false);
+		const pdf = selectionPdf([1, 0.8, 0.8]);
+		await run.page.evaluate(async ({ bytes }) => {
+			const app = (window as any).app;
+			const note = await app.vault.create("Clipboard target.md", "LEAVE THIS NOTE UNCHANGED\n");
+			const noteLeaf = app.workspace.getLeaf("tab");
+			await noteLeaf.openFile(note);
+			app.workspace.setActiveLeaf(noteLeaf, { focus: true });
+			const plugin = app.plugins.plugins["html-plus-plus"];
+			Object.assign(plugin.settings, { autoFocusPasteTarget: true, autoPasteHighlightLink: true });
+			await app.vault.createBinary("sample.pdf", Uint8Array.from(bytes).buffer);
+			const pdfLeaf = app.workspace.getLeaf("tab");
+			await pdfLeaf.openFile(app.vault.getFileByPath("sample.pdf"));
+			app.workspace.setActiveLeaf(pdfLeaf, { focus: true });
+			Reflect.set(window, "pdfPlusSelectionLeaf", pdfLeaf);
+		}, { bytes: Array.from(pdf) });
+		await focusPdf(run.page);
+		await scrollPdfPageIntoView(run.page, 2);
+		await expect.poll(() => run.page.evaluate(() =>
+			(window as any).app.plugins.plugins["html-plus-plus"].recentMarkdownTarget()?.path ?? null,
+		)).toBe("Clipboard target.md");
+		const target = run.page.locator('.pdf-viewer-container .page[data-page-number="2"] .textLayer > span').filter({ hasText: expectedText });
+		await expect(target).toHaveCount(1, { timeout: 15_000 });
+		await selectTextByMouse(run.page, target, expectedText, target, expectedText, expectedText);
+		await expect(run.page.locator(".hpp-pdf-copy-palette")).toBeVisible({ timeout: 15_000 });
+		await run.page.evaluate(() => {
+			const clipboard = navigator.clipboard;
+			const descriptor = Object.getOwnPropertyDescriptor(clipboard, "writeText");
+			if (!descriptor?.configurable) throw new Error("Clipboard writer cannot be safely intercepted");
+			Reflect.set(window, "pdfSelectionClipboardDescriptor", descriptor);
+			Object.defineProperty(clipboard, "writeText", {
+				...descriptor,
+				value: async () => { throw new DOMException("Clipboard denied", "NotAllowedError"); },
+			});
+		});
+		try {
+			await run.page.locator('.hpp-pdf-copy-palette button[data-highlight-color="yellow"]').click();
+			await expect(run.page.getByText("HTML++ could not access the clipboard in this window.")).toBeVisible();
+			await expect(run.page.getByText("PDF selection link copied. It becomes a durable backlink only after saving it in a note.")).toHaveCount(0);
+			const state = await run.page.evaluate(async () => {
+				const app = (window as any).app;
+				const file = app.vault.getFileByPath("Clipboard target.md");
+				return {
+					note: await app.vault.cachedRead(file),
+					active: app.workspace.activeLeaf?.view?.file?.path,
+				};
+			});
+			expect(state).toEqual({ note: "LEAVE THIS NOTE UNCHANGED\n", active: "sample.pdf" });
+		} finally {
+			await run.page.evaluate(() => {
+				const descriptor = Reflect.get(window, "pdfSelectionClipboardDescriptor") as PropertyDescriptor | undefined;
+				if (descriptor) Object.defineProperty(navigator.clipboard, "writeText", descriptor);
+				Reflect.deleteProperty(window, "pdfSelectionClipboardDescriptor");
+			});
+		}
+	} finally {
+		await run.close();
+	}
+	expect(run.errors).toEqual([]);
+});
+
+test("rejects a stale PDF selection without replacing existing clipboard content", async () => {
+	test.setTimeout(180_000);
+	const expectedText = "Page 2 of the disposable keyboard-peek fixture";
+	const run = await launchObsidian({ steadyLinksRepo: STEADY_LINKS_REPO });
+	try {
+		await setSteadyLinksEnabled(run.page, false);
+		await openPdfInMain(run.page, selectionPdf([1, 0.8, 0.8]));
+		const target = run.page.locator('.pdf-viewer-container .page[data-page-number="2"] .textLayer > span').filter({ hasText: expectedText });
+		await expect(target).toHaveCount(1, { timeout: 15_000 });
+		await selectTextByMouse(run.page, target, expectedText, target, expectedText, expectedText);
+		await expect(run.page.locator(".hpp-pdf-copy-palette")).toBeVisible({ timeout: 15_000 });
+		const page = run.page.locator('.pdf-viewer-container .page[data-page-number="2"]');
+		await page.scrollIntoViewIfNeeded();
+		const [pageRect, viewerRect] = await Promise.all([
+			page.boundingBox(),
+			run.page.locator(".pdf-viewer-container").boundingBox(),
+		]);
+		if (!pageRect || !viewerRect) throw new Error("Synthetic PDF page has no visible bounds");
+		const clickPoint = {
+			x: Math.max(viewerRect.x + 8, Math.min(pageRect.x + pageRect.width / 2, viewerRect.x + viewerRect.width - 8)),
+			y: viewerRect.y + viewerRect.height - 40,
+		};
+		expect(await run.page.evaluate(({ x, y }) =>
+			!!document.elementFromPoint(x, y)?.closest(".pdf-viewer-container"), clickPoint)).toBe(true);
+		await run.page.mouse.click(clickPoint.x, clickPoint.y);
+		expect(await run.page.evaluate(() => window.getSelection()?.toString() ?? "")).toBe("");
+		await expect(run.page.locator(".hpp-pdf-copy-palette")).toHaveCount(0);
+		await run.page.evaluate(() => {
+			Reflect.set(window, "pdfSelectionCommandOutput", "clipboard sentinel");
+			const clipboard = navigator.clipboard;
+			const descriptor = Object.getOwnPropertyDescriptor(clipboard, "writeText");
+			if (!descriptor?.configurable) throw new Error("Clipboard writer cannot be safely intercepted");
+			Reflect.set(window, "pdfSelectionClipboardDescriptor", descriptor);
+			Object.defineProperty(clipboard, "writeText", {
+				...descriptor,
+				value: async (text: string) => { Reflect.set(window, "pdfSelectionCommandOutput", text); },
+			});
+		});
+		try {
+			await runHtmlCopyCommand(run.page);
+			await expect(run.page.getByText("Select PDF text first; unsupported or stale selections cannot create a link.")).toBeVisible();
+			expect(await run.page.evaluate(() => Reflect.get(window, "pdfSelectionCommandOutput"))).toBe("clipboard sentinel");
+		} finally {
+			await run.page.evaluate(() => {
+				const descriptor = Reflect.get(window, "pdfSelectionClipboardDescriptor") as PropertyDescriptor | undefined;
+				if (descriptor) Object.defineProperty(navigator.clipboard, "writeText", descriptor);
+				Reflect.deleteProperty(window, "pdfSelectionClipboardDescriptor");
+			});
+		}
+	} finally {
+		await run.close();
+	}
+	expect(run.errors).toEqual([]);
+});
+
+test("leaves a closed auto-paste target untouched after copying a PDF link", async () => {
+	test.setTimeout(180_000);
+	const expectedText = "Page 2 of the disposable keyboard-peek fixture";
+	const run = await launchObsidian({ steadyLinksRepo: STEADY_LINKS_REPO });
+	try {
+		await setSteadyLinksEnabled(run.page, false);
+		await run.page.evaluate(async ({ bytes }) => {
+			const app = (window as any).app;
+			const note = await app.vault.create("Closed target.md", "DO NOT PASTE HERE\n");
+			const noteLeaf = app.workspace.getLeaf("tab");
+			await noteLeaf.openFile(note);
+			app.workspace.setActiveLeaf(noteLeaf, { focus: true });
+			const plugin = app.plugins.plugins["html-plus-plus"];
+			Object.assign(plugin.settings, { autoFocusPasteTarget: true, autoPasteHighlightLink: true });
+			await app.vault.createBinary("sample.pdf", Uint8Array.from(bytes).buffer);
+			const pdfLeaf = app.workspace.getLeaf("tab");
+			await pdfLeaf.openFile(app.vault.getFileByPath("sample.pdf"));
+			app.workspace.setActiveLeaf(pdfLeaf, { focus: true });
+			noteLeaf.detach();
+			Reflect.set(window, "pdfPlusSelectionLeaf", pdfLeaf);
+		}, { bytes: Array.from(selectionPdf([1, 0.8, 0.8])) });
+		await focusPdf(run.page);
+		await scrollPdfPageIntoView(run.page, 2);
+		const target = run.page.locator('.pdf-viewer-container .page[data-page-number="2"] .textLayer > span').filter({ hasText: expectedText });
+		await expect(target).toHaveCount(1, { timeout: 15_000 });
+		await selectTextByMouse(run.page, target, expectedText, target, expectedText, expectedText);
+		await expect(run.page.locator(".hpp-pdf-copy-palette")).toBeVisible({ timeout: 15_000 });
+		const output = await copyWithHtmlPalette(run.page);
+		expect(output).toBe("[[sample.pdf#page=2&selection=2,0,2,46&color=yellow]]");
+		await expect(run.page.getByText("PDF link copied. Auto-focus and Auto-paste left Markdown untouched: the note you last edited is no longer open.")).toBeVisible();
+		const noteText = await run.page.evaluate(async () => {
+			const app = (window as any).app;
+			return app.vault.cachedRead(app.vault.getFileByPath("Closed target.md"));
+		});
+		expect(noteText).toBe("DO NOT PASTE HERE\n");
+		expect(await run.page.evaluate(() => (window as any).app.workspace.activeLeaf?.view?.file?.path)).toBe("sample.pdf");
+	} finally {
+		await run.close();
+	}
+	expect(run.errors).toEqual([]);
+});
+
+test("supports keyboard PDF copying in a pop-out in both themes", async () => {
+	test.setTimeout(180_000);
+	const expectedText = "Page 2 of the disposable keyboard-peek fixture";
+	const run = await launchObsidian({ steadyLinksRepo: STEADY_LINKS_REPO });
+	try {
+		await setSteadyLinksEnabled(run.page, false);
+		const popout = await openPdfInPopout(run.page, selectionPdf([1, 0.8, 0.8]));
+		const target = popout.locator('.pdf-viewer-container .page[data-page-number="2"] .textLayer > span').filter({ hasText: expectedText });
+		await expect(target).toHaveCount(1, { timeout: 15_000 });
+		const yellowBackgrounds: string[] = [];
+		for (const theme of ["theme-light", "theme-dark"] as const) {
+			await popout.evaluate(() => document.getSelection()?.removeAllRanges());
+			await popout.evaluate((theme) => {
+				document.body.classList.remove("theme-light", "theme-dark");
+				document.body.classList.add(theme);
+			}, theme);
+			await selectTextByMouse(popout, target, expectedText, target, expectedText, expectedText);
+			const palette = popout.locator(".hpp-pdf-copy-palette");
+			await expect(palette).toBeVisible({ timeout: 15_000 });
+			await expect(run.page.locator(".hpp-pdf-copy-palette")).toHaveCount(0);
+			const appearance = await palette.evaluate((element) => {
+				const rect = element.getBoundingClientRect();
+				const win = element.ownerDocument.defaultView;
+				return {
+					left: rect.left,
+					top: rect.top,
+					right: rect.right,
+					bottom: rect.bottom,
+					width: win?.innerWidth ?? 0,
+					height: win?.innerHeight ?? 0,
+					swatches: Array.from(element.querySelectorAll<HTMLButtonElement>("[data-highlight-color]")).map((button) => ({
+						background: button.style.backgroundColor,
+						color: button.style.color,
+					})),
+				};
+			});
+			expect(appearance.left).toBeGreaterThanOrEqual(0);
+			expect(appearance.top).toBeGreaterThanOrEqual(0);
+			expect(appearance.right).toBeLessThanOrEqual(appearance.width);
+			expect(appearance.bottom).toBeLessThanOrEqual(appearance.height);
+			expect(appearance.swatches).toHaveLength(4);
+			expect(appearance.swatches.every((swatch) => swatch.background && swatch.color)).toBe(true);
+			const yellow = popout.locator('.hpp-pdf-copy-palette button[data-highlight-color="yellow"]');
+			yellowBackgrounds.push(await yellow.evaluate((button) => (button as HTMLButtonElement).style.backgroundColor));
+			await expect(yellow).toBeFocused();
+			await installClipboardSink(popout, "pdfSelectionKeyboardOutput");
+			await popout.evaluate(() => Reflect.deleteProperty(window, "pdfSelectionKeyboardOutput"));
+			try {
+				await popout.keyboard.press("ArrowRight");
+				await expect(palette.locator("button").nth(1)).toBeFocused();
+				await popout.keyboard.press("ArrowLeft");
+				await expect(yellow).toBeFocused();
+				await popout.keyboard.press("Enter");
+				await expect.poll(async () => typeof await popout.evaluate(() =>
+					Reflect.get(window, "pdfSelectionKeyboardOutput")) === "string",
+				{ timeout: 5000 }).toBe(true);
+				expect(await popout.evaluate(() => Reflect.get(window, "pdfSelectionKeyboardOutput")))
+					.toBe("[[sample.pdf#page=2&selection=2,0,2,46&color=yellow]]");
+			} finally {
+				await restoreClipboardProperty(popout);
+			}
+		}
+		expect(yellowBackgrounds[0]).not.toBe(yellowBackgrounds[1]);
+	} finally {
+		await run.close();
+	}
+	expect(run.errors).toEqual([]);
+});
 
 test("captures PDF++ 0.40.31 outputs and verifies each copied text range in both viewer paths", async () => {
 	test.setTimeout(180_000);

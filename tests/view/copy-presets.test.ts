@@ -20,6 +20,24 @@ function render(preset: CopyPresetSettings["linkTemplatePreset"], extra: Partial
 }
 
 describe("copy presets", () => {
+	it("adds PDF page and selection variables without changing HTML output", () => {
+		const pdf = {
+			...target,
+			path: "Sample.pdf",
+			basename: "Sample",
+			subpath: "#page=2&selection=2,7,2,21&color=yellow",
+			text: "of the fixture",
+			page: 2,
+			selection: "2,7,2,21",
+		};
+		expect(render("destination", {}, pdf)).toBe(
+			"[[Sample.pdf#page=2&selection=2,7,2,21&color=yellow]]",
+		);
+		expect(render("inline", { linkDisplayTemplates: { inline: "{{text}} (p.{{page}}, {{selection}})" } }, pdf)).toBe(
+			"[[Sample.pdf#page=2&selection=2,7,2,21&color=yellow|of the fixture (p.2, 2,7,2,21)]]",
+		);
+	});
+
 	it("keeps legacy quote and callout output", () => {
 		expect(render("quote")).toBe('> "First line\n  second | [line]"\n> [[Captures/Page.html#hl=7&color=blue]]');
 		expect(render("callout")).toBe("> [!HTML|blue] [[Captures/Page.html#hl=7&color=blue|First line second \\| \\[line\\]]]");

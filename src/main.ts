@@ -1,19 +1,21 @@
 import {
 	Notice,
 	MarkdownView,
+	Menu,
 	Platform,
 	Plugin,
 	PluginSettingTab,
+	setIcon,
 	TFile,
 	type App,
 	type SettingDefinitionItem,
 	type SettingGroupItem,
 	type WorkspaceLeaf,
 } from "obsidian";
-import { onEachDocument, readClipboardIn } from "commons/windows";
-import { installPdfRectEmbeds, installPdfSubpathNavigation, installReadingPdfPreview, registerPdfFeatureOwner, registerPdfSharedFeature } from "commons/pdf";
-import { HIGHLIGHT_PALETTE, type HighlightColorName } from "commons/color";
-import { getActiveLeafInFocusedWindow, getRegisteredViewType, openFileInLeaf } from "commons/workspace";
+import { onEachDocument, ownerWindow, readClipboardIn, writeClipboardIn } from "commons/windows";
+import { buildPdfSelectionSubpath, capturePdfTextSelection, installPdfRectEmbeds, isPdfView, installPdfSubpathNavigation, installReadingPdfPreview, registerPdfFeatureOwner, registerPdfSharedFeature, type PdfTextSelection } from "commons/pdf";
+import { HIGHLIGHT_PALETTE, getHighlightColor, getHighlightTextColor, type HighlightColorName } from "commons/color";
+import { focusLeafAndWindow, getActiveLeafInFocusedWindow, getRegisteredViewType, isLeafAttached, openFileInLeaf } from "commons/workspace";
 import { registerHotkeyPolicy, type HotkeyPolicyRegistration } from "commons/keyboard";
 import {
 	CaptureUrlModal,
@@ -31,10 +33,12 @@ import {
 import { HtmlPlusPlusView } from "./view/html-view";
 import {
 	anySlotCopies,
+	CHOOSER_PRESETS,
 	COPY_PRESETS,
 	isLinkTemplatePreset,
 	LINK_TEMPLATE_PRESETS,
 	presetUsesDisplay,
+	renderCopyPayload,
 	type LinkTemplatePreset,
 } from "./view/copy-presets";
 import { openExternalAnnotation } from "./view/external-link";
@@ -50,6 +54,7 @@ import {
 	HIGHLIGHT_SLOT_APPEARANCE_KEYS,
 	HIGHLIGHT_SLOT_LABEL_KEYS,
 	HIGHLIGHT_SLOT_ORDER,
+	getHighlightSlotLabel,
 	type HighlightSlotAppearanceSettingKey,
 	type HighlightSlotLabelSettingKey,
 } from "./view/annotation-toolbar";
@@ -110,6 +115,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 	private captureSession: CaptureSession | null = null;
 	private lastCapturedFile: TFile | null = null;
 	private lastMarkdownTarget: { leaf: WorkspaceLeaf; path: string } | null = null;
+	private pdfSelections = new WeakMap<Document, PdfTextSelection>();
 
 	/** The Markdown editor the user most recently worked in; Auto-focus and Auto-paste never choose another one. */
 	recentMarkdownTarget(): { leaf: WorkspaceLeaf; path: string } | null {
@@ -119,6 +125,215 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 	refreshCopyControls(): void {
 		for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
 			if (leaf.view instanceof HtmlPlusPlusView) leaf.view.refreshCopyControls();
+		}
+	}
+
+	private pdfLeafForDocument(doc: Document): WorkspaceLeaf | null {
+		const active = getActiveLeafInFocusedWindow(this.app);
+		if (active?.view && isPdfView(active.view) && active.view.containerEl?.ownerDocument === doc) return active;
+		return this.app.workspace.getLeavesOfType("pdf").find((leaf) =>
+			isPdfView(leaf.view) && leaf.view.containerEl?.ownerDocument === doc) ?? null;
+	}
+
+	private isPdfInteraction(doc: Document, event: Event): boolean {
+		const container = this.pdfLeafForDocument(doc)?.view.containerEl;
+		const win = doc.defaultView;
+		return !!container && !!win && event.composedPath().some((target) =>
+			target instanceof win.Node && container.contains(target));
+	}
+
+	private removePdfSelectionPalette(doc: Document): void {
+		doc.querySelectorAll<HTMLElement>(".hpp-pdf-copy-palette").forEach((element) => element.remove());
+		this.pdfSelections.delete(doc);
+	}
+
+	private installPdfSelectionPaletteStyle(doc: Document): void {
+		if (doc.querySelector("style[data-hpp-pdf-copy-palette]")) return;
+		const style = doc.createElement("style");
+		style.setAttribute("data-hpp-pdf-copy-palette", "");
+		style.textContent = `
+.hpp-pdf-copy-palette { position: fixed; z-index: 10000; display: flex; align-items: center; gap: 4px; padding: 5px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); background: var(--background-primary); box-shadow: var(--shadow-l); }
+.hpp-pdf-copy-palette button { width: 28px; height: 28px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s); cursor: pointer; }
+.hpp-pdf-copy-palette button:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
+.hpp-pdf-copy-format { width: 32px !important; display: grid; place-items: center; background: var(--background-secondary); color: var(--text-normal); }`;
+		(doc.head ?? doc.documentElement).appendChild(style);
+	}
+
+	private refreshPdfSelectionPalette(doc: Document): void {
+		this.removePdfSelectionPalette(doc);
+		if (!this.pdfLeafForDocument(doc)) return;
+		const selection = capturePdfTextSelection(doc.getSelection());
+		if (!selection) return;
+		this.pdfSelections.set(doc, selection);
+		const pluginHost = (this.app as unknown as { plugins?: { plugins?: Record<string, unknown> } }).plugins;
+		if (pluginHost?.plugins?.["pdf-plus"]) return;
+		let rect: DOMRect | null = null;
+		try {
+			rect = selection ? doc.getSelection()?.getRangeAt(0).getBoundingClientRect() ?? null : null;
+		} catch {
+			rect = null;
+		}
+		if (!rect) return;
+		this.installPdfSelectionPaletteStyle(doc);
+		const palette = doc.body.createDiv({
+			cls: "hpp-pdf-copy-palette",
+			attr: { role: "toolbar", "aria-label": "PDF copy controls", tabindex: "-1" },
+		});
+		const win = doc.defaultView;
+		if (!win) return;
+		const theme = doc.body.classList.contains("theme-dark") ? "dark" : "light";
+		const left = Math.max(8, Math.min(rect.left, win.innerWidth - 176));
+		const top = rect.top > 48 ? rect.top - 42 : rect.bottom + 8;
+		palette.style.left = `${left}px`;
+		palette.style.top = `${Math.max(8, top)}px`;
+		for (const color of HIGHLIGHT_PALETTE) {
+			const label = getHighlightSlotLabel(this.settings, color.name);
+			const button = palette.createEl("button", {
+				attr: {
+					type: "button",
+					"aria-label": `Copy PDF selection as ${label}`,
+					title: `Copy PDF selection as ${label}`,
+					"data-highlight-color": color.name,
+				},
+			});
+			button.style.background = getHighlightColor(color.name, theme);
+			button.style.color = getHighlightTextColor(color.name, theme);
+			button.addEventListener("click", (event) => {
+				event.preventDefault();
+				const current = this.pdfSelections.get(doc);
+				if (current) void this.copyPdfSelectionLink(doc, current, color.name);
+			});
+		}
+		const format = palette.createEl("button", {
+			cls: "hpp-pdf-copy-format",
+			attr: { type: "button", "aria-label": "Choose PDF link format", title: "Choose PDF link format" },
+		});
+		setIcon(format, "link");
+		format.addEventListener("click", (event) => {
+			event.preventDefault();
+			event.stopPropagation();
+			const menu = new Menu();
+			for (const preset of [...CHOOSER_PRESETS, "custom", "quote"] as const) {
+				menu.addItem((item) => item
+					.setTitle(COPY_PRESETS[preset].label)
+					.setChecked(preset === this.settings.linkTemplatePreset)
+					.onClick(() => void this.copyPdfSelectionLink(doc, this.pdfSelections.get(doc) ?? selection,
+						this.settings.defaultHighlightColor, preset)));
+			}
+			const rect = format.getBoundingClientRect();
+			menu.showAtPosition({ x: rect.left, y: rect.bottom });
+		});
+		palette.addEventListener("keydown", (event) => {
+			if (event.key === "Escape") {
+				this.removePdfSelectionPalette(doc);
+				return;
+			}
+			if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+			event.preventDefault();
+			const controls = Array.from(palette.querySelectorAll<HTMLButtonElement>("button"));
+			const index = controls.indexOf(event.target as HTMLButtonElement);
+			if (index < 0) return;
+			const delta = event.key === "ArrowRight" ? 1 : -1;
+			controls[(index + delta + controls.length) % controls.length]?.focus();
+		});
+		palette.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
+	}
+
+	private async copyActivePdfSelection(color: HighlightColorName): Promise<void> {
+		const leaf = getActiveLeafInFocusedWindow(this.app);
+		if (!leaf?.view || !isPdfView(leaf.view)) {
+			new Notice("HTML++ could not find an active native PDF view.");
+			return;
+		}
+		const doc = leaf.view.containerEl?.ownerDocument;
+		if (!doc) {
+			new Notice("HTML++ could not find the PDF selection window.");
+			return;
+		}
+		const selection = capturePdfTextSelection(doc.getSelection()) ?? this.pdfSelections.get(doc) ?? null;
+		if (!selection) {
+			new Notice("Select PDF text first; unsupported or stale selections cannot create a link.");
+			return;
+		}
+		await this.copyPdfSelectionLink(doc, selection, color);
+	}
+
+	private async copyPdfSelectionLink(
+		doc: Document,
+		expected: PdfTextSelection,
+		color: HighlightColorName,
+		preset?: LinkTemplatePreset,
+	): Promise<void> {
+		const current = capturePdfTextSelection(doc.getSelection());
+		if (current && (current.page !== expected.page ||
+			JSON.stringify(current.range) !== JSON.stringify(expected.range) ||
+			current.text !== expected.text)) {
+			new Notice("The PDF selection changed or became stale. Select the text again before copying.");
+			return;
+		}
+		if (!current && this.pdfSelections.get(doc) !== expected) {
+			new Notice("The PDF selection changed or became stale. Select the text again before copying.");
+			return;
+		}
+		const selection = current ?? expected;
+		const leaf = this.pdfLeafForDocument(doc);
+		const file = (leaf?.view as { file?: TFile } | undefined)?.file;
+		if (!leaf || !file) {
+			new Notice("The PDF destination is no longer available. Reopen the PDF and select the text again.");
+			return;
+		}
+		const subpath = buildPdfSelectionSubpath(selection, color);
+		if (!subpath) {
+			new Notice("HTML++ could not build a PDF link for this selection.");
+			return;
+		}
+		const settings = preset ? { ...this.settings, linkTemplatePreset: preset } : this.settings;
+		const payload = renderCopyPayload(settings, {
+			path: file.path,
+			basename: file.basename,
+			subpath,
+			externalUrl: null,
+			text: selection.text,
+			color,
+			colorLabel: getHighlightSlotLabel(this.settings, color),
+			title: file.basename,
+			url: "",
+			id: "",
+			page: selection.page,
+			selection: selection.range.join(","),
+		});
+		const win = ownerWindow(doc.body);
+		if (!win) {
+			new Notice("HTML++ could not access the PDF window clipboard.");
+			return;
+		}
+		try {
+			if (!await writeClipboardIn(win, payload)) {
+				new Notice("HTML++ could not access the clipboard in this window.");
+				return;
+			}
+		} catch {
+			new Notice("HTML++ could not access the clipboard in this window.");
+			return;
+		}
+		new Notice("PDF selection link copied. It becomes a durable backlink only after saving it in a note.");
+		this.runPdfCopyAutomation(payload);
+		this.removePdfSelectionPalette(doc);
+	}
+
+	private runPdfCopyAutomation(payload: string): void {
+		const { autoFocusPasteTarget, autoPasteHighlightLink } = this.settings;
+		if (!autoFocusPasteTarget && !autoPasteHighlightLink) return;
+		const target = this.recentMarkdownTarget?.() ?? null;
+		const view = target?.leaf.view;
+		if (!target || !isLeafAttached(target.leaf) || !(view instanceof MarkdownView) || view.file?.path !== target.path) {
+			new Notice("PDF link copied. Auto-focus and Auto-paste left Markdown untouched: the note you last edited is no longer open.");
+			return;
+		}
+		if (autoPasteHighlightLink) view.editor.replaceSelection(payload);
+		if (autoFocusPasteTarget) {
+			focusLeafAndWindow(this.app, target.leaf);
+			view.editor.focus();
 		}
 	}
 
@@ -144,6 +359,16 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			if (event.target !== view.containerEl.ownerDocument.body &&
 				!event.composedPath().includes(view.containerEl)) return;
 			view.handleAnnotationHistoryKeydown(event);
+		}, true);
+		onEachDocument(this, "pointerup", (event) => {
+			const doc = event.currentTarget as Document;
+			if (!this.isPdfInteraction(doc, event)) return;
+			doc.defaultView?.setTimeout(() => this.refreshPdfSelectionPalette(doc), 0);
+		}, true);
+		onEachDocument(this, "keyup", (event) => {
+			const doc = event.currentTarget as Document;
+			if (!this.isPdfInteraction(doc, event)) return;
+			doc.defaultView?.setTimeout(() => this.refreshPdfSelectionPalette(doc), 0);
 		}, true);
 		registerAnnotationEmbeds(this);
 		this.addCommand({
@@ -315,6 +540,16 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		});
 		this.registerHoverLinkSource("html-plus-plus", { display: "HTML++", defaultMod: true });
 		this.registerObsidianProtocolHandler("html-plus-plus", (params) => openExternalAnnotation(this.app, params));
+		this.addCommand({
+			id: "copy-pdf-selection-link",
+			name: "Copy PDF selection link",
+			checkCallback: (checking) => {
+				const leaf = getActiveLeafInFocusedWindow(this.app);
+				if (!leaf?.view || !isPdfView(leaf.view)) return false;
+				if (!checking) void this.copyActivePdfSelection(this.settings.defaultHighlightColor);
+				return true;
+			},
+		});
 		this.register(registerPdfSharedFeature(this.app, "navigation", () => installPdfSubpathNavigation(this.app)));
 		this.register(registerPdfSharedFeature(this.app, "embed", () => installPdfRectEmbeds(this.app)));
 		this.register(registerPdfFeatureOwner(this.app, "reading", 10, () => installReadingPdfPreview(this.app, {
@@ -699,13 +934,13 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 					},
 					{
 						name: "Link display text",
-						desc: "Text shown for this preset's link ({{linkWithDisplay}}). Leave empty for the preset default. Variables: {{text}}, {{quote}}, {{colorName}}, {{colorLabel}}, {{file.basename}}, {{title}}, {{url}}, {{id}}.",
+						desc: "Text shown for this preset's link ({{linkWithDisplay}}). Leave empty for the preset default. Variables: {{text}}, {{quote}}, {{colorName}}, {{colorLabel}}, {{file.basename}}, {{title}}, {{url}}, {{id}}, {{page}}, {{selection}}.",
 						visible: () => presetUsesDisplay(this.plugin.settings.linkTemplatePreset),
 						control: { type: "text", key: "linkDisplayTemplate" },
 					},
 					{
 						name: "Annotation link template",
-						desc: "Available variables: {{destination}}, {{link}}, {{linkWithDisplay}}, {{display}}, {{text}}, {{quote}}, {{color}}, {{colorName}}, {{colorLabel}}, {{file.basename}}, {{title}}, {{url}}, {{id}}.",
+						desc: "Available variables: {{destination}}, {{link}}, {{linkWithDisplay}}, {{display}}, {{text}}, {{quote}}, {{color}}, {{colorName}}, {{colorLabel}}, {{file.basename}}, {{title}}, {{url}}, {{id}}, {{page}}, {{selection}}.",
 						visible: () => this.plugin.settings.linkTemplatePreset === "custom",
 						control: { type: "text", key: "linkTemplate" },
 					},
