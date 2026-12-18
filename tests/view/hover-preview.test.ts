@@ -4,11 +4,11 @@ import type { EditorView } from "@codemirror/view";
 import { editorViewOf } from "commons/editor";
 import { flashEditorLine } from "commons/flash";
 import { MockNotice } from "commons/testing/obsidian-mock";
-import { openFileInLeaf } from "commons/workspace";
+import { openFileInLeaf, openPreviewFile } from "commons/workspace";
 import { installObsidianDomExtensions } from "./test-dom";
 import { markMarkdownReference, openMarkdownReference, openPreviewTarget, registerHtmlHoverPreviews } from "../../src/view/hover-preview";
 
-vi.mock("commons/workspace", () => ({ openFileInLeaf: vi.fn() }));
+vi.mock("commons/workspace", () => ({ openFileInLeaf: vi.fn(), openPreviewFile: vi.fn() }));
 vi.mock("commons/editor", () => ({ editorViewOf: vi.fn(() => null) }));
 vi.mock("commons/flash", () => ({
 	flashEditorLine: vi.fn(() => document.createElement("div")),
@@ -34,9 +34,8 @@ describe("HTML snapshot hover preview", () => {
 
 		await openPreviewTarget(app, file, "#hl=1", window);
 
-		expect(openFileInLeaf).toHaveBeenCalledWith(app, file, {
-			eState: { subpath: "#hl=1" },
-			preferredWindow: window,
+		expect(openPreviewFile).toHaveBeenCalledWith(app, file, {
+			subpath: "#hl=1", preferredWindow: window, newLeaf: false, sourceLeaf: null,
 		});
 	});
 
@@ -226,11 +225,10 @@ describe("HTML snapshot hover preview", () => {
 		expect(frame.srcdoc).toContain("script-src 'none'");
 		expect(content.querySelector(".hpp-preview-title")?.textContent).toBe("page.html");
 		expect(content.querySelector("button")?.getAttribute("aria-label")).toBe("Open link");
-		vi.mocked(openFileInLeaf).mockClear();
+		vi.mocked(openPreviewFile).mockClear();
 		content.querySelector("button")!.click();
-		expect(openFileInLeaf).toHaveBeenCalledWith(app, file, {
-			eState: { subpath: "#q=target&p=&s=" },
-			preferredWindow: doc.defaultView,
+		expect(openPreviewFile).toHaveBeenCalledWith(app, file, {
+			subpath: "#q=target&p=&s=", preferredWindow: doc.defaultView, newLeaf: false, sourceLeaf: null,
 		});
 		expect(content.textContent).not.toContain("file fallback");
 		plugin.unload();

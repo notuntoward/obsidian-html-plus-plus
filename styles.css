@@ -646,6 +646,36 @@
 	width: 16px;
 }
 
+.hpp-pdf-rect-selecting,
+.hpp-pdf-rect-selecting * {
+	cursor: crosshair !important;
+}
+
+.hpp-pdf-toolbar { overflow-x: auto; overflow-y: hidden; }
+
+.hpp-pdf-toolbar > .pdf-toolbar {
+	background: transparent;
+	border: 0;
+	flex: none;
+	min-height: 0;
+	padding: 0 6px;
+}
+
+.hpp-pdf-toolbar .pdf-toolbar-left {
+	align-items: center;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	display: flex;
+	flex-wrap: nowrap;
+	gap: 2px;
+	padding: 0 3px;
+}
+
+.hpp-pdf-toolbar .pdf-page-input { font-size: var(--font-ui-smaller); height: 24px; padding: 0 3px; width: 3.5em; }
+.hpp-pdf-toolbar .pdf-page-numbers { font-size: var(--font-ui-smaller); white-space: nowrap; }
+.hpp-pdf-native-zoom { align-items: center; display: flex; flex: none; }
+.view-content:has(> .hpp-pdf-toolbar) .textLayer ::selection { background-color: var(--hpp-pdf-selection-color, Highlight); }
+
 .hpp-top-toolbar .hpp-toolbar-button:hover {
 	background: var(--background-modifier-hover);
 }

@@ -532,3 +532,39 @@ test("Escape from the popover chrome dismisses the pinned preview", async () => 
 		await run.close();
 	}
 });
+
+
+test("Enter reuses an open HTML preview target and preserves its source note", async () => {
+	const run = await launchObsidian();
+	const page = run.page;
+	try {
+		await page.evaluate(async () => {
+			const app = Reflect.get(window, "app");
+			const snapshot = app.workspace.getLeaf("tab");
+			await snapshot.openFile(app.vault.getFileByPath("Snapshot.html"));
+			Reflect.set(window, "existingSnapshotLeaf", snapshot);
+		});
+		await openNoteAtText(page, "References.md", "This domain", 2);
+		const box = await page.locator(".workspace-leaf.mod-active").boundingBox();
+		if (!box) throw new Error("Source note is not visible");
+		await page.mouse.move(box.x + 8, box.y + box.height - 8);
+		await page.keyboard.down("Control");
+		const popover = page.locator(".popover.hover-popover");
+		await expect(popover.locator(".hpp-html-preview")).toBeVisible({ timeout: 8000 });
+		await page.keyboard.press("Enter");
+		await page.keyboard.up("Control");
+		await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe("IFRAME");
+		await page.keyboard.press("Enter");
+		await expect.poll(() => page.evaluate(() => {
+			const app = Reflect.get(window, "app");
+			return {
+				reused: app.workspace.activeLeaf === Reflect.get(window, "existingSnapshotLeaf"),
+				notes: app.workspace.getLeavesOfType("markdown").filter((leaf: any) => leaf.view.file?.path === "References.md").length,
+			};
+		}), { timeout: 8000 }).toEqual({ reused: true, notes: 1 });
+		expect(run.errors).toEqual([]);
+	} finally {
+		await page.keyboard.up("Control").catch(() => undefined);
+		await run.close();
+	}
+});

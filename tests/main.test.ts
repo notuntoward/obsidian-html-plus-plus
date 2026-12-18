@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import HtmlPlusPlusPlugin, { DEFAULT_SETTINGS, HtmlPlusPlusSettingTab } from "../src/main";
-import { App, MarkdownView, SettingDefinitionGroup, TFile, type Editor, type WorkspaceLeaf } from "obsidian";
+import { App, FileView, MarkdownView, SettingDefinitionGroup, TFile, type Editor, type WorkspaceLeaf } from "obsidian";
 import { MockNotice } from "commons/testing/obsidian-mock";
 import { HtmlPlusPlusView } from "../src/view/html-view";
 import { AnnotationSuggest } from "../src/view/annotation-suggest";
@@ -14,6 +14,212 @@ function setEmptyViewRegistry(app: App): void {
 }
 
 describe("HTML++ plugin", () => {
+	it("routes PDF page and transformed view links through the configured output mode", async () => {
+		const doc = document.implementation.createHTMLDocument("popout");
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		Object.defineProperty(doc, "defaultView", { value: { navigator: { clipboard: { writeText } } } });
+		const container = doc.createElement("div");
+		const scroller = doc.createElement("div");
+		scroller.className = "pdf-viewer-container";
+		container.appendChild(scroller);
+		const pdfPage = doc.createElement("div");
+		scroller.appendChild(pdfPage);
+		Object.defineProperty(scroller, "clientWidth", { value: 500 });
+		Object.defineProperty(scroller, "clientHeight", { value: 600 });
+		Object.defineProperty(pdfPage, "clientWidth", { value: 600 });
+		Object.defineProperty(pdfPage, "clientHeight", { value: 800 });
+		scroller.getBoundingClientRect = () => ({ left: 20, top: 50, right: 520, bottom: 650, width: 500, height: 600 }) as DOMRect;
+		pdfPage.getBoundingClientRect = () => ({ left: 0, top: 0, right: 600, bottom: 800, width: 600, height: 800 }) as DOMRect;
+		const pdfViewer = {
+			currentPageNumber: 2, currentScale: 1.5, pdfDocument: { numPages: 3 },
+			getPageView: () => ({ div: pdfPage, viewport: { width: 600, height: 800, convertToPdfPoint: (x: number, y: number) => [x / 2, 400 - y / 2] } }),
+		};
+		const leaf = { view: { containerEl: container, file: { path: "folder/sample.pdf", basename: "sample" }, pdfViewer } } as unknown as WorkspaceLeaf;
+		const plugin = new HtmlPlusPlusPlugin(new App(), { id: "html-plus-plus", name: "HTML++" } as any);
+		plugin.settings = { ...DEFAULT_SETTINGS, linkTemplatePreset: "destination", autoFocusPasteTarget: true, autoPasteHighlightLink: true };
+		plugin.settings.pdfLinkOutputMode = "clipboard";
+
+		await plugin["copyPdfLocationLink"](leaf, "page");
+		await plugin["copyPdfLocationLink"](leaf, "view");
+		expect(writeText.mock.calls).toEqual([
+			["[[folder/sample.pdf#page=2]]"],
+			["[[folder/sample.pdf#page=2&offset=10,375,1.5]]"],
+		]);
+		plugin.settings.linkTemplatePreset = "custom";
+		plugin.settings.linkTemplate = "{{link}} on {{page}}";
+		await plugin["copyPdfLocationLink"](leaf, "page");
+		expect(writeText).toHaveBeenLastCalledWith("[[folder/sample.pdf#page=2]] on 2");
+	});
+
+	it("writes PDF links to the recent Markdown note instead of the clipboard in note mode", async () => {
+		const app = new App();
+		const noteContainer = document.createElement("div");
+		const editor = { replaceSelection: vi.fn(), focus: vi.fn() } as unknown as Editor;
+		const save = vi.fn().mockResolvedValue(undefined);
+		const noteView = Object.create(MarkdownView.prototype) as MarkdownView;
+		Object.defineProperties(noteView, {
+			containerEl: { value: noteContainer },
+			file: { value: { path: "Notes/Target.md" } },
+			editor: { value: editor },
+			save: { value: save },
+		});
+		const parent = { children: [] as object[] };
+		const leaf = { view: noteView, containerEl: noteContainer, parent } as unknown as WorkspaceLeaf;
+		parent.children.push(leaf);
+		const plugin = new HtmlPlusPlusPlugin(app, { id: "html-plus-plus", name: "HTML++" } as any);
+		plugin.settings = { ...DEFAULT_SETTINGS, pdfLinkOutputMode: "note" };
+		vi.spyOn(plugin, "recentMarkdownTarget").mockReturnValue({ leaf, path: "Notes/Target.md" });
+		const writeClipboard = vi.spyOn(plugin as any, "writePdfClipboard");
+
+		const written = await plugin["outputPdfLink"](document, "![[sample.pdf#page=2&rect=10,20,30,40]]", "rectangle");
+
+		expect(written).toBe(true);
+		expect(editor.replaceSelection).toHaveBeenCalledWith("![[sample.pdf#page=2&rect=10,20,30,40]]");
+		expect(save).toHaveBeenCalledOnce();
+		expect(writeClipboard).not.toHaveBeenCalled();
+	});
+
+	it("does not fall back to the clipboard when note mode has no valid Markdown target", async () => {
+		const plugin = new HtmlPlusPlusPlugin(new App(), { id: "html-plus-plus", name: "HTML++" } as any);
+		plugin.settings = { ...DEFAULT_SETTINGS, pdfLinkOutputMode: "note" };
+		vi.spyOn(plugin, "recentMarkdownTarget").mockReturnValue(null);
+		const writeClipboard = vi.spyOn(plugin as any, "writePdfClipboard");
+
+		const written = await plugin["outputPdfLink"](document, "[[sample.pdf#page=2]]", "page");
+
+		expect(written).toBe(false);
+		expect(writeClipboard).not.toHaveBeenCalled();
+	});
+
+	it("formats PDF outline destinations through the shared copy template", async () => {
+		const doc = document;
+		const container = doc.createElement("div");
+		const view = { containerEl: container, file: { path: "sample.pdf", basename: "sample" } } as unknown as FileView;
+		const leaf = { view } as unknown as WorkspaceLeaf;
+		const plugin = new HtmlPlusPlusPlugin(new App(), { id: "html-plus-plus", name: "HTML++" } as any);
+		plugin.settings = { ...DEFAULT_SETTINGS, linkTemplatePreset: "destination" };
+		const writeClipboard = vi.spyOn(plugin as any, "writePdfClipboard").mockResolvedValue(true);
+
+		await plugin["copyPdfOutlineLink"](leaf, view, { title: "Chapter 2", page: 2, depth: 0, offset: { left: 54, top: 744 } });
+
+		expect(writeClipboard).toHaveBeenCalledWith(doc, "[[sample.pdf#page=2&offset=54,744]]");
+	});
+
+	it("does not output a native outline destination loaded for a different PDF", async () => {
+		let finish!: (destination: unknown[]) => void;
+		const pdfDocument = { numPages: 1 };
+		const contentEl = document.createElement("div");
+		contentEl.innerHTML = '<div class="pdf-outline-view"><div class="tree-item-self">Chapter</div></div>';
+		const row = contentEl.querySelector<HTMLElement>(".tree-item-self")!;
+		const view = {
+			containerEl: contentEl, contentEl, file: { path: "first.pdf" },
+			viewer: { child: { pdfViewer: { pdfDocument, pdfOutlineViewer: {
+				allItems: [{ selfEl: row, item: { title: "Chapter" }, getExplicitDestination: () => new Promise<unknown[]>((resolve) => { finish = resolve; }) }],
+			} } } },
+		};
+		const leaf = { view } as unknown as WorkspaceLeaf;
+		const plugin = new HtmlPlusPlusPlugin(new App(), { id: "html-plus-plus", name: "HTML++" } as any);
+		MockNotice.notices.length = 0;
+		const dispose = plugin["installPdfRectangleAction"](leaf, view as unknown as FileView);
+		try {
+			row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true }));
+			view.file = { path: "second.pdf" };
+			finish([0, { name: "XYZ" }, 0, 800, null]);
+			await vi.waitFor(() => expect(MockNotice.notices.at(-1)?.message).toBe("HTML++ could not access this PDF outline destination."));
+		} finally {
+			dispose?.();
+		}
+	});
+
+	it("offers PDF copy commands only in the PDF leaf's focused window", async () => {
+		const app = new App();
+		setEmptyViewRegistry(app);
+		const plugin = new HtmlPlusPlusPlugin(app, { id: "html-plus-plus", name: "HTML++" } as any);
+		await plugin.onload();
+		const leaf = app.workspace.getLeaf("tab");
+		const doc = document.implementation.createHTMLDocument("popout");
+		const popout = { closed: false };
+		Object.defineProperty(doc, "defaultView", { value: popout });
+		const container = doc.createElement("div");
+		Object.defineProperty(leaf, "containerEl", { configurable: true, value: container });
+		leaf.view = { containerEl: container, file: { path: "sample.pdf" }, getViewType: () => "pdf" } as unknown as typeof leaf.view;
+		app.workspace.setActiveLeaf(leaf);
+		const commands = (plugin as unknown as { commands: Array<{ id: string; checkCallback?: (checking: boolean) => boolean }> }).commands;
+		const pdfCommands = commands.filter(({ id }) => id === "copy-pdf-page-link" || id === "copy-pdf-view-link");
+		expect(pdfCommands).toHaveLength(2);
+		try {
+			vi.stubGlobal("activeWindow", popout);
+			expect(pdfCommands.map((command) => command.checkCallback?.(true))).toEqual([true, true]);
+			vi.stubGlobal("activeWindow", { closed: false });
+			expect(pdfCommands.map((command) => command.checkCallback?.(true))).toEqual([false, false]);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
+
+	it("mounts PDF copy and rectangle controls in the shared HTML++ toolbar", () => {
+		const plugin = new HtmlPlusPlusPlugin(new App(), { id: "html-plus-plus", name: "HTML++" } as any);
+		const container = document.createElement("div");
+		const content = document.createElement("div");
+		const viewerContent = document.createElement("div");
+		content.append(viewerContent);
+		container.append(content);
+		const headerAction = document.createElement("button");
+		const addAction = vi.fn(() => headerAction);
+		const view = { containerEl: container, contentEl: content, addAction } as unknown as FileView;
+		const leaf = { view } as unknown as WorkspaceLeaf;
+		const copySelection = vi.spyOn(plugin as any, "copyActivePdfSelection").mockResolvedValue(undefined);
+		const dispose = plugin["installPdfRectangleAction"](leaf, view);
+
+		try {
+			const toolbar = content.querySelector<HTMLElement>('.hpp-top-toolbar.hpp-pdf-toolbar');
+			expect(toolbar).not.toBeNull();
+			expect(toolbar?.querySelectorAll(".hpp-highlight-slot")).toHaveLength(4);
+			expect(toolbar?.querySelector('[data-action="pdf-pointer"]')).not.toBeNull();
+			expect(toolbar?.querySelector('[data-action="pdf-format"]')).not.toBeNull();
+			MockNotice.notices.length = 0;
+			toolbar?.querySelector<HTMLButtonElement>('[data-action="pdf-note"]')?.click();
+			expect(MockNotice.notices.at(-1)?.message).toContain("PDF file writing");
+			toolbar?.querySelector<HTMLButtonElement>('[data-highlight-color="pink"]')?.click();
+			expect(copySelection).not.toHaveBeenCalled();
+			expect(toolbar?.querySelector('[data-highlight-color="pink"]')?.getAttribute("aria-pressed")).toBe("true");
+			expect(content.firstElementChild).toBe(toolbar);
+			expect(addAction).not.toHaveBeenCalled();
+
+			expect(toolbar?.querySelectorAll('[data-action="pdf-page"], [data-action="pdf-view"], [data-action="pdf-thumbnails"], [data-action="pdf-outline"]')).toHaveLength(0);
+
+			const rectangle = toolbar?.querySelector<HTMLButtonElement>('[data-action="pdf-rectangle"]');
+			rectangle?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+			expect(rectangle?.getAttribute("aria-pressed")).toBe("true");
+			rectangle?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+			expect(rectangle?.getAttribute("aria-pressed")).toBe("false");
+		} finally {
+			dispose?.();
+		}
+	});
+
+	it("reports unavailable PDF view positions and clipboard failures", async () => {
+		const doc = document.implementation.createHTMLDocument("popout");
+		const writeText = vi.fn().mockRejectedValue(new Error("denied"));
+		Object.defineProperty(doc, "defaultView", { value: { navigator: { clipboard: { writeText } } } });
+		const container = doc.createElement("div");
+		const scroller = doc.createElement("div");
+		scroller.className = "pdf-viewer-container";
+		container.appendChild(scroller);
+		const pdfViewer = { currentPageNumber: 2, currentScale: 1, pdfDocument: { numPages: 3 } };
+		const leaf = { view: { containerEl: container, file: { path: "sample.pdf", basename: "sample" }, pdfViewer } } as unknown as WorkspaceLeaf;
+		const plugin = new HtmlPlusPlusPlugin(new App(), { id: "html-plus-plus", name: "HTML++" } as any);
+		MockNotice.notices.length = 0;
+
+		await plugin["copyPdfLocationLink"](leaf, "view");
+		await plugin["copyPdfLocationLink"](leaf, "page");
+		expect(MockNotice.notices.map((notice: { message: string }) => notice.message)).toEqual([
+			"HTML++ could not capture the current PDF view position.",
+			"HTML++ could not access the clipboard in this window.",
+		]);
+		expect(writeText).toHaveBeenCalledOnce();
+	});
+
 	it("reports companion-note failures without losing the saved capture", async () => {
 		const app = new App();
 		const captured = { path: "page.html", basename: "page" } as TFile;
@@ -92,6 +298,7 @@ describe("HTML++ plugin", () => {
 		await existing.loadSettings();
 		expect(existing.settings.autoCopyHighlightLink).toBe(true);
 		expect(existing.settings.linkTemplatePreset).toBe("custom");
+		expect(existing.settings.pdfLinkOutputMode).toBe("clipboard");
 		expect(persist).toHaveBeenCalledWith(existing.settings);
 
 		const fresh = new HtmlPlusPlusPlugin(app, { id: "html-plus-plus", name: "HTML++" } as any);
@@ -99,12 +306,26 @@ describe("HTML++ plugin", () => {
 		await fresh.loadSettings();
 		expect(fresh.settings.autoCopyHighlightLink).toBe(false);
 		expect(fresh.settings.linkTemplatePreset).toBe("destination");
+		expect(fresh.settings.pdfLinkOutputMode).toBe("clipboard");
 
 		const plain = new HtmlPlusPlusPlugin(app, { id: "html-plus-plus", name: "HTML++" } as any);
 		vi.spyOn(plain, "loadData").mockResolvedValue({ linkTemplate: "{{link}}", linkTemplatePreset: "plain" });
 		vi.spyOn(plain, "saveData").mockResolvedValue();
 		await plain.loadSettings();
 		expect(plain.settings.linkTemplatePreset).toBe("destination");
+	});
+
+	it("migrates the PDF output default from the previous auto-paste preference", async () => {
+		for (const [autoPasteHighlightLink, expected] of [[true, "note"], [false, "clipboard"]] as const) {
+			const plugin = new HtmlPlusPlusPlugin(new App(), { id: "html-plus-plus", name: "HTML++" } as any);
+			vi.spyOn(plugin, "loadData").mockResolvedValue({ autoPasteHighlightLink });
+			const persist = vi.spyOn(plugin, "saveData").mockResolvedValue();
+
+			await plugin.loadSettings();
+
+			expect(plugin.settings.pdfLinkOutputMode).toBe(expected);
+			expect(persist).toHaveBeenCalledOnce();
+		}
 	});
 
 	it("discards retired per-slot copy overrides from saved settings", async () => {
@@ -126,7 +347,8 @@ describe("HTML++ plugin", () => {
 		const persist = vi.spyOn(plugin, "saveData").mockResolvedValue();
 		await plugin.loadSettings();
 		expect(plugin.settings.autoCopyHighlightLink).toBe(false);
-		expect(persist).not.toHaveBeenCalled();
+		expect(plugin.settings.pdfLinkOutputMode).toBe("clipboard");
+		expect(persist).toHaveBeenCalledOnce();
 	});
 
 	it.each(["none", "highlight", "note", "both"] as const)("preserves the linked-note flash setting %s", async (mode) => {

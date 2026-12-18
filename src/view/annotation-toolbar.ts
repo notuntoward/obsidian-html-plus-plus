@@ -97,6 +97,47 @@ export function activeTool(state: AnnotationToolbarState, placingNote: boolean):
 	return state.highlightMode ? "pen" : "select";
 }
 
+export interface ToolbarButtonOptions {
+	label: string;
+	title?: string;
+	icon: IconName;
+	action: () => void;
+	className?: string;
+	text?: string;
+	dataAction?: string;
+	tabIndex?: number;
+}
+
+export function createToolbarRoot(host: HTMLElement, label: string, className = ""): HTMLDivElement {
+	return host.createDiv({
+		cls: ["hpp-top-toolbar", className].filter(Boolean).join(" "),
+		attr: {
+			role: "toolbar",
+			"aria-label": label,
+			"aria-orientation": "horizontal",
+			"data-hpp-ui": "",
+		},
+	});
+}
+
+export function createToolbarButton(parent: HTMLElement, options: ToolbarButtonOptions): HTMLButtonElement {
+	const { label, title = label, icon, action, className = "", text, dataAction, tabIndex = -1 } = options;
+	const control = parent.createEl("button", {
+		cls: ["hpp-toolbar-button", className].filter(Boolean).join(" "),
+		attr: {
+			type: "button",
+			"aria-label": label,
+			title,
+			...(dataAction ? { "data-action": dataAction } : {}),
+			tabindex: String(tabIndex),
+		},
+	});
+	setIcon(control, icon);
+	if (text) control.createSpan({ text });
+	control.addEventListener("click", action);
+	return control;
+}
+
 export function mountAnnotationToolbar(
 	host: HTMLElement,
 	state: AnnotationToolbarState,
@@ -104,28 +145,18 @@ export function mountAnnotationToolbar(
 	settings: ToolbarSettings,
 	showSnapshotMenu: (menu: Menu, position: { x: number; y: number }) => void,
 ) {
-	const element = host.createDiv({
-		cls: "hpp-top-toolbar",
-		attr: {
-			role: "toolbar",
-			"aria-label": "HTML++ snapshot toolbar",
-			"aria-orientation": "horizontal",
-			"data-hpp-ui": "",
-		},
-	});
+	const element = createToolbarRoot(host, "HTML++ snapshot toolbar");
 	const button = (parent: HTMLElement, id: ToolbarActionId, cls = "", text?: string): HTMLButtonElement => {
 		const { label, menuLabel, icon } = toolbarActions[id];
-		const control = parent.createEl("button", {
-			cls: `hpp-toolbar-button ${cls}`,
-			attr: {
-				type: "button", "aria-label": label, title: menuLabel,
-				"data-action": id, tabindex: "-1",
-			},
+		return createToolbarButton(parent, {
+			label,
+			title: menuLabel,
+			icon: id === "fit" && !getIcon("move-horizontal") ? "maximize" : icon,
+			action: () => actions[id](),
+			className: cls,
+			text,
+			dataAction: id,
 		});
-		setIcon(control, id === "fit" && !getIcon("move-horizontal") ? "maximize" : icon);
-		if (text) control.createSpan({ text });
-		control.addEventListener("click", () => actions[id]());
-		return control;
 	};
 	const history = element.createDiv({
 		cls: "hpp-top-history",

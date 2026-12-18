@@ -86,7 +86,8 @@ for (const pdfPlus of [false, true]) test(`PDF++ ${pdfPlus ? "on" : "off"}: save
 		if (pdfPlus) {
 			expect(glyphWash.light, "fixture has light background pixels").toBeGreaterThan(100);
 			expect(glyphWash.lightDelta, "blue tint must stay visible on a white PDF").toBeGreaterThan(2);
-			expect(glyphWash.lightDelta, "blue tint must stay subtle over a white PDF").toBeLessThan(20);
+			expect(glyphWash.lightDelta, "blue tint must stay visible without overpowering PDF text").toBeGreaterThan(5);
+			expect(glyphWash.lightDelta, "blue tint must stay controlled over a white PDF").toBeLessThan(35);
 		}
 		await highlight.evaluate((el: HTMLElement) => { el.style.visibility = ""; });
 		expect(withoutOverlay, "fixture must contain visible dark glyphs").toBeGreaterThan(100);
@@ -215,7 +216,32 @@ for (const pdfPlus of [false, true]) test(`PDF++ ${pdfPlus ? "on" : "off"}: save
 		expect(peak, "arrival flash paints an outline over the backlink").toBeGreaterThan(10);
 		expect(faded, "arrival flash visibly fades").toBeLessThan(peak / 2);
 		await flash.evaluate((el) => el.getAnimations()[0].finish());
-		await run.page.mouse.dblclick(targetBox.x + targetBox.width / 2, targetBox.y + targetBox.height / 2);
+		const sourceLeaf = await run.page.evaluate(() => {
+			const leaf = (window as any).app.workspace.getLeavesOfType("markdown").find((candidate: any) => candidate.view.file?.path === "Saved backlink.md");
+			Reflect.set(window, "savedSourceLeaf", leaf);
+			return !!leaf;
+		});
+		expect(sourceLeaf).toBe(true);
+		await run.page.mouse.click(targetBox.x + targetBox.width / 2, targetBox.y + targetBox.height / 2, { button: "right" });
+		await expect.poll(() => run.page.evaluate(() => {
+			const app = (window as any).app;
+			return { reused: app.workspace.activeLeaf === Reflect.get(window, "savedSourceLeaf"), count: app.workspace.getLeavesOfType("markdown").filter((leaf: any) => leaf.view.file?.path === "Saved backlink.md").length };
+		})).toEqual({ reused: true, count: 1 });
+		const sourceFlash = run.page.locator("a.hpp-reference-flash");
+		await expect(sourceFlash).toBeVisible();
+		const paintedFlash = await sourceFlash.evaluate((element) => {
+			const animation = element.getAnimations()[0];
+			if (!animation) throw new Error("Source link has no flash animation");
+			animation.pause();
+			animation.currentTime = 0;
+			const beginning = getComputedStyle(element).backgroundColor;
+			animation.currentTime = 1199;
+			const ending = getComputedStyle(element).backgroundColor;
+			return { beginning, ending, width: element.getBoundingClientRect().width };
+		});
+		expect(paintedFlash.width).toBeGreaterThan(20);
+		expect(paintedFlash.beginning).not.toBe(paintedFlash.ending);
+		expect(paintedFlash.beginning).not.toBe("rgba(0, 0, 0, 0)");
 		await expect.poll(() => run.page.evaluate(() => {
 			const leaf = (window as any).app.workspace.getLeavesOfType("markdown").find((candidate: any) => candidate.view.file?.path === "Saved backlink.md");
 			if (!leaf) return "";

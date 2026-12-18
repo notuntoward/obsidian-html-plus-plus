@@ -5,7 +5,7 @@ import { flashEditorLine, LINE_FLASH_DEFAULT_PROFILE } from "commons/flash";
 import { parseAnnotationSubpath } from "commons/links";
 import { minReadablePreviewPx, noteXHeightRatio, type PreviewControls } from "commons/keyboard-peek";
 import { requestFrameIn, setTimeoutIn } from "commons/windows";
-import { openFileInLeaf } from "commons/workspace";
+import { openFileInLeaf, openPreviewFile } from "commons/workspace";
 import { createDocumentTextIndex } from "./document-text";
 import { resolveSubpathRange } from "./navigation";
 import { createHtmlPreviewController, type HtmlPreviewController } from "./preview-zoom";
@@ -24,7 +24,7 @@ interface PreviewWindow extends Window {
 }
 
 export interface OpenPreviewOptions {
-	/** False replaces `sourceLeaf` with the target instead of opening a tab. */
+	/** True opens a new tab; otherwise reuse the destination before the source leaf. */
 	newLeaf?: boolean;
 	sourceLeaf?: WorkspaceLeaf | null;
 }
@@ -36,12 +36,8 @@ export async function openPreviewTarget(
 	preferredWindow: Window | null,
 	options: OpenPreviewOptions = {},
 ): Promise<void> {
-	const { newLeaf = true, sourceLeaf = null } = options;
-	await openFileInLeaf(app, file, {
-		preferredWindow,
-		...(newLeaf ? {} : { reuseExisting: false, ...(sourceLeaf ? { preferredLeaf: sourceLeaf } : {}) }),
-		...(subpath ? { eState: { subpath } } : {}),
-	});
+	const { newLeaf = false, sourceLeaf = null } = options;
+	await openPreviewFile(app, file, { preferredWindow, newLeaf, sourceLeaf, subpath });
 }
 
 export function addPreviewHeader(content: HTMLElement, path: string, open: () => void | Promise<void>, reference?: LinkCache): void {

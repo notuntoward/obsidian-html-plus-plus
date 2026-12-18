@@ -19,8 +19,13 @@ interface PageRect {
 	quad?: [number, number, number, number, number, number, number, number];
 }
 
+interface SyntheticPdfOptions {
+	pageGeometry?: Partial<Record<number, { cropBox?: [number, number, number, number]; rotation?: number }>>;
+	outline?: { title: string; page: number; offset?: { left: number; top: number; zoom?: number }; child?: { title: string; page: number } };
+}
+
 /** Minimal PDF with Helvetica text and optional rectangles; `pages` is one array of lines per page. */
-export function buildSyntheticPdf(pages: PageLine[][], annotations: Partial<Record<number, PageRect[]>> = {}, background?: [number, number, number], pageHeight = 842): Buffer {
+export function buildSyntheticPdf(pages: PageLine[][], annotations: Partial<Record<number, PageRect[]>> = {}, background?: [number, number, number], pageHeight = 842, options: SyntheticPdfOptions = {}): Buffer {
 	const objects: string[] = [];
 	const add = (body: string): number => {
 		objects.push(body);
@@ -74,9 +79,41 @@ export function buildSyntheticPdf(pages: PageLine[][], annotations: Partial<Reco
 					: `<< /Type /Annot /Subtype /Square /Rect [${rect.join(" ")}] /C [${color.join(" ")}] /CA 0.5 /F 4 >>`) + " 0 R",
 			).join(" ") + "]"
 			: "";
-		return add(`<< /Type /Page /Parent ${pagesObj} 0 R /MediaBox [0 0 595 ${pageHeight}] /Resources << /Font << /F1 ${font} 0 R >> >> /Contents ${contents} 0 R${annots} >>`);
+		const geometry = options.pageGeometry?.[index + 1] ?? {};
+		const cropBox = geometry.cropBox;
+		const rotation = geometry.rotation;
+		if (cropBox && (!cropBox.every(Number.isFinite) || cropBox[0] < 0 || cropBox[1] < 0 || cropBox[2] > 595 || cropBox[3] > pageHeight || cropBox[0] >= cropBox[2] || cropBox[1] >= cropBox[3])) {
+			throw new Error(`Invalid synthetic PDF crop box on page ${index + 1}`);
+		}
+		if (rotation !== undefined && ![0, 90, 180, 270].includes(rotation)) {
+			throw new Error(`Invalid synthetic PDF rotation on page ${index + 1}`);
+		}
+		const crop = cropBox ? ` /CropBox [${cropBox.join(' ')}]` : '';
+		const rotate = rotation && rotation !== 0 ? ` /Rotate ${rotation}` : '';
+		return add(`<< /Type /Page /Parent ${pagesObj} 0 R /MediaBox [0 0 595 ${pageHeight}]${crop}${rotate} /Resources << /Font << /F1 ${font} 0 R >> >> /Contents ${contents} 0 R${annots} >>`);
 	});
-	objects[catalog - 1] = `<< /Type /Catalog /Pages ${pagesObj} 0 R >>`;
+	let outlineRoot: number | undefined;
+	if (options.outline) {
+		const { title, page, offset, child } = options.outline;
+		if (!title.trim() || !Number.isInteger(page) || page < 1 || page > pageIds.length) {
+			throw new Error('Invalid synthetic PDF outline destination');
+		}
+		outlineRoot = reserve();
+		const outlineItem = reserve();
+		objects[outlineRoot - 1] = `<< /Type /Outlines /First ${outlineItem} 0 R /Last ${outlineItem} 0 R /Count 1 >>`;
+		const escapedTitle = title.split("\\").join("\\\\").split("(").join("\\(").split(")").join("\\)");
+		const destination = offset
+			? `/XYZ ${offset.left} ${offset.top} ${offset.zoom ?? 0}`
+			: "/Fit";
+		const childItem = child ? reserve() : undefined;
+		objects[outlineItem - 1] = `<< /Title (${escapedTitle}) /Parent ${outlineRoot} 0 R /Dest [${pageIds[page - 1]} 0 R ${destination}]${childItem ? ` /First ${childItem} 0 R /Last ${childItem} 0 R /Count 1` : ""} >>`;
+		if (child && childItem) {
+			if (!child.title.trim() || !Number.isInteger(child.page) || child.page < 1 || child.page > pageIds.length) throw new Error("Invalid synthetic child outline destination");
+			const escapedChild = child.title.split("\\").join("\\\\").split("(").join("\\(").split(")").join("\\)");
+			objects[childItem - 1] = `<< /Title (${escapedChild}) /Parent ${outlineItem} 0 R /Dest [${pageIds[child.page - 1]} 0 R /Fit] >>`;
+		}
+	}
+	objects[catalog - 1] = `<< /Type /Catalog /Pages ${pagesObj} 0 R${outlineRoot ? ` /Outlines ${outlineRoot} 0 R /PageMode /UseOutlines` : ''} >>`;
 	objects[pagesObj - 1] = `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pageIds.length} >>`;
 	let out = "%PDF-1.4\n";
 	const offsets: number[] = [];

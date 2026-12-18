@@ -90,7 +90,7 @@ function openPeek(context: KeyboardPeekContext, kind: LinkKind, target: Keyboard
 	const dest = view.file ? resolveDestination(app, view.file, current.linktext) : null;
 	const subpath = parseLinktext(current.linktext).subpath;
 	const sourceLeaf = view.leaf;
-	// Enter replaces the source tab; Mod+Enter (and the header button) open a tab.
+	// Enter reuses an open target when possible; Mod+Enter opens a new tab.
 	const openTarget = dest
 		? (newLeaf: boolean) => openPreviewTarget(app, dest, subpath, win, { newLeaf, sourceLeaf })
 		: null;
@@ -123,8 +123,8 @@ function openPeek(context: KeyboardPeekContext, kind: LinkKind, target: Keyboard
 				const embed = popover.hoverEl.querySelector<HTMLElement>(".markdown-embed");
 				if (embed && !embed.querySelector(".hpp-preview-title")) {
 					addPreviewHeader(embed, dest.path, () => {
-						if (session) session.open(true);
-						else void openPreviewTarget(app, dest, subpath, win);
+						session?.close();
+						return openPreviewTarget(app, dest, subpath, win);
 					});
 				}
 			}
@@ -153,7 +153,7 @@ export function registerKeyboardPreview(plugin: Plugin & { settings: { readableP
 	plugin.register(registerPdfFeatureOwner(app, "keyboard", 10, () => {
 		const pdf = registerKeyboardPeekProvider(app, createPdfPeekProvider({
 			readableZoom: () => plugin.settings.readablePreviewZoom !== false,
-		}));
+		}), { delayMs: 150 });
 		return () => pdf.unregister();
 	}));
 	plugin.register(() => {
