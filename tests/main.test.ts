@@ -1,4 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import HtmlPlusPlusPlugin, { DEFAULT_SETTINGS, HtmlPlusPlusSettingTab } from "../src/main";
 import { App, FileView, MarkdownView, SettingDefinitionGroup, TFile, type Editor, type WorkspaceLeaf } from "obsidian";
 import { MockNotice } from "commons/testing/obsidian-mock";
@@ -77,6 +79,24 @@ describe("HTML++ plugin", () => {
 		expect(editor.replaceSelection).toHaveBeenCalledWith("![[sample.pdf#page=2&rect=10,20,30,40]]");
 		expect(save).toHaveBeenCalledOnce();
 		expect(writeClipboard).not.toHaveBeenCalled();
+	});
+
+	it("reveals linked highlight marks only while the chosen peek key is held", () => {
+		const plugin = new HtmlPlusPlusPlugin(new App(), { id: "html-plus-plus", name: "HTML++" } as any);
+		plugin.settings = { ...DEFAULT_SETTINGS, linkedMarkPeekKey: "alt" };
+		vi.spyOn(plugin, "applyLinkedMarkVisibility").mockImplementation(() => {});
+
+		plugin.setLinkedMarksHeld(window, true, "mod");
+		expect(plugin.linkedMarkVisibility().revealed).toBe(false);
+		plugin.setLinkedMarksHeld(window, true, "alt");
+		expect(plugin.linkedMarkVisibility().revealed).toBe(true);
+
+		plugin.settings.linkedMarkPeekKey = "off";
+		expect(plugin.linkedMarkVisibility().revealed).toBe(false);
+		plugin.settings.linkedMarkPeekKey = "mod";
+		expect(plugin.linkedMarkVisibility().revealed).toBe(true);
+		plugin.setLinkedMarksHeld(window, false, "mod");
+		expect(plugin.linkedMarkVisibility().revealed).toBe(false);
 	});
 
 	it("does not fall back to the clipboard when note mode has no valid Markdown target", async () => {
@@ -176,14 +196,22 @@ describe("HTML++ plugin", () => {
 			expect(toolbar).not.toBeNull();
 			expect(toolbar?.querySelectorAll(".hpp-highlight-slot")).toHaveLength(4);
 			expect(toolbar?.querySelector('[data-action="pdf-pointer"]')).not.toBeNull();
-			expect(toolbar?.querySelector('[data-action="pdf-format"]')).not.toBeNull();
+			const format = toolbar?.querySelector('[data-action="pdf-format"]');
+			expect(format?.querySelector(".hpp-link-format-name")?.textContent).toBeTruthy();
+			plugin.settings.linkTemplatePreset = "inline";
+			plugin.refreshCopyControls();
+			expect(format?.querySelector(".hpp-link-format-name")?.textContent).toBe("Inline link");
 			MockNotice.notices.length = 0;
-			toolbar?.querySelector<HTMLButtonElement>('[data-action="pdf-note"]')?.click();
-			expect(MockNotice.notices.at(-1)?.message).toContain("PDF file writing");
+			const note = toolbar?.querySelector<HTMLButtonElement>('[data-action="pdf-note"]');
+			note?.click();
+			expect(MockNotice.notices.at(-1)?.message).toContain("PDF note placement is not implemented");
+			expect(note?.getAttribute("aria-pressed")).toBe("true");
 			toolbar?.querySelector<HTMLButtonElement>('[data-highlight-color="pink"]')?.click();
+			expect(note?.getAttribute("aria-pressed")).toBe("false");
 			expect(copySelection).not.toHaveBeenCalled();
 			expect(toolbar?.querySelector('[data-highlight-color="pink"]')?.getAttribute("aria-pressed")).toBe("true");
 			expect(content.firstElementChild).toBe(toolbar);
+			expect(content.classList.contains("hpp-pdf-toolbar-host")).toBe(true);
 			expect(addAction).not.toHaveBeenCalled();
 
 			expect(toolbar?.querySelectorAll('[data-action="pdf-page"], [data-action="pdf-view"], [data-action="pdf-thumbnails"], [data-action="pdf-outline"]')).toHaveLength(0);
@@ -196,6 +224,16 @@ describe("HTML++ plugin", () => {
 		} finally {
 			dispose?.();
 		}
+		expect(content.classList.contains("hpp-pdf-toolbar-host")).toBe(false);
+	});
+
+	it("keeps :has() out of PDF text layer styles", () => {
+		// PDF.js forces a layout for each node it inserts into a text layer; a
+		// :has() ancestor rule made each of those recalculations about 25x slower.
+		const css = readFileSync(resolve(__dirname, "../styles.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+		const selectors = [...css.matchAll(/([^{}]+)\{/g)].map((match) => match[1].trim());
+		expect(selectors.filter((selector) => selector.includes(".textLayer") && selector.includes(":has("))).toEqual([]);
+		expect(selectors).toContain(".hpp-pdf-toolbar-host .textLayer ::selection");
 	});
 
 	it("reports unavailable PDF view positions and clipboard failures", async () => {
@@ -758,7 +796,7 @@ describe("HTML++ plugin", () => {
 		const group = groups.find(({ heading }) => heading === "Copying and links")!;
 		const notesGroup = groups.find(({ heading }) => heading === "Notes and highlights")!;
 		expect(notesGroup.items?.map((item) => "control" in item ? item.control?.key : undefined))
-			.toEqual(["tintOpenNoteAnchor", "readablePreviewZoom", "noteHighlightFlash"]);
+			.toEqual(["tintOpenNoteAnchor", "showLinkedHighlightMarks", "linkedMarkPeekKey", "readablePreviewZoom", "noteHighlightFlash"]);
 		const paletteGroup = groups.find(({ heading }) => heading === "Highlight palette")!;
 		expect(paletteGroup.items).toHaveLength(9);
 		expect(paletteGroup.items?.filter((item) => item.name.endsWith("appearance"))).toHaveLength(4);

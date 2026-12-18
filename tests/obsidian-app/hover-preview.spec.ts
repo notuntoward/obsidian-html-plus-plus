@@ -2,6 +2,59 @@ import { expect, test, type Page } from "@playwright/test";
 import type { App } from "obsidian";
 import { launchObsidian } from "./harness";
 
+test("Ctrl-hovering an HTML backlink keeps its fill and opens the marked Markdown reference", async () => {
+	const run = await launchObsidian();
+	const { page } = run;
+	try {
+		await page.evaluate(async () => {
+			const app: App = Reflect.get(window, "app");
+			const file = app.vault.getFileByPath("Snapshot.html");
+			const embed = app.vault.getFileByPath("Embed.md");
+			const reference = app.vault.getFileByPath("References.md");
+			if (!file || !embed || !reference) throw new Error("Disposable backlink fixtures are missing.");
+			await app.vault.modify(embed, "# No competing backlink\n");
+			const context = "A paragraph of surrounding note content.\n\n".repeat(30);
+			await app.vault.modify(reference, `${context}[[Snapshot.html#hl=1|This domain]]\n\n${context}`);
+			const leaf = app.workspace.getLeaf("tab");
+			await leaf.openFile(file);
+			app.workspace.setActiveLeaf(leaf, { focus: true });
+		});
+		const frame = page.frameLocator(".workspace-leaf.mod-active iframe:not(.hpp-frame-pending)");
+		const highlight = frame.locator('[data-singlefile-highlight-id="1"]').first();
+		await expect(highlight).toBeVisible();
+		await expect(frame.locator(".commons-linked-mark").first()).toBeAttached();
+		const box = await highlight.boundingBox();
+		if (!box) throw new Error("The linked text has no bounds.");
+		await page.mouse.click(box.x - 5, box.y + box.height / 2);
+		const fill = await highlight.evaluate((element) => element.ownerDocument.defaultView!.getComputedStyle(element).backgroundColor);
+		expect(fill).not.toBe("rgba(0, 0, 0, 0)");
+		await page.keyboard.down("Control");
+		try {
+			await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+			const preview = page.locator(".hover-popover .hpp-backlink-preview");
+			await expect(preview.getByRole("button", { name: "Open link" })).toBeVisible({ timeout: 8000 });
+			await expect(preview.locator(".commons-preview-path")).toContainText("References.md");
+			await expect(preview.locator("a.hpp-reference-marker")).toHaveText("This domain");
+			await expect(preview.locator(".commons-target-outline")).toBeVisible();
+			await expect.poll(() => preview.locator("a.hpp-reference-marker").evaluate((link) => {
+				const viewport = link.closest(".markdown-embed-content");
+				if (!viewport) return Infinity;
+				const target = link.getBoundingClientRect();
+				const bounds = viewport.getBoundingClientRect();
+				return Math.abs((target.top + target.bottom - bounds.top - bounds.bottom) / 2);
+			})).toBeLessThan(15);
+			await expect(highlight).toHaveCSS("background-color", fill);
+			await expect(frame.locator("html")).not.toHaveClass(/hpp-annotations-hidden/);
+			await page.keyboard.press("Escape");
+			await expect(preview, "Escape dismisses the Markdown backlink preview").toBeHidden();
+		} finally {
+			await page.keyboard.up("Control");
+		}
+	} finally {
+		await run.close();
+	}
+});
+
 // Stock Obsidian 1.14 Markdown previews ignore Escape and stay open after a click inside them; HTML++ previews match that.
 test("keyboard-triggered snapshot preview renders in the pop-out and closes like a stock preview", async () => {
 	const run = await launchObsidian();

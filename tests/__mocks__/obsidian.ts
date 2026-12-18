@@ -112,6 +112,13 @@ export class FileView {
 
 export class EditableFileView extends FileView {}
 
+export class FileSystemAdapter {
+	constructor(private basePath = "") {}
+	getFullPath(normalizedPath: string): string {
+		return this.basePath ? `${this.basePath}/${normalizedPath}` : normalizedPath;
+	}
+}
+
 export class MarkdownView {}
 
 export function parseLinktext(linktext: string): { path: string; subpath: string } {

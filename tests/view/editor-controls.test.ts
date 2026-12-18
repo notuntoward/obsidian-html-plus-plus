@@ -65,6 +65,25 @@ describe("editor controls in a second document", () => {
 		frame.remove();
 	});
 
+	it("dismisses a snapshot menu when the user clicks inside the snapshot", () => {
+		const frame = document.createElement("iframe");
+		document.body.append(frame);
+		const doc = frame.contentDocument!;
+		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
+			settings: { linkTemplate: "{{link}}" },
+		});
+		view["frame"] = frame;
+		const menu = new Menu();
+		const hide = vi.spyOn(menu, "hide");
+		view["showSnapshotMenu"](menu, { x: 0, y: 0 });
+		doc.body.dispatchEvent(new doc.defaultView!.MouseEvent("mousedown", { bubbles: true, button: 0 }));
+		expect(hide).toHaveBeenCalledOnce();
+		expect(view["dismissSnapshotMenu"]).toBeNull();
+		doc.body.dispatchEvent(new doc.defaultView!.MouseEvent("mousedown", { bubbles: true, button: 0 }));
+		expect(hide).toHaveBeenCalledOnce();
+		frame.remove();
+	});
+
 	it("dismisses a snapshot menu from its host document", () => {
 		const frame = document.createElement("iframe");
 		document.body.append(frame);
@@ -118,6 +137,49 @@ describe("editor controls in a second document", () => {
 		const titles = MockMenu.last?.items.map(menuTitle);
 		expect(titles).toContain("Delete annotations");
 		expect(titles).toContain("Delete highlight");
+		expect(titles).not.toContain("Open linking note");
+		view["clearFrameListeners"]();
+		frame.remove();
+	});
+
+	it("offers the linking notes of a backlinked highlight in its context menu", () => {
+		const frame = document.createElement("iframe");
+		document.body.append(frame);
+		const doc = frame.contentDocument!;
+		doc.body.innerHTML = '<p>before <span class="single-file-highlight single-file-highlight-green" data-singlefile-highlight-id="1">marked text</span> after</p>';
+		const highlight = doc.querySelector<HTMLElement>(".single-file-highlight")!;
+		const range = doc.createRange();
+		range.selectNodeContents(highlight);
+		const elsewhere = doc.createRange();
+		elsewhere.selectNodeContents(doc.body.firstChild!.firstChild!);
+		const reference = {
+			link: "page.html#hl=1", original: "[[page.html#hl=1]]",
+			position: { start: { line: 4, col: 0, offset: 0 }, end: { line: 4, col: 18, offset: 18 } },
+		};
+		const first = { range, color: "green" as const, subpath: "#hl=1", sourcePath: "first.md", reference, occurrence: 0, matchCount: 1 };
+		const second = { ...first, sourcePath: "second.md" };
+		const unrelated = { ...first, range: elsewhere, sourcePath: "other.md" };
+		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
+			settings: { linkTemplate: "{{link}}" },
+		});
+		const open = vi.fn();
+		view["openBacklink"] = open;
+		view["frame"] = frame;
+		view["hoverHighlights"] = [first, unrelated];
+		MockMenu.last = null;
+		view["openHighlightContextMenu"](highlight, "1", new MouseEvent("contextmenu"));
+		const single = MockMenu.last?.items as Array<{ title: string; click: () => void }>;
+		expect(single.map(menuTitle)).toContain("Open linking note");
+		expect(single.map(menuTitle)).not.toContain("Open linking note: other.md (line 5)");
+		single.find((item) => menuTitle(item) === "Open linking note")!.click();
+		expect(open).toHaveBeenCalledWith(first);
+
+		view["hoverHighlights"] = [first, second];
+		MockMenu.last = null;
+		view["openHighlightContextMenu"](highlight, "1", new MouseEvent("contextmenu"));
+		const titles = MockMenu.last?.items.map(menuTitle);
+		expect(titles).toContain("Open linking note: first.md (line 5)");
+		expect(titles).toContain("Open linking note: second.md (line 5)");
 		view["clearFrameListeners"]();
 		frame.remove();
 	});

@@ -1,9 +1,9 @@
-import { createPreviewPathHeader } from "commons/preview-focus";
-import { MarkdownView, Notice, TFile, parseLinktext, setIcon, type App, type Events, type HoverParent, type HoverPopover, type LinkCache, type Plugin, type WorkspaceLeaf } from "obsidian";
+import { centerPreviewTarget, createPreviewFocus, createPreviewPathHeader, rectToPreviewLine } from "commons/preview-focus";
+import { MarkdownRenderer, MarkdownView, Menu, Notice, TFile, parseLinktext, type App, type Events, type HoverParent, type HoverPopover, type LinkCache, type Plugin, type WorkspaceLeaf } from "obsidian";
 import { editorViewOf } from "commons/editor";
 import { flashEditorLine, LINE_FLASH_DEFAULT_PROFILE } from "commons/flash";
 import { parseAnnotationSubpath } from "commons/links";
-import { minReadablePreviewPx, noteXHeightRatio, type PreviewControls } from "commons/keyboard-peek";
+import { hideNativeHoverPopover, minReadablePreviewPx, noteXHeightRatio, type PreviewControls } from "commons/keyboard-peek";
 import { requestFrameIn, setTimeoutIn } from "commons/windows";
 import { openFileInLeaf, openPreviewFile } from "commons/workspace";
 import { createDocumentTextIndex } from "./document-text";
@@ -41,35 +41,40 @@ export async function openPreviewTarget(
 }
 
 export function addPreviewHeader(content: HTMLElement, path: string, open: () => void | Promise<void>, reference?: LinkCache): void {
-	const { header: title, label } = createPreviewPathHeader(content, path);
+	const { header: title, label, button } = createPreviewPathHeader(content, path, {
+		open,
+		onError: (error) => new Notice("HTML++ could not open the preview target: " + String(error)),
+	});
 	title.classList.add("hpp-preview-title");
+	button?.classList.add("hpp-preview-open");
 	if (reference) {
 		label.createSpan({
 			cls: "hpp-preview-reference",
 			text: `Link: ${reference.displayText || reference.original} (line ${reference.position.start.line + 1})`,
 		});
 	}
-	const button = title.createEl("button", {
-		cls: "clickable-icon hpp-preview-open",
-		attr: { "aria-label": "Open link", title: "Open link" },
-	});
-	setIcon(button, "maximize-2");
-	button.addEventListener("click", (event) => {
-		event.stopPropagation();
-		try {
-			const result = open();
-			if (result) {
-				void result.catch((error: unknown) => {
-					new Notice("HTML++ could not open the preview target: " + String(error));
-				});
-			}
-		} catch (error) {
-			new Notice("HTML++ could not open the preview target: " + String(error));
-		}
-	});
 }
 
-export function markMarkdownReference(content: HTMLElement, reference: LinkCache, occurrence: number, matchCount: number, flash: boolean): void {
+function focusMarkdownPreviewReference(content: HTMLElement, target: HTMLElement): void {
+	const popover = content.closest(".hover-popover") ?? content;
+	const lines = () => Array.from(target.getClientRects())
+		.filter((rect) => rect.width > 0 && rect.height > 0)
+		.map(rectToPreviewLine);
+	for (let element = target.parentElement; element && popover.contains(element); element = element.parentElement) {
+		const overflow = element.ownerDocument.defaultView?.getComputedStyle(element).overflowY;
+		if (element.scrollHeight > element.clientHeight && (overflow === "auto" || overflow === "scroll")) {
+			centerPreviewTarget(element, lines());
+			break;
+		}
+	}
+	const measured = lines();
+	if (!measured.length) return;
+	const host = target.parentElement ?? content;
+	host.classList.add("hpp-reference-focus-host");
+	createPreviewFocus(host).paint(measured, { scheme: content.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light" });
+}
+
+export function markMarkdownReference(content: HTMLElement, reference: LinkCache, occurrence: number, matchCount: number, flash: boolean, onMissing?: () => void): void {
 	const win = content.ownerDocument.defaultView as PreviewWindow | null;
 	if (!win?.MutationObserver) {
 		if (flash) new Notice("HTML++ could not locate the Markdown reference.");
@@ -83,8 +88,12 @@ export function markMarkdownReference(content: HTMLElement, reference: LinkCache
 		const target = matches.length === matchCount ? matches[occurrence] : undefined;
 		if (!target) return false;
 		target.classList.add(flash ? "hpp-reference-flash" : "hpp-reference-marker");
-		target.scrollIntoView({ block: "center" });
-		if (flash) setTimeoutIn(win, () => target.classList.remove("hpp-reference-flash"), 1200);
+		if (flash) {
+			target.scrollIntoView({ block: "center" });
+			setTimeoutIn(win, () => target.classList.remove("hpp-reference-flash"), 1200);
+		} else {
+			focusMarkdownPreviewReference(content, target);
+		}
 		return true;
 	};
 	if (find()) return;
@@ -97,7 +106,124 @@ export function markMarkdownReference(content: HTMLElement, reference: LinkCache
 	cancelTimer = setTimeoutIn(win, () => {
 		observer.disconnect();
 		if (flash && content.isConnected) new Notice("HTML++ could not locate the Markdown reference.");
+		if (content.isConnected) onMissing?.();
 	}, 2500);
+}
+
+export interface MarkdownReferenceSource {
+	sourcePath: string;
+	reference: LinkCache;
+	occurrence: number;
+	matchCount: number;
+}
+
+export const BACKLINK_PREVIEW_SOURCE = "html-plus-plus";
+const hoveredReferences = new WeakMap<WorkspaceLeaf, string>();
+
+async function renderFullBacklinkPreview(app: App, popover: HoverPopover, content: HTMLElement, note: TFile, source: MarkdownReferenceSource): Promise<void> {
+	const viewport = content.querySelector<HTMLElement>(":scope > .markdown-embed-content");
+	if (!viewport) throw new Error("The Markdown preview has no content viewport.");
+	const text = await app.vault.cachedRead(note);
+	if (!content.isConnected) return;
+	// Native Page Preview can omit the linked line or later duplicate occurrences.
+	const body = content.ownerDocument.createElement("div");
+	body.className = "markdown-preview-view markdown-rendered hpp-backlink-full-note";
+	await MarkdownRenderer.render(app, text, body, note.path, popover);
+	if (!content.isConnected) return;
+	viewport.replaceChildren(body);
+	markMarkdownReference(content, source.reference, source.occurrence, source.matchCount, false,
+		() => new Notice("HTML++ could not locate the source link in the backlink preview."));
+}
+
+export function previewMarkdownBacklink(
+	app: App, leaf: WorkspaceLeaf, event: PointerEvent, source: MarkdownReferenceSource | undefined, sourcePath: string,
+): void {
+	if (!source || (!event.ctrlKey && !event.metaKey)) {
+		hoveredReferences.delete(leaf);
+		return;
+	}
+	const target = event.target as Node | null;
+	if (target?.nodeType !== 1 || !target.ownerDocument?.defaultView) return;
+	const targetEl = target as HTMLElement;
+	const targetDoc = targetEl.ownerDocument;
+	const key = `${sourcePath}\n${source.sourcePath}\n${source.reference.position.start.offset}`;
+	if (hoveredReferences.get(leaf) === key) return;
+	hoveredReferences.set(leaf, key);
+	const note = app.vault.getAbstractFileByPath(source.sourcePath);
+	if (!(note instanceof TFile)) {
+		new Notice("HTML++ could not find the backlink's source note.");
+		return;
+	}
+	if (!event.doc) Object.defineProperty(event, "doc", { value: targetDoc });
+	if (!targetEl.doc) Object.defineProperty(targetEl, "doc", { value: targetDoc });
+	if (!targetEl.win) Object.defineProperty(targetEl, "win", { value: targetDoc.defaultView });
+	const parent: HoverParent = {
+		get hoverPopover() { return leaf.hoverPopover; },
+		set hoverPopover(popover) {
+			leaf.hoverPopover = popover;
+			if (!popover) return;
+			const content = popover.hoverEl.querySelector<HTMLElement>(":scope > div");
+			if (!content) {
+				new Notice("HTML++ could not label the backlink preview.");
+				return;
+			}
+			content.classList.add("hpp-backlink-preview");
+			const doc = content.ownerDocument;
+			const win = doc.defaultView;
+			addPreviewHeader(content, source.sourcePath, () =>
+				openMarkdownReference(app, note, source.reference, source.occurrence, source.matchCount, win), source.reference);
+			if (win) popover.register(requestFrameIn(win, () => {
+				if (parent.hoverPopover === popover) {
+					markMarkdownReference(content, source.reference, source.occurrence, source.matchCount, false, () => {
+						void renderFullBacklinkPreview(app, popover, content, note, source).catch((error: unknown) => {
+							new Notice("HTML++ could not render the backlink preview: " + String(error));
+						});
+					});
+				}
+			}));
+			const escape = (keydown: KeyboardEvent): void => {
+				if (keydown.key !== "Escape" || parent.hoverPopover !== popover || !popover.hoverEl.isConnected) return;
+				if (!hideNativeHoverPopover(popover)) {
+					new Notice("HTML++ could not dismiss the backlink preview.");
+					return;
+				}
+				keydown.preventDefault();
+				keydown.stopPropagation();
+			};
+			popover.registerDomEvent(doc, "keydown", escape, true);
+			if (targetDoc !== doc) popover.registerDomEvent(targetDoc, "keydown", escape, true);
+		},
+	};
+	app.workspace.trigger("hover-link", { event, source: BACKLINK_PREVIEW_SOURCE, hoverParent: parent,
+		targetEl, linktext: note.path, sourcePath });
+}
+
+export function markdownReferenceLabel(source: MarkdownReferenceSource): string {
+	return `${source.sourcePath} (line ${source.reference.position.start.line + 1})`;
+}
+
+/** Open the note line holding a link into an HTML or PDF highlight. */
+export function openMarkdownReferenceSource(app: App, source: MarkdownReferenceSource, preferredWindow: Window | null): void {
+	const file = app.vault.getAbstractFileByPath(source.sourcePath);
+	if (!(file instanceof TFile)) {
+		new Notice("HTML++ could not find the linking note.");
+		return;
+	}
+	void openMarkdownReference(app, file, source.reference, source.occurrence, source.matchCount, preferredWindow)
+		.catch((error: unknown) => new Notice("HTML++ could not open the linking note: " + String(error)));
+}
+
+/** Open the only linking note directly; otherwise let the user choose one. */
+export function openOrChooseMarkdownReference<T extends MarkdownReferenceSource>(sources: readonly T[], open: (source: T) => void, showMenu: (menu: Menu) => void): void {
+	if (sources.length === 1) {
+		open(sources[0]);
+		return;
+	}
+	const menu = new Menu();
+	for (const source of sources) {
+		menu.addItem((item) => item.setTitle(markdownReferenceLabel(source)).onClick(() => open(source)));
+	}
+	showMenu(menu);
 }
 
 export async function openMarkdownReference(app: App, file: TFile, reference: LinkCache, occurrence: number, matchCount: number, preferredWindow: Window | null): Promise<void> {

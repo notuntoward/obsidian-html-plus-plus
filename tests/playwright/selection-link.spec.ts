@@ -552,6 +552,38 @@ test("a persistent highlight visibly flashes and scrolls the actual target into 
 	})).toBeLessThan(10);
 });
 
+test("Ctrl in a focused snapshot preserves both saved and backlink-only highlight fills", async ({ page }) => {
+	await page.setContent('<iframe sandbox="allow-same-origin" style="width:600px;height:300px"></iframe><div id="toolbar"><button>Green</button></div>');
+	await page.addScriptTag({ content: bundle });
+	const iframe = page.locator("iframe");
+	await iframe.evaluate((frame: HTMLIFrameElement) => {
+		frame.srcdoc = '<p id="backlink">Backlink-only highlight</p><p><span class="single-file-highlight" style="background-color:pink">Saved highlight</span></p><p id="plain">Plain text</p>';
+	});
+	const frame = page.frameLocator("iframe");
+	const backlink = frame.locator("#backlink");
+	const saved = frame.locator(".single-file-highlight");
+	await backlink.waitFor();
+	await page.evaluate(() => {
+		window.htmlSelectionTest.mount(document.querySelector<HTMLIFrameElement>("iframe")!, document.querySelector<HTMLElement>("#toolbar")!);
+	});
+	const unlinked = await backlink.screenshot();
+	await page.evaluate(() => window.htmlSelectionTest.setBacklink(true));
+	const linked = await backlink.screenshot();
+	expect(linked.equals(unlinked)).toBe(false);
+	const savedFill = await saved.screenshot();
+	await frame.locator("#plain").click();
+	for (const pointer of [frame.locator("#plain"), backlink]) {
+		await pointer.hover();
+		await page.keyboard.down("Control");
+		try {
+			expect((await backlink.screenshot()).equals(linked)).toBe(true);
+			expect((await saved.screenshot()).equals(savedFill)).toBe(true);
+		} finally {
+			await page.keyboard.up("Control");
+		}
+	}
+});
+
 test("a linked highlight outline remains visible when backlinks resolve later", async ({ page }) => {
 	await page.emulateMedia({ reducedMotion: "reduce" });
 	await page.setContent('<iframe sandbox="allow-same-origin" style="width:600px;height:300px"></iframe><div id="toolbar"><button>Green</button></div>');

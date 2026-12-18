@@ -57,11 +57,15 @@ test("review: PDF toolbar has one sidebar and one control row", async ({}, testI
 		await toolbar.evaluate((element) => {
 			element.style.removeProperty("width");
 		});
-		await toolbar.locator('[data-action="pdf-format"]').click();
+		const format = toolbar.locator('[data-action="pdf-format"]');
+		await expect(format).toHaveText("Compact quote");
+		await format.click();
 		await expect(page.locator(".menu-item.is-label").filter({ hasText: /^Links$/ })).toBeVisible();
 		await expect(page.locator(".menu-item.is-label").filter({ hasText: /^Link format$/ })).toBeVisible();
 		await expect(page.locator(".menu-item").filter({ hasText: /^Page link$/ })).toBeVisible();
 		await expect(page.locator(".menu-item").filter({ hasText: /^View link$/ })).toBeVisible();
+		await expect(page.locator(".menu").getByText("Inline link", { exact: true })).toBeVisible();
+		await expect(page.locator(".menu .hpp-menu-example").first()).toBeVisible();
 		await page.keyboard.press("Escape");
 		await toolbar.locator('[aria-label="Sidebar options"]').click();
 		await page
@@ -77,33 +81,102 @@ test("review: PDF toolbar has one sidebar and one control row", async ({}, testI
 	expect(run.errors).toEqual([]);
 });
 
+test("review: PDF wheel scrolling does not scan the document for a selection palette", async () => {
+	const run = await openReviewPdf(buildSyntheticPdf(Array.from({ length: 12 }, (_, index) => [
+		{ text: `Page ${index + 1}`, x: 72, y: 700, size: 14 },
+	])));
+	try {
+		const scroller = run.page.locator(".pdf-viewer-container");
+		const line = scroller.locator('.page[data-page-number="1"] .textLayer span').getByText("Page 1", { exact: true });
+		await expect(line).toBeVisible();
+		const text = (await line.boundingBox())!;
+		await run.page.mouse.move(text.x + 1, text.y + text.height / 2);
+		await run.page.mouse.down();
+		await run.page.mouse.move(text.x + text.width - 1, text.y + text.height / 2, { steps: 8 });
+		await run.page.mouse.up();
+		const palette = run.page.locator(".hpp-pdf-copy-palette");
+		await expect(palette).toBeVisible();
+		await run.page.mouse.wheel(0, 100);
+		await expect(palette).toHaveCount(0);
+		await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+		const start = await scroller.evaluate((element) => element.scrollTop);
+		const bounds = (await scroller.boundingBox())!;
+		await run.page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+		await scroller.evaluate((element) => {
+			const doc = element.ownerDocument;
+			const queryAll = doc.querySelectorAll.bind(doc);
+			let scans = 0;
+			doc.querySelectorAll = (selector: string) => {
+				if (selector === ".hpp-pdf-copy-palette") scans++;
+				return queryAll(selector);
+			};
+			element.addEventListener("scroll", () => {
+				element.setAttribute("data-palette-scans", String(scans));
+			}, { passive: true });
+		});
+		for (let move = 0; move < 3; move++) await run.page.mouse.wheel(0, 850);
+		await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(start + 2000);
+		await expect(scroller).toHaveAttribute("data-palette-scans", /\d+/);
+		expect(await scroller.getAttribute("data-palette-scans"), "wheel and scroll must not search the document for the palette").toBe("0");
+	} finally {
+		await run.close();
+	}
+	expect(run.errors).toEqual([]);
+});
+
 test("review: copying an existing PDF annotation obeys the toolbar format", async () => {
 	const run = await openReviewPdf();
 	const page = run.page;
 	try {
 		await page.locator('[data-action="pdf-format"]').click();
-		await page
-			.locator(".menu-item")
-			.filter({ hasText: /^Inline link$/ })
-			.click();
+		await page.locator(".menu").getByText("Inline link", { exact: true }).click();
+		await expect(page.locator('[data-action="pdf-format"]')).toHaveText("Inline link");
 		const annotation = page.locator(
 			'.pdf-viewer-container .page[data-page-number="2"] .highlightAnnotation'
 		);
 		await annotation.scrollIntoViewIfNeeded();
 		await annotation.click({ force: true });
-		await page.locator('.popupMeta [aria-label="Copy"]').click();
+		const actions = page.getByRole("toolbar", { name: "Highlight actions" });
+		await expect(actions).toBeVisible();
+		await expect(actions.getByRole("button", { name: "Add note" })).toBeVisible();
+		await actions.getByRole("button", { name: "Copy highlight link", exact: true }).click();
 		await expect
 			.poll(() => page.evaluate(() => Reflect.get(window, "pdfReviewOutput")))
 			.toMatch(/^\[\[review\.pdf#page=2&annotation=[^|]+\|HIGHLIGHTED/);
 		await page.locator('[data-action="pdf-format"]').click();
-		await page
-			.locator(".menu-item")
-			.filter({ hasText: /^Compact quote$/ })
-			.click();
-		await page.locator(".popupMeta .clickable-icon").click();
+		await page.locator(".menu").getByText("Compact quote", { exact: true }).click();
+		await page.locator('.hpp-pdf-toolbar [data-highlight-color="pink"]').click();
+		await annotation.click({ force: true });
+		await actions.getByRole("button", { name: "Copy highlight link", exact: true }).click();
 		await expect
 			.poll(() => page.evaluate(() => Reflect.get(window, "pdfReviewOutput")))
 			.toMatch(/^> HIGHLIGHTED/);
+		await page.keyboard.press("Escape");
+		await expect(actions).toBeHidden();
+		await annotation.click({ button: "right", force: true });
+		const menu = page.locator(".menu").filter({ hasText: "Delete highlight" });
+		await expect(menu.getByText("Copy highlight link", { exact: true })).toBeVisible();
+		await expect(menu.getByText("Copy text", { exact: true })).toBeVisible();
+		await menu.getByText("Copy link as…", { exact: true }).click();
+		await page.locator(".menu").getByText("Inline link", { exact: true }).click();
+		await expect.poll(() => page.evaluate(() => Reflect.get(window, "pdfReviewOutput")))
+			.toMatch(/^\[\[review\.pdf#page=2&annotation=[^|]+\|HIGHLIGHTED/);
+		await annotation.click({ button: "right", force: true });
+		await menu.getByText("Delete highlight", { exact: true }).click();
+		await expect(page.getByText("Deleting a highlight is not implemented for PDF highlights.")).toBeVisible();
+		await expect(annotation).toBeAttached();
+
+		const note = page.locator('.hpp-pdf-toolbar [data-action="pdf-note"]');
+		await note.click();
+		await expect(note).toHaveAttribute("aria-pressed", "true");
+		await expect(page.locator('.hpp-pdf-toolbar [data-highlight-color="pink"]')).toHaveAttribute("aria-pressed", "false");
+		await annotation.click({ force: true });
+		await expect(actions).toBeHidden();
+		await expect(page.getByText("Adding a PDF note is not implemented. The PDF was not changed.")).toBeVisible();
+		await page.keyboard.press("Escape");
+		await expect(note).toHaveAttribute("aria-pressed", "false");
+		await annotation.click({ force: true });
+		await expect(actions).toBeVisible();
 	} finally {
 		await run.close();
 	}

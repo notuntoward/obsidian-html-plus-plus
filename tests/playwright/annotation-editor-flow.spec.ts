@@ -38,6 +38,7 @@ declare global {
 			waitUntilWritePaused(): Promise<void>;
 			resumeWrite(): void;
 			setBacklink(): void;
+			showLinkedMark(): void;
 			hideAnnotationActions(): void;
 			openedBacklinks(): number;
 			copies(): number;
@@ -89,8 +90,12 @@ const bundle = buildSync({
 					const doc = state.view.frame.contentDocument;
 					const range = doc.createRange();
 					range.selectNodeContents(doc.querySelector('[data-singlefile-highlight-id="1"]'));
-					state.view.hoverHighlights = [{ range }];
+					state.view.hoverHighlights = [{ range, color: "pink", subpath: "#hl=1" }];
 					state.view.openBacklink = () => { state.backlinkCount++; };
+				},
+				showLinkedMark() {
+					state.view.plugin.linkedMarkVisibility = () => ({ shown: true, revealed: false });
+					state.view.paintLinkedMarks();
 				},
 				hideAnnotationActions() { state.view.annotationToolbar.hide(); },
 				openedBacklinks() { return state.backlinkCount; },
@@ -600,6 +605,56 @@ async function clickCleanupTarget(page: Page, selector: string, position?: { x: 
 	await page.mouse.click(point.x, point.y);
 }
 
+for (const dark of [false, true]) {
+	test(`linked highlight corner stays aligned and visible at reader zoom (${dark ? "dark" : "light"})`, async ({ page }) => {
+		const source = `<style>body { margin: 32px; background: ${dark ? "#222" : "#fff"}; color: ${dark ? "#fff" : "#111"}; }
+			.single-file-highlight { background: ${dark ? "#70252b" : "#ffbbb6"}; font: 20px/2 sans-serif; }</style>
+			<p><span class="single-file-highlight" data-singlefile-highlight-id="1">linked text</span></p>`;
+		await mountHighlightFixture(page, source);
+		const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+		const highlight = frame.locator(".single-file-highlight");
+		await page.evaluate((dark) => {
+			document.body.classList.toggle("theme-dark", dark);
+			window.htmlEditorFlow.setBacklink();
+			window.htmlEditorFlow.showLinkedMark();
+		}, dark);
+		const mark = frame.locator(".commons-linked-mark");
+		for (const zoom of [100, 200, 75]) {
+			await page.evaluate((zoom) => window.htmlEditorFlow.setZoom(zoom), zoom);
+			await expect.poll(async () => {
+				const [text, corner] = await Promise.all([highlight.boundingBox(), mark.boundingBox()]);
+				return text && corner ? Math.max(
+					Math.abs(text.x + text.width - corner.x - corner.width),
+					Math.abs(text.y - corner.y),
+				) : Infinity;
+			}, { message: `linked mark stays at the highlight corner at ${zoom}%` }).toBeLessThan(2);
+			const box = (await mark.boundingBox())!;
+			expect(box.width, `bracket scales at ${zoom}%`).toBeCloseTo(9 * zoom / 100, 0);
+			const width = Math.floor(box.width) - 2;
+			expect(width).toBeGreaterThanOrEqual(4);
+			const image = await page.screenshot({ clip: { x: Math.ceil(box.x) + 1, y: Math.ceil(box.y), width, height: 2 } });
+			const inkPixels = await page.evaluate(async ({ data, dark }) => {
+				const image = new Image();
+				image.src = `data:image/png;base64,${data}`;
+				await image.decode();
+				const canvas = document.createElement("canvas");
+				canvas.width = image.width;
+				canvas.height = image.height;
+				const context = canvas.getContext("2d")!;
+				context.drawImage(image, 0, 0);
+				const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+				let count = 0;
+				for (let i = 0; i < pixels.length; i += 4) {
+					const rgb = pixels.subarray(i, i + 3);
+					if (dark ? rgb.every((value) => value > 185) : rgb.every((value) => value < 105)) count++;
+				}
+				return count;
+			}, { data: image.toString("base64"), dark });
+			expect(inkPixels, `painted contrast at ${zoom}%`).toBeGreaterThanOrEqual(width);
+		}
+	});
+}
+
 test("toolbar keeps primary controls visible and exposes displaced actions in More", async ({ page }) => {
 	await mountHighlightFixture(page, "<html><head></head><body><p>Toolbar test</p></body></html>");
 	const bar = page.locator(".hpp-top-toolbar");
@@ -612,6 +667,7 @@ test("toolbar keeps primary controls visible and exposes displaced actions in Mo
 			clean: !!element.querySelector<HTMLElement>('[data-action="clean"]')?.getClientRects().length,
 			history: !!element.querySelector<HTMLElement>(".hpp-top-history")?.getClientRects().length,
 			zoom: !!element.querySelector<HTMLElement>(".hpp-top-zoom")?.getClientRects().length,
+			linkedMarks: !!element.querySelector<HTMLElement>(".hpp-linked-marks-toggle")?.getClientRects().length,
 			visible: Array.from(element.querySelectorAll<HTMLButtonElement>("button"))
 				.filter((button) => button.getClientRects().length)
 				.map((button) => button.dataset.action ?? button.dataset.highlightColor ??
@@ -628,6 +684,7 @@ test("toolbar keeps primary controls visible and exposes displaced actions in Mo
 			...(layout.history ? [] : ["Undo", "Redo"]),
 			...(layout.zoom ? [] : ["Zoom out", "Fit width", "Zoom in"]),
 			"Hide annotations", "Annotations and backlinks", "Edit infobar",
+			...(layout.linkedMarks ? [] : ["Show linked highlight marks"]),
 		]);
 	}
 	await page.locator(".hpp-view").evaluate((leaf) => { leaf.style.width = "280px"; });

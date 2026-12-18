@@ -1,4 +1,4 @@
-import { createHighlightSwatch, createToolbarButton, createToolbarRoot, HIGHLIGHT_SLOT_ORDER } from "./annotation-toolbar";
+import { createHighlightSwatch, createLinkFormatButton, createToolbarButton, createToolbarRoot, HIGHLIGHT_SLOT_ORDER, updateLinkedMarksButton } from "./annotation-toolbar";
 import type { HighlightColorName } from "commons/color";
 
 export type PdfLinkOutputMode = "clipboard" | "note";
@@ -7,10 +7,11 @@ export interface PdfToolbarActions {
 	selectText(): void;
 	selectColor(color: HighlightColorName): void;
 	colorLabel(color: HighlightColorName): string;
-	showNoteNotice(): void;
+	toggleNote(): void;
 	showFormat(anchor: HTMLElement): void;
 	showSidebar(anchor: HTMLElement): void;
 	toggleRectangle(): void;
+	toggleLinkedMarks(): void;
 	outputMode: PdfLinkOutputMode;
 	changeOutputMode(mode: PdfLinkOutputMode): void;
 }
@@ -20,6 +21,7 @@ export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions) {
 	if (!win) throw new Error("The PDF toolbar requires its owner window.");
 	const element = createToolbarRoot(host, "PDF editor toolbar", "hpp-pdf-toolbar");
 	host.prepend(element);
+	host.classList.add("hpp-pdf-toolbar-host");
 	element.addEventListener("pointerdown", (event) => {
 		if (!(event.target instanceof win.HTMLInputElement)) event.preventDefault();
 	});
@@ -38,10 +40,11 @@ export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions) {
 		const label = "Highlight as " + actions.colorLabel(color);
 		createHighlightSwatch(pens, color, { className: "hpp-highlight-slot", theme, text: "", label, title: label, pressed: false, onClick: () => actions.selectColor(color) });
 	}
-	createToolbarButton(group, {
+	const note = createToolbarButton(group, {
 		label: "Add PDF note", icon: "sticky-note", text: "Note", className: "hpp-tool-cell", dataAction: "pdf-note", tabIndex: 0,
-		action: () => actions.showNoteNotice(),
+		action: () => actions.toggleNote(),
 	});
+	note.setAttribute("aria-pressed", "false");
 	const rectangleButton = createToolbarButton(group, {
 		label: "Select a PDF rectangle to output its embed link", icon: "crop", text: "Area", className: "hpp-tool-cell",
 		dataAction: "pdf-rectangle", tabIndex: 0, action: () => actions.toggleRectangle(),
@@ -69,10 +72,10 @@ export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions) {
 	}
 	updateOutputMode(outputMode);
 	element.createSpan({ cls: "hpp-toolbar-spacer", attr: { "aria-hidden": "true" } });
-	let formatButton: HTMLButtonElement;
-	formatButton = createToolbarButton(element, {
-		label: "PDF links and format", icon: "link", className: "hpp-link-format", dataAction: "pdf-format", tabIndex: 0,
-		action: () => actions.showFormat(formatButton),
+	const { button: formatButton, label: formatLabel } = createLinkFormatButton(element, "pdf-format", 0, () => actions.showFormat(formatButton));
+	const linkedMarks = createToolbarButton(element, {
+		label: "Show linked highlight marks", icon: "bookmark", className: "hpp-linked-marks-toggle",
+		dataAction: "pdf-linked-marks", tabIndex: 0, action: () => actions.toggleLinkedMarks(),
 	});
 	const zoom = element.createDiv({ cls: "hpp-pdf-native-zoom", attr: { role: "group", "aria-label": "PDF zoom controls" } });
 	let restoreNative: (() => void) | null = null;
@@ -115,10 +118,17 @@ export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions) {
 	integrateNative();
 	return {
 		element,
-		rectangleButton,
 		setOutputMode: updateOutputMode,
-		setTextTool(color: HighlightColorName | null): void {
-			pointer.setAttribute("aria-pressed", String(color === null));
+		setFormatLabel: (label: string): void => {
+			formatLabel.textContent = label;
+			formatButton.title = `Link format: ${label}`;
+		},
+		setLinkedMarksShown: (shown: boolean) => updateLinkedMarksButton(linkedMarks, shown),
+		setTool(tool: HighlightColorName | "note" | "area" | null): void {
+			const color = tool === "note" || tool === "area" ? null : tool;
+			pointer.setAttribute("aria-pressed", String(tool === null));
+			note.setAttribute("aria-pressed", String(tool === "note"));
+			rectangleButton.setAttribute("aria-pressed", String(tool === "area"));
 			if (color) host.style.setProperty("--hpp-pdf-selection-color", getSelectionColor(color));
 			else host.style.removeProperty("--hpp-pdf-selection-color");
 			for (const swatch of Array.from(pens.querySelectorAll<HTMLButtonElement>("button"))) {
@@ -131,6 +141,7 @@ export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions) {
 			observer.disconnect();
 			restoreNative?.();
 			host.style.removeProperty("--hpp-pdf-selection-color");
+			host.classList.remove("hpp-pdf-toolbar-host");
 			element.remove();
 		},
 	};

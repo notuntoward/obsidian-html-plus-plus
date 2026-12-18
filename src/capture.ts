@@ -1,4 +1,4 @@
-import { ButtonComponent, Modal, Notice, normalizePath, setIcon, type App } from "obsidian";
+import { ButtonComponent, FileSystemAdapter, Modal, Notice, normalizePath, setIcon, type App } from "obsidian";
 import { applyModalAppearance, registerModalTabNavigation, renderKeyHints } from "commons/modal";
 import { ValuePicker } from "commons/properties";
 import { normalizeUrl } from "commons/links";
@@ -74,10 +74,8 @@ export async function getAvailableCapturePath(
 }
 
 export function getFullCapturePath(app: App, vaultPath: string): string {
-	const adapter = app.vault.adapter as unknown as {
-		getFullPath?: (normalizedPath: string) => string;
-	};
-	if (!adapter.getFullPath) throw new Error("The vault does not expose a local filesystem path.");
+	const adapter = app.vault.adapter;
+	if (!(adapter instanceof FileSystemAdapter)) throw new Error("The vault does not expose a local filesystem path.");
 	return adapter.getFullPath(vaultPath);
 }
 

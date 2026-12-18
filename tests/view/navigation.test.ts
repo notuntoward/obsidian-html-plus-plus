@@ -630,6 +630,8 @@ describe("HTML++ quote navigation", () => {
 		view["frameReady"] = true;
 		view["textIndex"] = createDocumentTextIndex(doc.body);
 		Object.defineProperty(view, "setHighlight", { value: vi.fn() });
+		const paintLinkedMarks = vi.fn();
+		Object.defineProperty(view, "paintLinkedMarks", { value: paintLinkedMarks });
 		Object.defineProperty(view.app, "vault", {
 			value: { getAbstractFileByPath: (path: string) => path === note.path ? note : null },
 		});
@@ -648,6 +650,7 @@ describe("HTML++ quote navigation", () => {
 
 		view["refreshBacklinks"]();
 
+		expect(paintLinkedMarks).toHaveBeenCalledOnce();
 		expect(view["hoverHighlights"]).toEqual([
 			expect.objectContaining({
 				sourcePath: note.path,
@@ -744,6 +747,7 @@ describe("HTML++ quote navigation", () => {
 		view["cancelSelectionTimer"] = cancelSelection;
 		view["updateSelectionToolbar"] = vi.fn();
 		view["hoverHighlights"] = [first];
+		view["toolbarState"].annotationsVisible = true;
 		view["bindFrameEvents"](doc, window);
 		const click = () => doc.dispatchEvent(new MouseEvent("dblclick", { clientX: 5, clientY: 5, cancelable: true }));
 
@@ -773,6 +777,99 @@ describe("HTML++ quote navigation", () => {
 		expect(open).not.toHaveBeenCalled();
 	});
 
+	it("opens a double-clicked backlink while highlight mode is armed", () => {
+		const view = new HtmlPlusPlusView(
+			new App().workspace.getLeaf("tab"),
+			{ settings: { linkTemplate: "{{link}}" } },
+		);
+		const doc = document.implementation.createHTMLDocument("snapshot");
+		const text = doc.createTextNode("linked text");
+		doc.body.append(text);
+		const range = doc.createRange();
+		range.selectNodeContents(text);
+		Object.defineProperty(range, "getClientRects", { value: () => [{ left: 0, right: 10, top: 0, bottom: 10 }] });
+		const reference = {
+			link: "page.html#hl=1", original: "[[page.html#hl=1]]",
+			position: { start: { line: 4, col: 0, offset: 0 }, end: { line: 4, col: 18, offset: 18 } },
+		};
+		const linked = { range, color: "blue" as const, subpath: "#hl=1", sourcePath: "first.md", reference, occurrence: 0, matchCount: 1 };
+		const open = vi.fn();
+		view["openBacklink"] = open;
+		view["updateSelectionToolbar"] = vi.fn();
+		view["hoverHighlights"] = [linked];
+		view["toolbarState"].highlightMode = true;
+		view["toolbarState"].annotationsVisible = true;
+		view["bindFrameEvents"](doc, window);
+
+		doc.dispatchEvent(new MouseEvent("dblclick", { clientX: 5, clientY: 5, cancelable: true }));
+		expect(open).toHaveBeenCalledWith(linked);
+		open.mockClear();
+		doc.dispatchEvent(new MouseEvent("dblclick", { clientX: 50, clientY: 50, cancelable: true }));
+		expect(open).not.toHaveBeenCalled();
+		view["clearFrameListeners"]();
+	});
+
+	it("does not open a linked note when annotations are hidden", () => {
+		const view = new HtmlPlusPlusView(
+			new App().workspace.getLeaf("tab"),
+			{ settings: { linkTemplate: "{{link}}" } },
+		);
+		const doc = document.implementation.createHTMLDocument("snapshot");
+		const text = doc.createTextNode("linked text");
+		doc.body.append(text);
+		const range = doc.createRange();
+		range.selectNodeContents(text);
+		Object.defineProperty(range, "getClientRects", { value: () => [{ left: 0, right: 10, top: 0, bottom: 10 }] });
+		const linked = {
+			range, color: "blue" as const, subpath: "#hl=1", sourcePath: "first.md",
+			reference: {
+				link: "page.html#hl=1",
+				original: "[[page.html#hl=1]]",
+				displayText: "",
+				position: {
+					start: { line: 4, col: 0, offset: 0 },
+					end: { line: 4, col: 18, offset: 18 },
+				},
+			},
+			occurrence: 0, matchCount: 1,
+		};
+		const open = vi.fn();
+		view["openBacklink"] = open;
+		view["hoverHighlights"] = [linked];
+		view["toolbarState"].annotationsVisible = false;
+		view["bindFrameEvents"](doc, window);
+
+		doc.dispatchEvent(new MouseEvent("dblclick", { clientX: 5, clientY: 5, cancelable: true }));
+
+		expect(open).not.toHaveBeenCalled();
+		view["clearFrameListeners"]();
+	});
+
+	it("opens actions instead of creating a duplicate on a saved highlight double-click", () => {
+		const view = new HtmlPlusPlusView(
+			new App().workspace.getLeaf("tab"),
+			{ settings: { linkTemplate: "{{link}}" } },
+		);
+		const doc = document.implementation.createHTMLDocument("snapshot");
+		const highlight = doc.createElement("span");
+		highlight.className = "single-file-highlight";
+		highlight.dataset.singlefileHighlightId = "7";
+		highlight.textContent = "already highlighted";
+		doc.body.append(highlight);
+		const openActions = vi.fn();
+		const updateSelection = vi.fn();
+		view["openHighlightActions"] = openActions;
+		view["updateSelectionToolbar"] = updateSelection;
+		view["toolbarState"].highlightMode = true;
+		view["bindFrameEvents"](doc, window);
+
+		highlight.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+
+		expect(openActions).toHaveBeenCalledWith(highlight, "7");
+		expect(updateSelection).not.toHaveBeenCalled();
+		view["clearFrameListeners"]();
+	});
+
 	it("previews the linking note when hovering a backlink highlight", () => {
 		const app = new App();
 		const view = new HtmlPlusPlusView(
@@ -789,7 +886,7 @@ describe("HTML++ quote navigation", () => {
 		Object.defineProperty(range, "getClientRects", {
 			value: () => [{ left: 0, right: 10, top: 0, bottom: 10 }],
 		});
-		const event = new MouseEvent("pointermove", { clientX: 5, clientY: 5 }) as PointerEvent;
+		const event = new MouseEvent("pointermove", { clientX: 5, clientY: 5, ctrlKey: true }) as PointerEvent;
 		Object.defineProperty(event, "target", { value: target });
 		const file = new TFile();
 		file.path = "page.html";
@@ -835,7 +932,9 @@ describe("HTML++ quote navigation", () => {
 		Object.defineProperties(content, {
 			addClass: { value: (name: string) => content.classList.add(name) },
 		});
-		const popover: HoverPopover = Object.assign(Object.create(null), { hoverEl });
+		const popover: HoverPopover = Object.assign(Object.create(null), {
+			hoverEl, register: vi.fn(), registerDomEvent: vi.fn(),
+		});
 		hoverParent.hoverPopover = popover;
 		const header = content.querySelector(".hpp-preview-title");
 		expect(header).not.toBeNull();

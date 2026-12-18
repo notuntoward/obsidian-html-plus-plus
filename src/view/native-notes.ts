@@ -76,6 +76,7 @@ export function saveNativeNoteOffset(host: HTMLElement): void {
 
 export function reflowNativeNoteOffsets(doc: Document): void {
 	const scale = snapshotNoteScale(doc);
+	const updates: Array<{ panel: HTMLElement; left: number; top: number }> = [];
 	for (const host of Array.from(doc.querySelectorAll<HTMLElement>("single-file-note"))) {
 		const panel = host.shadowRoot?.querySelector<HTMLElement>(".note");
 		if (!panel || panel.classList.contains("note-moving")) continue;
@@ -84,8 +85,18 @@ export function reflowNativeNoteOffsets(doc: Document): void {
 		const x = Number(host.dataset.noteOffsetX);
 		const y = Number(host.dataset.noteOffsetY);
 		if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error("The saved note offset is invalid.");
-		const rect = anchor.getBoundingClientRect();
-		positionNativeNote(panel, rect.left + x * scale, rect.top + y * scale);
+		const anchorRect = anchor.getBoundingClientRect();
+		const panelRect = panel.getBoundingClientRect();
+		if (!panelRect.width || !panelRect.height) continue;
+		updates.push({
+			panel,
+			left: parseFloat(panel.style.left) + (anchorRect.left + x * scale - panelRect.left) / scale,
+			top: parseFloat(panel.style.top) + (anchorRect.top + y * scale - panelRect.top) / scale,
+		});
+	}
+	for (const { panel, left, top } of updates) {
+		panel.style.left = `${left}px`;
+		panel.style.top = `${top}px`;
 	}
 }
 

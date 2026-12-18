@@ -58,6 +58,12 @@ export { Platform, WorkspaceSplit } from "commons/testing/obsidian-mock";
 
 export class MarkdownView {}
 
+export class MarkdownRenderer {
+	static async render(): Promise<void> {
+		throw new Error("Native Markdown rendering is tested in disposable Obsidian.");
+	}
+}
+
 export class Scope {}
 
 export const editorInfoField = StateField.define({

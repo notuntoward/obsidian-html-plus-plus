@@ -13,11 +13,12 @@ import {
 	type SettingGroupItem,
 	type WorkspaceLeaf,
 } from "obsidian";
-import { onEachDocument, ownerWindow, readClipboardIn, setTimeoutIn, writeClipboardIn } from "commons/windows";
-import { buildPdfPageSubpath, buildPdfSelectionSubpath, buildPdfViewSubpath, capturePdfRectSubpath, capturePdfTextSelection, capturePdfViewPosition, installPdfBacklinkHighlights, installPdfRectEmbeds, isPdfView, installPdfSubpathNavigation, installReadingPdfPreview, parsePdfSubpath, readPdfAnnotationText, readPdfOutlineLinkForElement, registerPdfFeatureOwner, registerPdfSharedFeature, resolvePdfViewerForView, revealPdfOutlinePage, setPdfSidebarView, type PdfBacklinkOccurrence, type PdfOutlineLink, type PdfTextSelection, type PdfViewerHandle } from "commons/pdf";
+import { forEachWindow, onEachDocument, ownerWindow, readClipboardIn, setTimeoutIn, writeClipboardIn } from "commons/windows";
+import { buildPdfPageSubpath, buildPdfSelectionSubpath, buildPdfViewSubpath, capturePdfRectSubpath, capturePdfTextSelection, capturePdfViewPosition, installPdfBacklinkHighlights, installPdfRectEmbeds, isPdfView, installPdfSubpathNavigation, installReadingPdfPreview, isPdfPlusLoaded, parsePdfSubpath, readPdfAnnotationText, readPdfOutlineLinkForElement, registerPdfFeatureOwner, registerPdfSharedFeature, resolvePdfViewerForView, revealPdfOutlinePage, setPdfSidebarView, type PdfBacklinkOccurrence, type PdfOutlineLink, type PdfTextSelection, type PdfViewerHandle } from "commons/pdf";
 import { HIGHLIGHT_PALETTE, getHighlightColor, getHighlightTextColor, type HighlightColorName } from "commons/color";
 import { focusLeafAndWindow, getActiveLeafInFocusedWindow, getRegisteredViewType, isLeafAttached, openFileInLeaf, registerOpenLinkReuse } from "commons/workspace";
-import { registerHotkeyPolicy, type HotkeyPolicyRegistration } from "commons/keyboard";
+import { registerHotkeyPolicy, trackModifierHold, type HotkeyPolicyRegistration } from "commons/keyboard";
+import { setLinkedMarksVisibility } from "commons/links";
 import {
 	CaptureUrlModal,
 	createCaptureFolderPicker,
@@ -33,9 +34,14 @@ import {
 } from "./capture";
 import { HtmlPlusPlusView } from "./view/html-view";
 import { mountPdfToolbar, type PdfLinkOutputMode } from "./view/pdf-toolbar";
-import { openMarkdownReference } from "./view/hover-preview";
+import { BACKLINK_PREVIEW_SOURCE, markdownReferenceLabel, openMarkdownReferenceSource, openOrChooseMarkdownReference, previewMarkdownBacklink } from "./view/hover-preview";
+import { showHighlightMenu, showHighlightToolbar, type HighlightActions } from "./view/highlight-actions";
+import { buildLinkFormatMenu } from "./view/link-format-menu";
+import { resolveLinkedHighlightInteraction } from "commons/links";
+import { readPdfBacklinkSelectionText, type PdfHighlightActionTarget } from "commons/pdf";
 import {
 	anySlotCopies,
+	activePreset,
 	CHOOSER_PRESETS,
 	COPY_PRESETS,
 	isLinkTemplatePreset,
@@ -78,6 +84,9 @@ export interface HtmlPlusPlusSettings
 	autoPasteHighlightLink: boolean;
 	pdfLinkOutputMode: PdfLinkOutputMode;
 	tintOpenNoteAnchor: boolean;
+	showLinkedHighlightMarks: boolean;
+	/** Bare key that briefly shows hidden linked-highlight marks while held. */
+	linkedMarkPeekKey: "mod" | "alt" | "off";
 	noteHighlightFlash: NoteHighlightFlash;
 	cleanupDesktopPreview: boolean;
 	readablePreviewZoom: boolean;
@@ -105,6 +114,8 @@ export const DEFAULT_SETTINGS: HtmlPlusPlusSettings = {
 	autoPasteHighlightLink: false,
 	pdfLinkOutputMode: "clipboard",
 	tintOpenNoteAnchor: true,
+	showLinkedHighlightMarks: false,
+	linkedMarkPeekKey: "alt",
 	noteHighlightFlash: "both",
 	cleanupDesktopPreview: true,
 	readablePreviewZoom: true,
@@ -114,6 +125,57 @@ export const DEFAULT_SETTINGS: HtmlPlusPlusSettings = {
 };
 
 export default class HtmlPlusPlusPlugin extends Plugin {
+	/** Windows (app or snapshot frame) where each peek key is currently held. */
+	private readonly linkedMarkHolders = { mod: new Set<Window>(), alt: new Set<Window>() };
+	private readonly linkedMarkWindows = new Set<Window>();
+
+	linkedMarkVisibility(): { shown: boolean; revealed: boolean } {
+		return {
+			shown: this.settings.showLinkedHighlightMarks,
+			revealed: this.settings.linkedMarkPeekKey !== "off" && this.linkedMarkHolders[this.settings.linkedMarkPeekKey].size > 0,
+		};
+	}
+
+	setLinkedMarksHeld(source: Window, held: boolean, key: "mod" | "alt" = "mod"): void {
+		const holders = this.linkedMarkHolders[key];
+		const before = holders.size > 0;
+		if (held) holders.add(source);
+		else holders.delete(source);
+		if (before !== holders.size > 0 && this.settings.linkedMarkPeekKey === key) this.applyLinkedMarkVisibility();
+	}
+
+	/** Track both peek keys so changing the setting needs no re-registration. */
+	trackLinkedMarkPeek(win: Window): () => void {
+		const stopMod = trackModifierHold(win, { onChange: (held) => this.setLinkedMarksHeld(win, held, "mod") });
+		const stopAlt = trackModifierHold(win, { key: "Alt", onChange: (held) => this.setLinkedMarksHeld(win, held, "alt") });
+		return () => {
+			stopMod();
+			stopAlt();
+			this.linkedMarkHolders.mod.delete(win);
+			this.linkedMarkHolders.alt.delete(win);
+		};
+	}
+
+	toggleLinkedHighlightMarks(): void {
+		this.settings.showLinkedHighlightMarks = !this.settings.showLinkedHighlightMarks;
+		void this.saveSettings();
+		this.applyLinkedMarkVisibility();
+	}
+
+	/** PDF marks follow body classes; HTML marks live in each snapshot frame's own layer. */
+	applyLinkedMarkVisibility(): void {
+		for (const win of this.linkedMarkWindows) this.applyLinkedMarkClasses(win);
+		for (const update of this.pdfLinkedMarksControls) update(this.settings.showLinkedHighlightMarks);
+		for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
+			if (leaf.view instanceof HtmlPlusPlusView) leaf.view.refreshLinkedMarkVisibility();
+		}
+	}
+
+	private applyLinkedMarkClasses(win: Window): void {
+		const { shown, revealed } = this.linkedMarkVisibility();
+		setLinkedMarksVisibility(win.document.body, shown, revealed);
+	}
+
 	getCaptureDiagnostics(): ReturnType<typeof getCaptureDiagnostics> {
 		return getCaptureDiagnostics();
 	}
@@ -125,9 +187,15 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 	private pdfSelections = new WeakMap<Document, PdfTextSelection>();
 	private pdfSelectionSources = new Map<Document, { leaf: WorkspaceLeaf; file: TFile }>();
 	private pdfSelectionRefreshTimers = new Map<Document, () => void>();
+	private pdfSelectionPalettes = new WeakMap<Document, HTMLElement>();
 	private pdfArmedColors = new WeakMap<WorkspaceLeaf, HighlightColorName>();
+	private pdfNotePlacement = new WeakSet<WorkspaceLeaf>();
 	private pdfRectangleActions = new Map<WorkspaceLeaf, { view: FileView; dispose: () => void }>();
+	private dismissPdfHighlightActions?: () => void;
+	private pdfHighlightActionsLeaf?: WorkspaceLeaf;
 	private pdfLinkOutputModeControls = new Set<(mode: PdfLinkOutputMode) => void>();
+	private pdfLinkFormatControls = new Set<(label: string) => void>();
+	private pdfLinkedMarksControls = new Set<(shown: boolean) => void>();
 	private activePdfRectangleModes = new WeakMap<Document, () => void>();
 	private pdfBacklinkStatus = "";
 
@@ -137,6 +205,8 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 	}
 
 	refreshCopyControls(): void {
+		const label = COPY_PRESETS[activePreset(this.settings)].label;
+		for (const setLabel of this.pdfLinkFormatControls) setLabel(label);
 		for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
 			if (leaf.view instanceof HtmlPlusPlusView) leaf.view.refreshCopyControls();
 		}
@@ -169,10 +239,15 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			target instanceof win.Node && container.contains(target));
 	}
 
+	private hidePdfSelectionPalette(doc: Document): void {
+		this.pdfSelectionPalettes.get(doc)?.remove();
+		this.pdfSelectionPalettes.delete(doc);
+	}
+
 	private removePdfSelectionPalette(doc: Document): void {
 		this.pdfSelectionRefreshTimers.get(doc)?.();
 		this.pdfSelectionRefreshTimers.delete(doc);
-		doc.querySelectorAll<HTMLElement>(".hpp-pdf-copy-palette").forEach((element) => element.remove());
+		this.hidePdfSelectionPalette(doc);
 		this.pdfSelections.delete(doc);
 		this.pdfSelectionSources.delete(doc);
 	}
@@ -204,7 +279,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		const leaf = this.pdfLeafForDocument(doc);
 		if (!leaf || !(leaf.view instanceof FileView) || !leaf.view.file) return;
 		const selection = this.captureActivePdfSelection(doc);
-		if (!selection) return;
+		if (!selection || this.pdfNotePlacement.has(leaf)) return;
 		this.pdfSelections.set(doc, selection);
 		this.pdfSelectionSources.set(doc, { leaf, file: leaf.view.file });
 		const armed = this.pdfArmedColors.get(leaf);
@@ -212,23 +287,22 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			void this.copyPdfSelectionLink(doc, selection, armed);
 			return;
 		}
-		const pluginHost = (this.app as unknown as { plugins?: { plugins?: Record<string, unknown> } }).plugins;
-		if (pluginHost?.plugins?.["pdf-plus"]) return;
+		if (isPdfPlusLoaded(this.app)) return;
 		let rect: DOMRect | null = null;
 		try {
 			rect = selection ? doc.getSelection()?.getRangeAt(0).getBoundingClientRect() ?? null : null;
 		} catch {
 			rect = null;
 		}
-		if (!rect) return;
+		const win = doc.defaultView;
+		if (!rect || !win) return;
 		this.installPdfSelectionPaletteStyle(doc);
 		const palette = doc.body.createDiv({
 			cls: "hpp-pdf-copy-palette",
 			attr: { role: "toolbar", "aria-label": "PDF copy controls", tabindex: "-1" },
 		});
+		this.pdfSelectionPalettes.set(doc, palette);
 		palette.addEventListener("pointerdown", (event) => event.preventDefault());
-		const win = doc.defaultView;
-		if (!win) return;
 		const theme = doc.body.classList.contains("theme-dark") ? "dark" : "light";
 		const left = Math.max(8, Math.min(rect.left, win.innerWidth - 176));
 		const top = rect.top > 48 ? rect.top - 42 : rect.bottom + 8;
@@ -367,8 +441,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		const doc = view.containerEl.ownerDocument;
 		const win = doc.defaultView;
 		if (!win || !doc.body) return null;
-		const pluginHost = (this.app as unknown as { plugins?: { plugins?: Record<string, unknown> } }).plugins;
-		if (pluginHost?.plugins?.["pdf-plus"]) return null;
+		if (isPdfPlusLoaded(this.app)) return null;
 
 		const container = view.containerEl;
 		const outlineContextMenu = (event: MouseEvent): void => {
@@ -401,18 +474,23 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		let deactivate = (): void => {};
 		let activate = (): void => {};
 		const toolbar = mountPdfToolbar(view.contentEl, {
+			toggleLinkedMarks: () => this.toggleLinkedHighlightMarks(),
 			selectText: () => {
 				deactivate();
+				stopNotePlacement();
+				this.dismissPdfHighlightActions?.();
 				this.pdfArmedColors.delete(leaf);
-				toolbar.setTextTool(null);
+				toolbar.setTool(null);
 			},
 			selectColor: (color) => {
 				deactivate();
+				stopNotePlacement();
+				this.dismissPdfHighlightActions?.();
 				const selection = this.captureActivePdfSelection(doc) ?? this.cachedPdfSelection(doc);
 				const next = !selection && this.pdfArmedColors.get(leaf) === color ? null : color;
 				if (next) this.pdfArmedColors.set(leaf, next);
 				else this.pdfArmedColors.delete(leaf);
-				toolbar.setTextTool(next);
+				toolbar.setTool(next);
 				if (selection) void this.copyPdfSelectionLink(doc, selection, color);
 			},
 			colorLabel: (color) => getHighlightSlotLabel(this.settings, color),
@@ -433,26 +511,44 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				const rect = anchor.getBoundingClientRect();
 				menu.showAtPosition({ x: rect.left, y: rect.bottom }, doc);
 			},
-			showNoteNotice: () => new Notice("Adding a PDF note requires PDF file writing to be enabled; PDF file writing is not available yet."),
+			toggleNote: () => {
+				if (this.pdfNotePlacement.has(leaf)) {
+					stopNotePlacement();
+					return;
+				}
+				deactivate();
+				this.dismissPdfHighlightActions?.();
+				this.pdfArmedColors.delete(leaf);
+				this.removePdfSelectionPalette(doc);
+				this.pdfNotePlacement.add(leaf);
+				toolbar.setTool("note");
+				container.addEventListener("click", placeNote, true);
+				container.addEventListener("dblclick", placeNote, true);
+				doc.addEventListener("keydown", cancelNotePlacement, true);
+				new Notice("Click a PDF page to place a note. PDF note placement is not implemented yet.");
+			},
 			showFormat: (anchor) => {
-				const menu = new Menu();
+				const menu = buildLinkFormatMenu(doc, this.settings, {
+					path: "Article.pdf", basename: "Article", subpath: "#page=2&selection=0,0,0,19",
+					externalUrl: null, text: "The highlighted text", color: "yellow",
+					colorLabel: getHighlightSlotLabel(this.settings, "yellow"),
+					title: "Article", url: "", id: "", page: 2,
+				}, {
+					includeLegacyQuote: true,
+					format: (preset) => {
+						this.settings.linkTemplatePreset = preset;
+						this.refreshCopyControls();
+						void this.saveSettings().catch((error: unknown) => {
+							new Notice("HTML++ could not save the link format: " + String(error));
+						});
+					},
+				});
+				menu.addSeparator();
 				menu.addItem((item) => item.setTitle("Links").setIsLabel(true));
 				menu.addItem((item) => item.setTitle("Page link").setIcon("file")
 					.onClick(() => { void this.copyPdfLocationLink(leaf, "page"); }));
 				menu.addItem((item) => item.setTitle("View link").setIcon("scan")
 					.onClick(() => { void this.copyPdfLocationLink(leaf, "view"); }));
-				menu.addSeparator();
-				menu.addItem((item) => item.setTitle("Link format").setIsLabel(true));
-				for (const preset of [...CHOOSER_PRESETS, "custom", "quote"] as const) {
-					menu.addItem((item) => item.setTitle(COPY_PRESETS[preset].label)
-						.setChecked(preset === this.settings.linkTemplatePreset)
-						.onClick(() => {
-							this.settings.linkTemplatePreset = preset;
-							void this.saveSettings().then(() => this.refreshCopyControls()).catch((error: unknown) => {
-								new Notice("HTML++ could not save the PDF link format: " + String(error));
-							});
-						}));
-				}
 				const rect = anchor.getBoundingClientRect();
 				menu.showAtPosition({ x: rect.left, y: rect.bottom }, doc);
 			},
@@ -463,8 +559,31 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				else activate();
 			},
 		});
+		const stopNotePlacement = (): void => {
+			if (!this.pdfNotePlacement.delete(leaf)) return;
+			container.removeEventListener("click", placeNote, true);
+			container.removeEventListener("dblclick", placeNote, true);
+			doc.removeEventListener("keydown", cancelNotePlacement, true);
+			toolbar.setTool(null);
+		};
+		const placeNote = (event: MouseEvent): void => {
+			if (!(event.target instanceof win.Element) || !event.target.closest(".pdf-viewer-container .page") ||
+				event.target.closest("button, a, .popupWrapper")) return;
+			event.preventDefault();
+			event.stopImmediatePropagation();
+			new Notice("Adding a PDF note is not implemented. The PDF was not changed.");
+		};
+		const cancelNotePlacement = (event: KeyboardEvent): void => {
+			if (event.key !== "Escape" || event.isComposing || this.pdfLeafForDocument(doc) !== leaf) return;
+			event.preventDefault();
+			event.stopImmediatePropagation();
+			stopNotePlacement();
+		};
 		this.pdfLinkOutputModeControls.add(toolbar.setOutputMode);
-		const action = toolbar.rectangleButton;
+		this.pdfLinkFormatControls.add(toolbar.setFormatLabel);
+		toolbar.setFormatLabel(COPY_PRESETS[activePreset(this.settings)].label);
+		this.pdfLinkedMarksControls.add(toolbar.setLinkedMarksShown);
+		toolbar.setLinkedMarksShown(this.settings.showLinkedHighlightMarks);
 		const copyAnnotation = (event: MouseEvent): void => {
 			if (!(event.target instanceof win.Element)) return;
 			const button = event.target.closest<HTMLElement>('.popupMeta .clickable-icon[aria-label="Copy"]');
@@ -481,11 +600,9 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 					new Notice("HTML++ could not read this PDF annotation. Reopen it and try again.");
 					return;
 				}
-				const payload = renderCopyPayload(this.settings, {
-					path: file.path, basename: file.basename, subpath: `#page=${page}&annotation=${encodeURIComponent(id)}`,
-					externalUrl: null, text, color: "", colorLabel: "", title: file.basename, url: "", id, page,
-				});
-				if (await this.outputPdfLink(doc, payload, "annotation")) setIcon(button, "check");
+				if (await this.copyPdfHighlightLink(doc, file, `#page=${page}&annotation=${encodeURIComponent(id)}`, text)) {
+					setIcon(button, "check");
+				}
 			})().catch((error: unknown) => new Notice("HTML++ could not copy the PDF annotation: " + String(error)));
 		};
 		container.addEventListener("click", copyAnnotation, true);
@@ -587,19 +704,20 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			drag?.overlay.remove();
 			drag = null;
 			container.classList.remove("hpp-pdf-rect-selecting");
-			action.setAttribute("aria-pressed", "false");
+			toolbar.setTool(null);
 			if (this.activePdfRectangleModes.get(doc) === deactivate) this.activePdfRectangleModes.delete(doc);
 		};
 
 		activate = (): void => {
 			if (selecting) return;
 			this.activePdfRectangleModes.get(doc)?.();
+			stopNotePlacement();
+			this.dismissPdfHighlightActions?.();
 			this.pdfArmedColors.delete(leaf);
-			toolbar.setTextTool(null);
 			this.removePdfSelectionPalette(doc);
 			selecting = true;
 			container.classList.add("hpp-pdf-rect-selecting");
-			action.setAttribute("aria-pressed", "true");
+			toolbar.setTool("area");
 			doc.addEventListener("pointerdown", onPointerDown, true);
 			doc.addEventListener("pointermove", onPointerMove, true);
 			doc.addEventListener("pointerup", onPointerUp, true);
@@ -612,7 +730,11 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			container.removeEventListener("contextmenu", outlineContextMenu, true);
 			container.removeEventListener("click", copyAnnotation, true);
 			this.pdfLinkOutputModeControls.delete(toolbar.setOutputMode);
+			this.pdfLinkFormatControls.delete(toolbar.setFormatLabel);
+			this.pdfLinkedMarksControls.delete(toolbar.setLinkedMarksShown);
 			this.pdfArmedColors.delete(leaf);
+			stopNotePlacement();
+			if (this.pdfHighlightActionsLeaf === leaf) this.dismissPdfHighlightActions?.();
 			if (this.pdfSelectionSources.get(doc)?.leaf === leaf) this.removePdfSelectionPalette(doc);
 			deactivate();
 			toolbar.destroy();
@@ -722,6 +844,129 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		}
 		new Notice("HTML++ could not access the clipboard in this window.");
 		return false;
+	}
+
+	private showPdfHighlightActions(leaf: WorkspaceLeaf, target: PdfHighlightActionTarget, event: MouseEvent): boolean {
+		const view = leaf.view;
+		if (!(view instanceof FileView) || !view.file) return false;
+		const doc = view.contentEl.ownerDocument;
+		if (isPdfPlusLoaded(this.app)) return false;
+		const gesture = event.type === "contextmenu" ? "context-menu" : "click";
+		const interaction = resolveLinkedHighlightInteraction({
+			gesture,
+			tool: this.activePdfRectangleModes.has(doc) || this.pdfNotePlacement.has(leaf) ? "placement" :
+				this.pdfArmedColors.has(leaf) ? "highlight" : "select",
+			hasSavedHighlight: true,
+			hasBacklink: target.backlinks.length > 0,
+		});
+		if (interaction !== "actions" && interaction !== "menu") return false;
+		const file = view.file;
+		const parsed = parsePdfSubpath(target.subpath);
+		const page = parsed.page;
+		if (!page) return false;
+		const id = parsed.annotation ?? "";
+		const color = HIGHLIGHT_PALETTE.find((entry) => entry.name === parsed.color)?.name;
+		const readText = async (): Promise<string> => {
+			const text = id ? await readPdfAnnotationText(view, page, id)
+				: parsed.selection ? readPdfBacklinkSelectionText(view, target.subpath) : "";
+			if (text === null || leaf.view !== view || view.file !== file) throw new Error("The PDF highlight is no longer readable.");
+			return text;
+		};
+		const unsupported = (action: string) => new Notice(`${action} is not implemented for PDF highlights.`);
+		const actions: HighlightActions = {
+			color,
+			label: (slot) => getHighlightSlotLabel(this.settings, slot),
+			recolor: () => { unsupported("Changing the category"); },
+			noteLabel: "Add note",
+			note: () => { unsupported("Adding a note"); },
+			remove: () => { unsupported("Deleting a highlight"); },
+			linkingNotes: target.backlinks.map((match) => ({
+				label: target.backlinks.length === 1 ? "Open linking note" : `Open linking note: ${markdownReferenceLabel(match)}`,
+				open: () => openMarkdownReferenceSource(this.app, match, doc.defaultView),
+			})),
+			copy: (preset) => {
+				void (async () => {
+					const text = await readText();
+					await this.copyPdfHighlightLink(doc, file, target.subpath, text, preset);
+				})().catch((error: unknown) => new Notice("HTML++ could not copy the PDF highlight link: " + String(error)));
+			},
+			copyText: () => {
+				if (parsed.rect) {
+					unsupported("Copying text from a rectangle");
+					return;
+				}
+				void readText().then(async (text) => {
+					if (await this.writePdfClipboard(doc, text)) new Notice("Highlight text copied.");
+				}).catch((error: unknown) => new Notice("HTML++ could not copy the PDF highlight text: " + String(error)));
+			},
+		};
+		this.dismissPdfHighlightActions?.();
+		const host = view.contentEl;
+		const scroller = target.anchor.closest(".pdf-viewer-container");
+		const scrollLeft = scroller?.scrollLeft;
+		const scrollTop = scroller?.scrollTop;
+		host.classList.add("hpp-pdf-highlight-actions-open");
+		let toolbar: HTMLElement | undefined;
+		let openMenu: Menu | undefined;
+		const close = () => {
+			const menu = openMenu;
+			openMenu = undefined;
+			menu?.hide();
+			toolbar?.remove();
+			host.classList.remove("hpp-pdf-highlight-actions-open");
+			doc.removeEventListener("pointerdown", outside, true);
+			doc.removeEventListener("keydown", escape, true);
+			scroller?.removeEventListener("scroll", onScroll);
+			if (this.dismissPdfHighlightActions === close) {
+				this.dismissPdfHighlightActions = undefined;
+				this.pdfHighlightActionsLeaf = undefined;
+			}
+		};
+		const onScroll = () => {
+			if (scroller?.scrollLeft !== scrollLeft || scroller?.scrollTop !== scrollTop) close();
+		};
+		const outside = (pointer: PointerEvent) => {
+			if (toolbar && !pointer.composedPath().includes(toolbar) && !openMenu) close();
+		};
+		const escape = (key: KeyboardEvent) => {
+			if (key.key !== "Escape" || key.isComposing) return;
+			key.preventDefault();
+			key.stopImmediatePropagation();
+			close();
+		};
+		const show = (menu: Menu, position: { x: number; y: number }) => {
+			openMenu = menu;
+			menu.onHide(() => {
+				if (openMenu !== menu) return;
+				openMenu = undefined;
+				if (!toolbar) close();
+			});
+			menu.showAtPosition(position, doc);
+		};
+		this.dismissPdfHighlightActions = close;
+		this.pdfHighlightActionsLeaf = leaf;
+		doc.addEventListener("pointerdown", outside, true);
+		doc.addEventListener("keydown", escape, true);
+		scroller?.addEventListener("scroll", onScroll, { passive: true });
+		if (interaction === "menu") {
+			showHighlightMenu(doc, this.settings, actions, show, { x: event.clientX, y: event.clientY });
+		} else {
+			toolbar = host.createDiv();
+			const viewport = scroller?.getBoundingClientRect() ?? host.getBoundingClientRect();
+			showHighlightToolbar(toolbar, host, viewport, target.anchor.getBoundingClientRect(), this.settings, actions, show);
+		}
+		return true;
+	}
+
+	private copyPdfHighlightLink(doc: Document, file: TFile, subpath: string, text: string, preset?: LinkTemplatePreset): Promise<boolean> {
+		const parsed = parsePdfSubpath(subpath);
+		const color = HIGHLIGHT_PALETTE.find((entry) => entry.name === parsed.color)?.name;
+		const payload = renderCopyPayload(preset ? { ...this.settings, linkTemplatePreset: preset } : this.settings, {
+			path: file.path, basename: file.basename, subpath, externalUrl: null,
+			text, color: color ?? "", colorLabel: color ? getHighlightSlotLabel(this.settings, color) : "",
+			title: file.basename, url: "", id: parsed.annotation ?? "", page: parsed.page,
+		});
+		return this.outputPdfLink(doc, payload, parsed.annotation ? "annotation" : parsed.rect ? "rectangle" : "selection");
 	}
 
 	private async copyActivePdfSelection(color: HighlightColorName): Promise<void> {
@@ -841,15 +1086,17 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		}, true);
 		onEachDocument(this, "scroll", (event) => {
 			const doc = event.currentTarget as Document;
-			if (!doc.activeElement?.closest(".hpp-pdf-copy-palette")) this.removePdfSelectionPalette(doc);
+			if (!this.pdfSelectionSources.has(doc) && !this.pdfSelectionRefreshTimers.has(doc)) return;
+			if (!this.pdfSelectionPalettes.get(doc)?.contains(doc.activeElement)) this.removePdfSelectionPalette(doc);
 		}, true);
-		onEachDocument(this, "wheel", (event) => this.removePdfSelectionPalette(event.currentTarget as Document), true);
+		onEachDocument(this, "wheel", (event) => {
+			const doc = event.currentTarget as Document;
+			if (this.pdfSelectionSources.has(doc) || this.pdfSelectionRefreshTimers.has(doc)) this.removePdfSelectionPalette(doc);
+		}, { capture: true, passive: true });
 		onEachDocument(this, "selectionchange", (event) => {
 			const doc = event.currentTarget as Document;
-			if (doc.activeElement?.closest(".hpp-pdf-copy-palette")) return;
-			if (this.pdfSelectionSources.has(doc) && !this.captureActivePdfSelection(doc)) {
-				doc.querySelectorAll(".hpp-pdf-copy-palette").forEach((el) => el.remove());
-			}
+			const palette = this.pdfSelectionPalettes.get(doc);
+			if (palette && !palette.contains(doc.activeElement) && !this.captureActivePdfSelection(doc)) this.hidePdfSelectionPalette(doc);
 		});
 		onEachDocument(this, "pointerup", (event) => {
 			if (event.button !== 0) return;
@@ -902,6 +1149,21 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				},
 			});
 		}
+		this.addCommand({
+			id: "toggle-linked-highlight-marks",
+			name: "Toggle linked highlight marks",
+			callback: () => this.toggleLinkedHighlightMarks(),
+		});
+		forEachWindow(this, (win) => {
+			const stop = this.trackLinkedMarkPeek(win);
+			this.linkedMarkWindows.add(win);
+			this.applyLinkedMarkClasses(win);
+			return () => {
+				stop();
+				this.linkedMarkWindows.delete(win);
+				setLinkedMarksVisibility(win.document.body, false, false);
+			};
+		});
 		this.addCommand({
 			id: "toggle-annotation-sidebar",
 			name: "Toggle annotations and backlinks",
@@ -1030,7 +1292,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				return true;
 			},
 		});
-		this.registerHoverLinkSource("html-plus-plus", { display: "HTML++", defaultMod: true });
+		this.registerHoverLinkSource(BACKLINK_PREVIEW_SOURCE, { display: "HTML++", defaultMod: true });
 		this.registerObsidianProtocolHandler("html-plus-plus", (params) => openExternalAnnotation(this.app, params));
 		for (const kind of ["page", "view"] as const) {
 			this.addCommand({
@@ -1058,7 +1320,13 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		this.register(registerOpenLinkReuse(this.app, (_file, leaf) => leaf.view instanceof HtmlPlusPlusView));
 		this.register(registerPdfSharedFeature(this.app, "navigation", () => installPdfSubpathNavigation(this.app)));
 		this.register(registerPdfSharedFeature(this.app, "embed", () => installPdfRectEmbeds(this.app)));
+		this.register(() => this.dismissPdfHighlightActions?.());
+		this.registerEvent(this.app.workspace.on("active-leaf-change", (leaf) => {
+			if (leaf !== this.pdfHighlightActionsLeaf) this.dismissPdfHighlightActions?.();
+		}));
 		this.register(installPdfBacklinkHighlights(this.app, {
+			onHighlightActions: (leaf, target, event) => this.showPdfHighlightActions(leaf, target, event),
+			onHover: (leaf, event, match, sourcePath) => previewMarkdownBacklink(this.app, leaf, event, match, sourcePath),
 			getColor: (occurrence: PdfBacklinkOccurrence) => {
 				const subpath = parsePdfSubpath(occurrence.subpath);
 				const name = HIGHLIGHT_PALETTE.find((entry) => entry.name === subpath.color)?.name ?? "yellow";
@@ -1083,32 +1351,8 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			},
 			onActivate: (occurrences: PdfBacklinkOccurrence[], event: MouseEvent) => {
 				const win = event.view ?? ownerWindow(getActiveLeafInFocusedWindow(this.app)?.view.containerEl);
-				const open = (occurrence: PdfBacklinkOccurrence): void => {
-					const source = this.app.vault.getAbstractFileByPath(occurrence.sourcePath);
-					if (!(source instanceof TFile)) {
-						new Notice("HTML++ could not find the PDF backlink source note.");
-						return;
-					}
-					void openMarkdownReference(
-						this.app,
-						source,
-						occurrence.reference,
-						occurrence.occurrence,
-						occurrence.matchCount,
-						win,
-					).catch((error: unknown) => new Notice("HTML++ could not open the PDF backlink: " + String(error)));
-				};
-				if (occurrences.length === 1) {
-					open(occurrences[0]);
-					return;
-				}
-				const menu = new Menu();
-				for (const occurrence of occurrences) {
-					menu.addItem((item) => item
-						.setTitle(`${occurrence.sourcePath} (line ${occurrence.reference.position.start.line + 1})`)
-						.onClick(() => open(occurrence)));
-				}
-				menu.showAtPosition({ x: event.clientX, y: event.clientY }, win?.document);
+				openOrChooseMarkdownReference(occurrences, (occurrence) => openMarkdownReferenceSource(this.app, occurrence, win),
+					(menu) => menu.showAtPosition({ x: event.clientX, y: event.clientY }, win?.document));
 			},
 		}));
 		this.register(registerPdfFeatureOwner(this.app, "reading", 10, () => installReadingPdfPreview(this.app, {
@@ -1466,6 +1710,20 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 						control: { type: "toggle", key: "tintOpenNoteAnchor" },
 					},
 					{
+						name: "Show linked highlight marks",
+						desc: "Draw a high-contrast corner bracket on highlights that a note links to, in HTML snapshots and PDFs. Double-click a marked highlight to go back to the note.",
+						control: { type: "toggle", key: "showLinkedHighlightMarks" },
+					},
+					{
+						name: "Peek at linked highlight marks",
+						desc: "Hold this key by itself to briefly show hidden marks. Alt keeps this separate from Ctrl-hover link previews.",
+						control: {
+							type: "dropdown",
+							key: "linkedMarkPeekKey",
+							options: { mod: "Hold Ctrl (Cmd on macOS)", alt: "Hold Alt (Option on macOS)", off: "Off" },
+						},
+					},
+					{
 						name: "Readable highlight previews",
 						desc: "Zoom a highlight link's preview until its text reaches your note text size, within the preview width, and outline the linked text. Turn off to keep each preview at its natural scale.",
 						control: { type: "toggle", key: "readablePreviewZoom" },
@@ -1671,6 +1929,9 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 			for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
 				if (leaf.view instanceof HtmlPlusPlusView) leaf.view.refreshHighlightSlotLabels();
 			}
+		}
+		if (key === "showLinkedHighlightMarks" || key === "linkedMarkPeekKey") {
+			this.plugin.applyLinkedMarkVisibility();
 		}
 		if (key === "tintOpenNoteAnchor") {
 			for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {

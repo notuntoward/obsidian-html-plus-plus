@@ -21,6 +21,7 @@ interface HoverTraceEntry {
 	inEditor: boolean;
 	parentType: string;
 	sameWindow: boolean;
+	trusted: boolean;
 }
 
 /** Records every `hover-link` event so each test can state which producer opened the preview. */
@@ -37,6 +38,7 @@ async function recordHoverLinks(page: Page): Promise<void> {
 				inEditor: !!target?.closest?.(".cm-editor"),
 				parentType: typeof data?.hoverParent?.getViewType === "function" ? data.hoverParent.getViewType() : typeof data?.hoverParent,
 				sameWindow: target?.ownerDocument?.defaultView === window,
+				trusted: data?.event?.isTrusted === true,
 			});
 		});
 	});
@@ -194,6 +196,37 @@ test("HTML++ supplies a PDF keyboard preview when Steady Links is absent", async
 		await run.close();
 	}
 });
+
+for (const steady of [false, true]) {
+test(`Ctrl over a PDF link under the caret shows one preview and one title (${steady ? "with" : "without"} Steady Links)`, async () => {
+	const run = await launchObsidian(steady ? { steadyLinksRepo: STEADY_LINKS_REPO } : {});
+	const { page } = run;
+	try {
+		await seedPdf(page);
+		const note = "PdfCaretHover.md";
+		await seedNote(page, note, "[[sample.pdf#page=2]]", "source");
+		await placeCaret(page, note, "[[sample.pdf");
+		const link = page.locator(".cm-hmd-internal-link").filter({ hasText: "sample.pdf" });
+		await parkMouse(page);
+		await recordHoverLinks(page);
+		await page.keyboard.down("Control");
+		try {
+			const popover = page.locator(".popover.hover-popover:visible");
+			await expect(popover.locator(".commons-preview-path")).toHaveCount(1, { timeout: 12000 });
+			await link.hover();
+			await expect.poll(async () => (await hoverTrace(page)).map((entry) => entry.trusted)).toContain(true);
+			await expect(popover, "one visible PDF preview").toHaveCount(1);
+			await expect(popover.locator(".commons-preview-path:visible"), "one visible PDF title").toHaveCount(1);
+			await expect(popover.getByText("sample.pdf", { exact: true })).toBeVisible();
+		} finally {
+			await page.keyboard.up("Control");
+		}
+		expect(run.errors).toEqual([]);
+	} finally {
+		await run.close();
+	}
+});
+}
 
 test("Steady Links disabled keyboard setting suppresses HTML++ until Steady Links unloads", async () => {
 	const run = await launchObsidian({ steadyLinksRepo: STEADY_LINKS_REPO, steadyLinksSettings: { keyboardPeek: false } });

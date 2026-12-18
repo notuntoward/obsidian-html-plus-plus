@@ -1,4 +1,5 @@
 export * from "commons/testing/obsidian-mock";
+export { FileSystemAdapter, parseLinktext } from "../__mocks__/obsidian";
 
 import { Scope } from "commons/testing/obsidian-mock";
 

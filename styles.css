@@ -271,18 +271,13 @@
 	min-width: 0;
 }
 
-.hpp-preview-open {
-	flex: none;
-}
-
 .hpp-preview-reference {
 	display: block;
 	font-weight: var(--font-semibold);
 }
 
-.hpp-reference-marker {
-	background: color-mix(in srgb, var(--interactive-accent) 35%, transparent);
-	outline: 1px solid var(--interactive-accent);
+.hpp-reference-focus-host {
+	position: relative;
 }
 
 .hpp-reference-flash {
@@ -307,6 +302,18 @@
 
 .hpp-backlink-preview .markdown-embed-link {
 	display: none;
+}
+
+.hpp-backlink-preview > .markdown-embed-content {
+	max-height: min(22rem, 55vh);
+	overflow-y: auto;
+	padding-inline: var(--size-4-3);
+}
+
+.hpp-backlink-full-note {
+	height: auto;
+	padding: 0;
+	overflow: visible;
 }
 
 .hpp-html-preview-frame {
@@ -674,7 +681,11 @@
 .hpp-pdf-toolbar .pdf-page-input { font-size: var(--font-ui-smaller); height: 24px; padding: 0 3px; width: 3.5em; }
 .hpp-pdf-toolbar .pdf-page-numbers { font-size: var(--font-ui-smaller); white-space: nowrap; }
 .hpp-pdf-native-zoom { align-items: center; display: flex; flex: none; }
-.view-content:has(> .hpp-pdf-toolbar) .textLayer ::selection { background-color: var(--hpp-pdf-selection-color, Highlight); }
+.hpp-pdf-toolbar-host .textLayer ::selection { background-color: var(--hpp-pdf-selection-color, Highlight); }
+
+.hpp-pdf-highlight-actions-open { position: relative; }
+
+.hpp-pdf-highlight-actions-open .annotationLayer .popupWrapper { display: none; }
 
 .hpp-top-toolbar .hpp-toolbar-button:hover {
 	background: var(--background-modifier-hover);
@@ -739,12 +750,14 @@
 }
 
 .hpp-top-toolbar .hpp-tool-cell[aria-pressed="true"],
+.hpp-linked-marks-toggle[aria-pressed="true"],
 .hpp-top-toolbar .hpp-pens[data-pressed="true"] {
 	background: color-mix(in srgb, var(--text-normal) 13%, transparent);
 	color: var(--text-normal);
 }
 
 .theme-dark .hpp-top-toolbar .hpp-tool-cell[aria-pressed="true"],
+.theme-dark .hpp-linked-marks-toggle[aria-pressed="true"],
 .theme-dark .hpp-top-toolbar .hpp-pens[data-pressed="true"] {
 	background: color-mix(in srgb, var(--text-normal) 17%, transparent);
 }
@@ -870,6 +883,7 @@
 }
 
 .hpp-top-toolbar.hpp-fit-format-label .hpp-link-format-name,
+.hpp-top-toolbar.hpp-fit-linked-marks .hpp-linked-marks-toggle,
 .hpp-top-toolbar.hpp-fit-note-label .hpp-note-label,
 .hpp-top-toolbar.hpp-fit-cleanup:not(.hpp-cleanup-active) .hpp-cleanup,
 .hpp-top-toolbar.hpp-fit-history .hpp-top-history,

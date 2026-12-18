@@ -73,6 +73,44 @@ async function seedNote(page: Page, annotationId: string): Promise<void> {
 	await page.waitForTimeout(400);
 }
 
+test("PDF annotation backlinks retain the native fill instead of adding a second tint", async () => {
+	const run = await launchObsidian();
+	try {
+		const annotationId = await discoverAnnotationId(run.page);
+		await seedNote(run.page, annotationId);
+		await run.page.evaluate(async () => {
+			const app = (window as any).app;
+			const leaf = app.workspace.getLeaf("tab");
+			await leaf.openFile(app.vault.getFileByPath("sample.pdf"));
+		});
+		const page = run.page.locator('.workspace-leaf.mod-active .page[data-page-number="2"]');
+		await page.scrollIntoViewIfNeeded();
+		await expect(page.locator(`section.highlightAnnotation[data-annotation-id="${annotationId}"]`)).toBeAttached();
+		const backlink = page.locator(".commons-pdf-backlink-highlight").first();
+		await expect(backlink).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+		await expect(page.locator(".commons-linked-mark")).toHaveCount(1);
+		await backlink.scrollIntoViewIfNeeded();
+		const box = await backlink.boundingBox();
+		if (!box) throw new Error("The annotation backlink has no bounds.");
+		await run.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: "right" });
+		await expect(run.page.locator(".menu").getByText("Open linking note", { exact: true })).toBeVisible();
+		await run.page.keyboard.press("Escape");
+		await expect(run.page.locator(".menu").getByText("Open linking note", { exact: true })).toBeHidden();
+		await run.page.keyboard.down("Control");
+		try {
+			await run.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+			const preview = run.page.locator(".hover-popover .hpp-backlink-preview");
+			await expect(preview.locator(".commons-preview-path")).toContainText(NOTE);
+			await run.page.keyboard.press("Escape");
+			await expect(preview).toBeHidden();
+		} finally {
+			await run.page.keyboard.up("Control");
+		}
+	} finally {
+		await run.close();
+	}
+});
+
 function measurePreview(page: Page) {
 	return page.evaluate(() => {
 		const pop = document.querySelector(".popover.hover-popover") as HTMLElement | null;

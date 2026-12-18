@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { launchObsidian, type PinnedRelease } from "./harness";
+import { launchObsidian, type ObsidianRun, type PinnedRelease } from "./harness";
 import { selectionPdf } from "./fixtures/build-synthetic-pdf";
 
 const PDF_PLUS: PinnedRelease = {
@@ -30,29 +30,97 @@ async function darkPixels(page: Page, png: Buffer, border = false): Promise<numb
 	}, { bytes: Array.from(png), border });
 }
 
+async function openSavedBacklink(run: ObsidianRun, pdf: Buffer) {
+	expect(digest(readFileSync(join(run.vault, ".obsidian", "plugins", "obsidian-html-plus-plus", "main.js"))))
+		.toBe(digest(readFileSync(join(process.cwd(), "main.js"))));
+	await run.page.evaluate(async ({ bytes, source }) => {
+		const app = (window as any).app;
+		await app.vault.createBinary("sample.pdf", Uint8Array.from(bytes).buffer);
+		const note = await app.vault.create("Saved backlink.md", source);
+		const leaf = app.workspace.getLeaf("tab");
+		await leaf.openFile(note, { state: { mode: "preview", source: true } });
+		app.workspace.setActiveLeaf(leaf, { focus: true });
+	}, { bytes: Array.from(pdf), source });
+	await expect.poll(() => run.page.evaluate(() => (window as any).app.metadataCache.resolvedLinks["Saved backlink.md"]?.["sample.pdf"] ?? 0), { timeout: 15000 }).toBeGreaterThan(0);
+	const link = run.page.locator('.markdown-reading-view a.internal-link[data-href^="sample.pdf#page=2"]');
+	await expect(link).toBeVisible(); await link.click();
+	const page = run.page.locator('.pdf-viewer-container .page[data-page-number="2"]');
+	const target = page.locator('.textLayerNode[data-idx="2"]');
+	const highlight = page.locator('.commons-pdf-backlink-highlight');
+	await expect(target).toContainText("Page 2 of the disposable keyboard-peek fixture", { timeout: 15000 });
+	await expect(highlight).toHaveCount(1, { timeout: 15000 });
+	await target.scrollIntoViewIfNeeded();
+	return { page, target, highlight };
+}
+
+test("stock PDF paints the linked highlight corner at native and increased zoom", async () => {
+	const run = await launchObsidian();
+	try {
+		const { page, target, highlight } = await openSavedBacklink(run, selectionPdf([1, 1, 1]));
+		await expect(run.page.locator(".commons-pdf-link-flash")).toHaveCount(0);
+		const mark = page.locator(".commons-linked-mark");
+		const toggle = run.page.locator('.workspace-leaf.mod-active [data-action="pdf-linked-marks"]');
+		await expect(mark).toHaveCount(1);
+		await expect(mark).toBeHidden();
+		let widthRatio: number | undefined;
+		for (const zoom of [false, true]) {
+			if (zoom) {
+				const before = (await target.boundingBox())!.width;
+				await run.page.locator('.hpp-pdf-toolbar [aria-label="Zoom in"]').click();
+				await expect.poll(async () => (await target.boundingBox())?.width ?? 0).toBeGreaterThan(before);
+				await target.scrollIntoViewIfNeeded();
+			}
+			await toggle.click();
+			await expect(toggle).toHaveAttribute("aria-pressed", "true");
+			await expect(mark).toBeVisible();
+			await expect.poll(async () => {
+				const [corner, fill] = await Promise.all([mark.boundingBox(), highlight.boundingBox()]);
+				return corner && fill ? Math.max(Math.abs(corner.x + corner.width - fill.x - fill.width),
+					Math.abs(corner.y - fill.y)) : Infinity;
+			}).toBeLessThan(2);
+			const corner = await mark.boundingBox();
+			if (!corner) throw new Error("PDF backlink mark has no painted bounds");
+			const ratio = corner.width / (await target.boundingBox())!.width;
+			if (widthRatio === undefined) widthRatio = ratio;
+			else expect(ratio / widthRatio, "PDF bracket scales with the text").toBeCloseTo(1, 1);
+			const withMark = await darkPixels(run.page, await run.page.screenshot({ clip: corner }));
+			await toggle.click();
+			await expect(mark).toBeHidden();
+			const withoutMark = await darkPixels(run.page, await run.page.screenshot({ clip: corner }));
+			expect(withMark - withoutMark).toBeGreaterThanOrEqual(8);
+		}
+	} finally {
+		await run.close();
+	}
+});
+
+test("Ctrl-hovering a PDF backlink opens the shared Markdown preview and Escape dismisses it", async () => {
+	const run = await launchObsidian();
+	try {
+		const { highlight } = await openSavedBacklink(run, selectionPdf([1, 1, 1]));
+		const box = await highlight.boundingBox();
+		if (!box) throw new Error("PDF backlink has no bounds");
+		await run.page.keyboard.down("Control");
+		try {
+			await run.page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+			const preview = run.page.locator(".hover-popover .hpp-backlink-preview");
+			await expect(preview.locator(".commons-preview-path")).toContainText("Saved backlink.md");
+			await expect(preview.locator(".commons-target-outline")).toBeVisible();
+			await run.page.keyboard.press("Escape");
+			await expect(preview).toBeHidden();
+		} finally {
+			await run.page.keyboard.up("Control");
+		}
+	} finally {
+		await run.close();
+	}
+});
+
 for (const pdfPlus of [false, true]) test(`PDF++ ${pdfPlus ? "on" : "off"}: saved backlink is readable, survives reopening and flashes`, async () => {
 	const run = await launchObsidian(pdfPlus ? { pdfPlus: { release: PDF_PLUS, hoverPDFLinkToOpen: false } } : {});
 	const pdf = selectionPdf([1, 1, 1]);
 	try {
-		expect(digest(readFileSync(join(run.vault, ".obsidian", "plugins", "obsidian-html-plus-plus", "main.js"))))
-			.toBe(digest(readFileSync(join(process.cwd(), "main.js"))));
-		await run.page.evaluate(async ({ bytes, source }) => {
-			const app = (window as any).app;
-			await app.vault.createBinary("sample.pdf", Uint8Array.from(bytes).buffer);
-			const note = await app.vault.create("Saved backlink.md", source);
-			const leaf = app.workspace.getLeaf("tab");
-			await leaf.openFile(note, { state: { mode: "preview", source: true } });
-			app.workspace.setActiveLeaf(leaf, { focus: true });
-		}, { bytes: Array.from(pdf), source });
-		await expect.poll(() => run.page.evaluate(() => (window as any).app.metadataCache.resolvedLinks["Saved backlink.md"]?.["sample.pdf"] ?? 0), { timeout: 15000 }).toBeGreaterThan(0);
-		const link = run.page.locator('.markdown-reading-view a.internal-link[data-href^="sample.pdf#page=2"]');
-		await expect(link).toBeVisible(); await link.click();
-		const page = run.page.locator('.pdf-viewer-container .page[data-page-number="2"]');
-		const target = page.locator('.textLayerNode[data-idx="2"]');
-		const highlight = page.locator('.commons-pdf-backlink-highlight');
-		await expect(target).toContainText("Page 2 of the disposable keyboard-peek fixture", { timeout: 15000 });
-		await expect(highlight).toHaveCount(1, { timeout: 15000 });
-		await target.scrollIntoViewIfNeeded();
+		const { page, target, highlight } = await openSavedBacklink(run, pdf);
 		await run.page.waitForTimeout(1500);
 		const box = await target.boundingBox(); if (!box) throw new Error("PDF glyph target has no bounds");
 		const painted = await run.page.screenshot({ clip: box });

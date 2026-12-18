@@ -27,6 +27,7 @@ export interface AnnotationToolbarState {
 	selectedHighlight: SelectedHighlight | null;
 	cleanupMode: "remove" | "keep" | null;
 	sidebarVisible?: boolean;
+	linkedMarksShown?: boolean;
 	infobarEditable: boolean;
 }
 
@@ -45,6 +46,7 @@ const toolbarActions = {
 	visibility: { label: "Show or hide annotations (A)", menuLabel: "Hide annotations", icon: "eye-off" },
 	sidebar: { label: "Annotations and backlinks (B)", menuLabel: "Annotations and backlinks", icon: "message-square-text" },
 	editInfobar: { label: "Edit SingleFile infobar", menuLabel: "Edit infobar", icon: "info" },
+	linkedMarks: { label: "Show linked highlight marks", menuLabel: "Linked highlight marks", icon: "bookmark" },
 } satisfies Record<string, { label: string; menuLabel: string; icon: IconName }>;
 
 type ToolbarActionId = keyof typeof toolbarActions;
@@ -138,6 +140,24 @@ export function createToolbarButton(parent: HTMLElement, options: ToolbarButtonO
 	return control;
 }
 
+export function updateLinkedMarksButton(button: HTMLButtonElement, shown: boolean): void {
+	button.setAttribute("aria-pressed", String(shown));
+	button.title = shown ? "Hide linked highlight marks" : "Show linked highlight marks";
+}
+
+export function createLinkFormatButton(host: HTMLElement, actionId: string, tabIndex: number, activate: () => void) {
+	const button = host.createEl("button", {
+		cls: "hpp-toolbar-button hpp-link-format",
+		attr: { type: "button", "aria-label": "Link format", title: "Link format",
+			"aria-haspopup": "menu", "data-action": actionId, tabindex: String(tabIndex) },
+	});
+	setIcon(button.createSpan({ cls: "hpp-link-format-icon", attr: { "aria-hidden": "true" } }), "link");
+	const label = button.createSpan({ cls: "hpp-link-format-name" });
+	setIcon(button.createSpan({ cls: "hpp-toolbar-chevron", attr: { "aria-hidden": "true" } }), "chevron-down");
+	button.addEventListener("click", activate);
+	return { button, label };
+}
+
 export function mountAnnotationToolbar(
 	host: HTMLElement,
 	state: AnnotationToolbarState,
@@ -206,19 +226,9 @@ export function mountAnnotationToolbar(
 	showAnnotations.hidden = true;
 	showAnnotations.setAttribute("aria-keyshortcuts", "A");
 	element.createSpan({ cls: "hpp-toolbar-spacer", attr: { "aria-hidden": "true" } });
-	const format = element.createEl("button", {
-		cls: "hpp-toolbar-button hpp-link-format",
-		attr: {
-			type: "button", "aria-label": "Link format", title: "Link format (L)",
-			"aria-haspopup": "menu", "aria-keyshortcuts": "L", "data-action": "copyMenu", tabindex: "-1",
-		},
-	});
-	const formatIcon = format.createSpan({ cls: "hpp-link-format-icon", attr: { "aria-hidden": "true" } });
-	setIcon(formatIcon, "link");
-	const formatLabel = format.createSpan({ cls: "hpp-link-format-name" });
-	const formatChevron = format.createSpan({ cls: "hpp-toolbar-chevron", attr: { "aria-hidden": "true" } });
-	setIcon(formatChevron, "chevron-down");
-	format.addEventListener("click", () => actions.copyMenu());
+	const { button: format, label: formatLabel } = createLinkFormatButton(element, "copyMenu", -1, () => actions.copyMenu());
+	format.setAttribute("aria-keyshortcuts", "L");
+	const linkedMarks = button(element, "linkedMarks", "hpp-linked-marks-toggle");
 	const zoom = element.createDiv({
 		cls: "hpp-zoom-controls hpp-top-zoom",
 		attr: { role: "group", "aria-label": "Snapshot zoom controls" },
@@ -271,6 +281,13 @@ export function mountAnnotationToolbar(
 			.setIcon("info")
 			.setChecked(state.infobarEditable)
 			.onClick(() => actions.editInfobar()));
+		if (!linkedMarks.getClientRects().length) {
+			menu.addItem((item) => item
+				.setTitle(state.linkedMarksShown ? "Hide linked highlight marks" : "Show linked highlight marks")
+				.setIcon("bookmark")
+				.setChecked(!!state.linkedMarksShown)
+				.onClick(() => actions.linkedMarks()));
+		}
 		showMenu(more, menu);
 	});
 	clean.addEventListener("click", () => {
@@ -295,6 +312,7 @@ export function mountAnnotationToolbar(
 	});
 	// Least-used controls move to overflow first; the four pens and Link format icon remain visible.
 	const fitLevels = [
+		"hpp-fit-linked-marks",
 		"hpp-fit-format-label", "hpp-fit-note-label", "hpp-fit-cleanup",
 		"hpp-fit-history", "hpp-fit-zoom",
 	];
@@ -391,6 +409,7 @@ export function mountAnnotationToolbar(
 			showAnnotations.setAttribute("aria-label", visibilityLabel);
 			showAnnotations.setAttribute("aria-pressed", String(!state.annotationsVisible));
 			showAnnotations.title = `${visibilityLabel} (A)`;
+			updateLinkedMarksButton(linkedMarks, !!state.linkedMarksShown);
 			const status = copyStatusText(settings);
 			formatLabel.textContent = status.formatLabel;
 			format.setAttribute("aria-label", status.description);
