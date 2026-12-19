@@ -104,6 +104,8 @@ test("saved highlight category and note actions persist and undo", async () => {
 		await popup.getByRole("button", { name: "Add note", exact: true }).click();
 		const input = page.getByRole("textbox", { name: "PDF note" });
 		await expect(input).toBeVisible();
+		await expect(page.locator(".hpp-pdf-note-card").getByRole("textbox", { name: "PDF note" }),
+			"attached PDF notes use an inline card rather than a modal").toBeVisible({ timeout: 2000 });
 		await input.fill("Actual user note");
 		await page.getByRole("button", { name: "Save note" }).click();
 		await expect.poll(annotation, { timeout: 15000 }).toEqual({ contents: "Actual user note", color: [255, 187, 182] });

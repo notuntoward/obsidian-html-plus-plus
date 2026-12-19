@@ -684,7 +684,8 @@
 .hpp-pdf-native-zoom { align-items: center; display: flex; flex: none; }
 .hpp-pdf-toolbar-host .textLayer ::selection { background-color: var(--hpp-pdf-selection-color, Highlight); }
 
-.hpp-pdf-highlight-actions-open { position: relative; }
+.hpp-pdf-highlight-actions-open, .pdf-view-content:has(> .hpp-pdf-note-card) { position: relative; }
+.hpp-pdf-note-card { position: absolute; z-index: 100; width: max-content; }
 
 .hpp-top-toolbar .hpp-toolbar-button:hover {
 	background: var(--background-modifier-hover);

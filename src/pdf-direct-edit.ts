@@ -1,4 +1,5 @@
-import { FileSystemAdapter, Notice, Platform, type App, type TFile } from "obsidian";
+import { FileSystemAdapter, FileView, Notice, Platform, type App, type TFile, type WorkspaceLeaf } from "obsidian";
+import { resolvePdfViewerForView, type PdfViewerHandle } from "commons/pdf";
 import { PdfEditHistory } from "./view/pdf-edit-history";
 import type {
 	PdfHighlightCreateOptions,
@@ -106,7 +107,7 @@ async function readPdfAnnotation(
 
 export async function readPdfHighlightAppearance(
 	pdfDocument: Pick<PdfAnnotationDocument, "getPage">, page: number, id: string,
-): Promise<{ color: number[] | undefined; hasNote: boolean }> {
+): Promise<{ color: number[] | undefined; contents: string }> {
 	const annotations = await (await pdfDocument.getPage(page)).getAnnotations();
 	const annotation = annotations.find((item): item is { id: string; subtype?: unknown; color?: unknown; contentsObj?: unknown } =>
 		!!item && typeof item === "object" && "id" in item && item.id === id);
@@ -118,7 +119,7 @@ export async function readPdfHighlightAppearance(
 	const rawColor = annotation.color;
 	const color = Array.isArray(rawColor) || rawColor instanceof Uint8Array || rawColor instanceof Uint8ClampedArray
 		? Array.from(rawColor) : undefined;
-	return { color, hasNote: !!(contents && typeof contents === "object" && "str" in contents && contents.str) };
+	return { color, contents: contents && typeof contents === "object" && "str" in contents && typeof contents.str === "string" ? contents.str : "" };
 }
 
 export async function readPdfAnnotationForDelete(
@@ -270,16 +271,53 @@ export async function offerPdfRecovery(app: App, win: Window, file: TFile): Prom
 	}
 }
 
-async function refreshPdfLeaves(app: App, file: TFile): Promise<void> {
+async function waitForCurrentPdfPageRender(leaf: WorkspaceLeaf, file: TFile, previousDocuments: ReadonlySet<object>): Promise<void> {
+	const view = leaf.view;
+	if (!(view instanceof FileView) || view.file !== file) return;
+	const host = view.containerEl;
+	const win = host.ownerDocument.defaultView;
+	if (!win) return;
+	const deadline = win.performance.now() + 15000;
+	while (leaf.view === view && view.file === file && host.isConnected && host.getClientRects().length) {
+		const resolved = resolvePdfViewerForView(view);
+		if (resolved && !previousDocuments.has(resolved.pdfDocument)) {
+			const viewer = resolved.pdfViewer as PdfViewerHandle["pdfViewer"];
+			const page = viewer.currentPageNumber;
+			if (viewer.pdfDocument === resolved.pdfDocument && page && viewer.getPageView?.(page - 1)?.renderingState === 3) return;
+		}
+		if (win.performance.now() >= deadline) throw new Error("The refreshed PDF page did not finish rendering.");
+		await new Promise<void>((resolve) => win.setTimeout(resolve, 50));
+	}
+}
+
+async function refreshPdfLeaves(app: App, file: TFile, previousDocuments: ReadonlySet<object>): Promise<void> {
 	for (const leaf of app.workspace.getLeavesOfType("pdf")) {
-		const view = leaf.view as unknown as { file?: TFile };
-		if (view.file?.path !== file.path) continue;
+		const view = leaf.view;
+		if (!(view instanceof FileView) || view.file !== file) continue;
 		try {
 			const state = leaf.getViewState();
 			await leaf.openFile(file, state);
+			await waitForCurrentPdfPageRender(leaf, file, previousDocuments);
 		} catch (error) {
 			new Notice(`The PDF was saved, but an open view could not refresh: ${String(error)}`, 0);
 		}
+	}
+}
+
+function preparePdfRefresh(app: App, file: TFile): () => Promise<void> {
+	try {
+		// Capture old proxies before publishing; Obsidian may reload them via its file watcher.
+		const previousDocuments = new Set<object>();
+		for (const leaf of app.workspace.getLeavesOfType("pdf")) {
+			if (!(leaf.view instanceof FileView) || leaf.view.file !== file) continue;
+			const proxy = resolvePdfViewerForView(leaf.view)?.pdfDocument;
+			if (proxy) previousDocuments.add(proxy);
+		}
+		return () => refreshPdfLeaves(app, file, previousDocuments);
+	} catch (error) {
+		// A workspace failure must not prevent replacing a verified PDF revision.
+		const reason = error instanceof Error ? error : new Error(String(error));
+		return () => Promise.reject(reason);
 	}
 }
 
@@ -371,11 +409,6 @@ async function savePdfDirectEdit(
 		history.clear(file);
 		new Notice(`The PDF was saved, but its undo history could not be recorded: ${String(error)}`, 0);
 	}
-	try {
-		await refreshPdfLeaves(app, file);
-	} catch (error) {
-		new Notice(`The PDF was saved, but open views could not refresh: ${String(error)}`, 0);
-	}
 	return { kind: "saved", id };
 }
 
@@ -423,6 +456,7 @@ async function publishPdfRevision(
 			return { kind: "conflict", candidate: mutated };
 		}
 
+		const refresh = preparePdfRefresh(app, file);
 		try {
 			await retryRename(win, modules, tempPath, fullPath, baseHash);
 		} catch (error) {
@@ -434,11 +468,13 @@ async function publishPdfRevision(
 			await syncPdfDirectory(modules, folder);
 		} catch (error) {
 			historyFor(win)?.clear(file);
-			try { await refreshPdfLeaves(app, file); }
+			try { await refresh(); }
 			catch (refreshError) { new Notice(`The PDF was replaced, but open views could not refresh: ${String(refreshError)}`, 0); }
 			return { kind: "failed", error: `The PDF was replaced, but directory sync failed: ${String(error)}. Check the file and use Recover staged PDF edits if needed.` };
 		}
 		published = true;
+		try { await refresh(); }
+		catch (error) { new Notice(`The PDF was saved, but open views could not refresh: ${String(error)}`, 0); }
 		return { kind: "saved" };
 	} catch (error) {
 		return { kind: "failed", error: `The staged PDF could not be saved: ${String(error)}. Use Recover staged PDF edits from the command palette.` };
@@ -471,15 +507,11 @@ export async function restorePdfDirectEdit(
 			try {
 				const current = new Uint8Array(await modules.fs.readFile(fullPath));
 				let result: PdfDirectSaveResult = { kind: "failed", error: `Nothing to ${direction}.` };
-				const restored = await history.restore(file, direction, current, async (expected, target) => {
+				await history.restore(file, direction, current, async (expected, target) => {
 					result = await publishPdfRevision(app, win, file, expected, target);
 					published = result.kind === "saved";
 					return published;
 				});
-				if (restored) {
-					try { await refreshPdfLeaves(app, file); }
-					catch (error) { new Notice(`The PDF was restored, but open views could not refresh: ${String(error)}`, 0); }
-				}
 				return result;
 			} catch (error) {
 				if (published) {

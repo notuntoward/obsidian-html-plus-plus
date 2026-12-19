@@ -106,7 +106,7 @@ import {
 import { FindMarkers } from "./find-markers";
 import { LinkedMarksLayer } from "./linked-marks";
 import {
-	findUnanchoredNativeNotes, initializeNativeNoteAttachment, nativeNoteAnchor, nativeNoteCite, nativeNoteInitialPosition, positionNativeNote, reflowNativeNoteOffsets,
+	createNoteHighlightButton, findUnanchoredNativeNotes, initializeNativeNoteAttachment, nativeNoteAnchor, nativeNoteCite, nativeNoteInitialPosition, noteCardCss, positionNativeNote, reflowNativeNoteOffsets,
 	saveNativeNoteOffset, scaleMovingNativeNote, snapshotNoteScale, splitNativeNoteRefs,
 } from "./native-notes";
 import { resolveNativeNote, resolveSubpathRange, setDocumentHighlight, targetHighlightColor, type NavigableNote, type NoteHighlightFlash } from "./navigation";
@@ -1815,16 +1815,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 		}
 		if (!panel.querySelector(".hpp-show-linked-highlight") && (host.dataset.hppHighlightId || this.highlightForNote(host))) {
 			// Snapshot realms do not inherit Obsidian's DOM creation helpers.
-			const showHighlight = this.contentEl.createEl("button", {
-				cls: "hpp-show-linked-highlight",
-				attr: { type: "button", "aria-label": "Show linked highlight", title: "Show linked highlight" },
-			});
-			setIcon(showHighlight, "highlighter");
-			showHighlight.createSpan({ text: "Highlight" });
-			header.append(showHighlight);
-			showHighlight.addEventListener("mousedown", (event) => event.stopPropagation());
-			showHighlight.addEventListener("click", (event) => {
-				event.stopPropagation();
+			const showHighlight = createNoteHighlightButton(this.contentEl, () => {
 				const highlight = this.highlightForNote(host);
 				if (!highlight || !this.textIndex) {
 					new Notice("The linked highlight is no longer available.");
@@ -1840,6 +1831,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 				this.scrollAndFlash(target.range, isColorName(target.color) ? target.color : DEFAULT_COLOR,
 					true, undefined, LINKED_FLASH_DURATION, "outline");
 			});
+			header.append(showHighlight);
 		}
 		header.addEventListener("keydown", (event) => {
 			if (event.composedPath()[0] !== header || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
@@ -4186,47 +4178,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 	}
 
 	private noteShadowCss(): string | null {
-		const win = ownerWindow(this.contentEl);
-		if (!win) return null;
-		const theme = this.containerEl.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
-		const computed = win.getComputedStyle(this.containerEl);
-		const properties = [
-			"--background-secondary", "--background-modifier-border", "--text-normal",
-			"--interactive-normal", "--radius-m", "--shadow-s", "--font-interface", "--font-text-size",
-		];
-		const variables = properties
-			.map((property) => [property, computed.getPropertyValue(property).trim()] as const)
-			.filter(([, value]) => value && !/[;{}]/.test(value))
-			.map(([property, value]) => `${property}: ${value};`)
-			.join(" ");
-		return [
-			`:host { ${variables} }`,
-			".note { z-index: 2147483646; width: 14em; height: auto; padding: 0.5em; background: var(--background-secondary, #eee) !important; color: var(--text-normal, #222) !important; border: 1px solid var(--background-modifier-border, #888); border-left-width: 4px; border-radius: var(--radius-m, 6px); box-shadow: var(--shadow-s, 0 1px 3px #0003) !important; box-sizing: border-box; font-family: var(--font-interface, sans-serif); font-size: var(--font-text-size, 16px); max-width: calc(100vw - 16px); }",
-			...HIGHLIGHT_PALETTE.map((color) =>
-				`.note.note-${color.name} { border-left-color: ${getHighlightColor(color.name, theme)}; }`),
-			".note header { display: flex !important; align-items: center; gap: 4px; position: relative; box-sizing: border-box; width: 100%; min-height: 30px; padding: 0 0 5px; background: var(--background-secondary, #eee) !important; color: inherit !important; font: inherit; border-bottom: 1px solid var(--background-modifier-border, #888); cursor: grab; }",
-			".note .hpp-note-drag-grip { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 32px; height: 24px; opacity: .65; pointer-events: none; }",
-			".note .hpp-note-control { position: static; display: inline-flex !important; align-items: center; justify-content: center; flex: 0 0 24px; box-sizing: border-box; width: 24px; height: 24px; padding: 4px; border: 0; border-radius: 4px; background: transparent; box-shadow: none; color: inherit; opacity: .65; cursor: pointer; }",
-			".note .hpp-note-control:hover, .note .hpp-note-control:focus-visible { opacity: 1; background: var(--background-modifier-hover, #8882); }",
-			".note header svg { display: block; width: 14px; height: 14px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.75; }",
-			".note .hpp-note-collapse { order: 1; } .note .note-remove { order: 2; }",
-			".note .hpp-note-collapse svg { width: 16px; height: 16px; stroke-width: 2; }",
-			".note .hpp-note-category-chip, .note .hpp-show-linked-highlight { position: static; order: -1; display: inline-flex; align-items: center; gap: 4px; flex: 1 1 0; min-width: 0; margin: 0 auto 0 0; padding: 3px 4px; box-sizing: border-box; border: 0; border-radius: 4px; background: transparent; box-shadow: none; color: inherit; font: inherit; font-size: 12px; line-height: 18px; cursor: pointer; }",
-			".note .hpp-note-category-chip:hover, .note .hpp-show-linked-highlight:hover { background: var(--background-modifier-hover, #8882); }",
-			".note .hpp-note-category-chip:focus-visible { outline: 2px solid var(--interactive-accent, currentColor); outline-offset: 1px; }",
-			".note .hpp-note-category-icon { display: inline-flex; flex: 0 0 14px; }",
-			".note .hpp-note-category-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }",
-			".note .hpp-note-category-chevron { display: inline-flex; flex: 0 0 auto; width: .9em; height: .9em; }",
-			".note .hpp-note-control:focus-visible, .note .hpp-show-linked-highlight:focus-visible, .note header:focus-visible { outline: 2px solid var(--interactive-accent, currentColor); outline-offset: 1px; }",
-			".note .note-resize { display: block !important; right: 2px; bottom: 2px; color: var(--text-normal, #222); background: linear-gradient(135deg, transparent 62%, currentColor 62% 69%, transparent 69% 78%, currentColor 78% 85%, transparent 85%); opacity: .5; }",
-			".note blockquote { background: transparent !important; color: inherit !important; font: inherit; margin: 0; }",
-			".note textarea { background: transparent !important; color: inherit !important; border: 0; box-sizing: border-box; font: inherit; width: 100%; min-height: 5em; max-width: 100%; }",
-			".note.note-collapsed { height: auto !important; min-height: 0 !important; max-height: none !important; }",
-			".note.note-collapsed blockquote { height: 0 !important; min-height: 0 !important; visibility: hidden !important; overflow: hidden !important; }",
-			".note.note-collapsed textarea { visibility: hidden !important; }",
-			".note.note-collapsed .note-resize { display: none !important; }",
-			":host([data-hpp-annotations-hidden]) .note, :host([data-hpp-note-in-margin]) .note { display: none !important; }",
-		].join("\n");
+		return noteCardCss(this.containerEl);
 	}
 
 	private installFrameStyles(doc: Document): void {

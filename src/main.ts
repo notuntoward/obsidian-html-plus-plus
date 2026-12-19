@@ -14,7 +14,7 @@ import {
 	type WorkspaceLeaf,
 } from "obsidian";
 import { forEachWindow, onEachDocument, ownerWindow, readClipboardIn, setTimeoutIn, writeClipboardIn } from "commons/windows";
-import { buildPdfPageSubpath, buildPdfSelectionSubpath, buildPdfViewSubpath, capturePdfAnnotationGeometry, capturePdfRectSubpath, capturePdfTextSelection, capturePdfViewPosition, installPdfBacklinkHighlights, pdfNativeHighlightsAtPoint, installPdfRectEmbeds, isPdfView, installPdfSubpathNavigation, installReadingPdfPreview, isPdfPlusLoaded, parsePdfSubpath, readPdfAnnotationText, readPdfOutlineLinkForElement, registerPdfFeatureOwner, registerPdfSharedFeature, resolvePdfViewerForView, revealPdfOutlinePage, setPdfSidebarView, type PdfBacklinkOccurrence, type PdfOutlineLink, type PdfTextSelection, type PdfViewerHandle } from "commons/pdf";
+import { buildPdfNoteSubpath, buildPdfPageSubpath, buildPdfSelectionSubpath, buildPdfViewSubpath, capturePdfAnnotationGeometry, capturePdfRectSubpath, capturePdfTextSelection, capturePdfViewPosition, flashPdfTarget, installPdfBacklinkHighlights, pdfNativeHighlightsAtPoint, installPdfRectEmbeds, isPdfView, installPdfSubpathNavigation, installReadingPdfPreview, isPdfPlusLoaded, parsePdfSubpath, PDF_NOTE_OPEN_EVENT, readPdfAnnotationText, readPdfOutlineLinkForElement, registerPdfFeatureOwner, registerPdfSharedFeature, resolvePdfViewerForView, revealPdfOutlinePage, setPdfSidebarView, type PdfBacklinkOccurrence, type PdfOutlineLink, type PdfTextSelection, type PdfViewerHandle } from "commons/pdf";
 import { HIGHLIGHT_PALETTE, getHighlightColor, getHighlightTextColor, type HighlightColorName } from "commons/color";
 import { focusLeafAndWindow, getActiveLeafInFocusedWindow, getRegisteredViewType, isLeafAttached, openFileInLeaf, registerHighlightLinkRouting, registerOpenLinkReuse } from "commons/workspace";
 import { registerHotkeyPolicy, trackModifierHold, type HotkeyPolicyRegistration } from "commons/keyboard";
@@ -35,6 +35,7 @@ import {
 import { HtmlPlusPlusView } from "./view/html-view";
 import { mountPdfToolbar, type PdfLinkOutputMode } from "./view/pdf-toolbar";
 import { confirmPdfAnnotationDeletion, requestPdfNote } from "./view/pdf-note-modal";
+import { mountPdfNoteCard, type PdfNoteCardOptions } from "./view/pdf-note-card";
 import { BACKLINK_PREVIEW_SOURCE, markdownReferenceLabel, openMarkdownReferenceSource, openOrChooseMarkdownReference, previewMarkdownBacklink } from "./view/hover-preview";
 import { positionHighlightToolbar, showHighlightMenu, showHighlightToolbar, type HighlightActions } from "./view/highlight-actions";
 import { clearSelectedHighlightRegion, drawSelectedHighlightRegion } from "./view/highlight-region";
@@ -72,7 +73,7 @@ import {
 } from "./view/annotation-toolbar";
 
 const VIEW_TYPE = "html-plus-plus";
-type PdfLinkKind = "page" | "view" | "outline" | "rectangle" | "selection" | "annotation";
+type PdfLinkKind = "page" | "view" | "outline" | "rectangle" | "selection" | "annotation" | "note";
 const isPdfLinkOutputMode = (value: unknown): value is PdfLinkOutputMode => value === "clipboard" || value === "note";
 
 function pdfAnnotationColor(color: HighlightColorName): [number, number, number] {
@@ -214,6 +215,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 	private pdfLinkOutputModeControls = new Set<(mode: PdfLinkOutputMode) => void>();
 	private pdfLinkFormatControls = new Set<(label: string) => void>();
 	private pdfLinkedMarksControls = new Set<(shown: boolean) => void>();
+	private readonly pdfNoteCards = new Map<WorkspaceLeaf, { view: FileView; file: TFile; close: () => void }>();
 	private activePdfRectangleModes = new WeakMap<Document, () => void>();
 	private pdfBacklinkStatus = "";
 
@@ -442,6 +444,9 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 
 	refreshPdfRectangleActions(): void {
 		const leaves = new Set(this.app.workspace.getLeavesOfType("pdf"));
+		for (const [leaf, card] of this.pdfNoteCards) {
+			if (!leaves.has(leaf) || leaf.view !== card.view || card.view.file !== card.file) card.close();
+		}
 		const pdfPlusLoaded = isPdfPlusLoaded(this.app);
 		const shouldInstall = !pdfPlusLoaded || (this.settings.pdfDirectEditing && !Platform.isMobile);
 		for (const [leaf, installed] of this.pdfRectangleActions) {
@@ -620,9 +625,9 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			const bounds = page.getBoundingClientRect();
 			const pageWidth = page.clientWidth || bounds.width;
 			const pageHeight = page.clientHeight || bounds.height;
-			const x = (event.clientX - bounds.left - page.clientLeft) * viewport.width / pageWidth;
-			const y = (event.clientY - bounds.top - page.clientTop) * viewport.height / pageHeight;
-			const point = viewport.convertToPdfPoint?.(x, y);
+			const x = (event.clientX - bounds.left - page.clientLeft) / pageWidth;
+			const y = (event.clientY - bounds.top - page.clientTop) / pageHeight;
+			const point = viewport.convertToPdfPoint?.(x * viewport.width, y * viewport.height);
 			if (!point) {
 				new Notice("HTML++ could not map the PDF note position.");
 				return;
@@ -633,15 +638,20 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			focusLeafAndWindow(this.app, leaf);
 			void (async () => {
 				const expectedHash = await this.pdfViewRevision(leaf, view, file);
-				const contents = await requestPdfNote(this.app, doc);
-				if (contents === null) return;
-				if (leaf.view !== view || view.file !== file) {
-					new Notice("The PDF changed before the note could be saved.");
-					return;
-				}
-				await this.savePdfDirectMutation(file, doc, {
-					kind: "note", expectedHash,
-					options: { page: pageNumber, point: [point[0], point[1]], contents },
+				this.showPdfNoteCard(leaf, view, file, {
+					contents: "",
+					color: this.pdfRectangleColor(),
+					anchor: () => {
+						const currentPage = view.contentEl.querySelector<HTMLElement>(`.page[data-page-number="${pageNumber}"]`);
+						if (!currentPage) return;
+						const bounds = currentPage.getBoundingClientRect();
+						const top = bounds.top + currentPage.clientTop + y * currentPage.clientHeight;
+						return { left: bounds.left + currentPage.clientLeft + x * currentPage.clientWidth, top, bottom: top };
+					},
+					save: async (contents) => !!await this.savePdfDirectMutation(file, doc, {
+						kind: "note", expectedHash,
+						options: { page: pageNumber, point: [point[0], point[1]], contents },
+					}),
 				});
 			})().catch((error: unknown) => new Notice(`HTML++ could not add the PDF note: ${String(error)}`, 0));
 		};
@@ -1086,6 +1096,18 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				pdf as Parameters<typeof readPdfAnnotationForEdit>[3], page, id);
 			if (leaf.view !== view || view.file !== file || resolvePdfViewerForView(view)?.pdfDocument !== pdf) throw new Error("The PDF changed before the annotation editor opened.");
 			focusLeafAndWindow(this.app, leaf);
+			const noteAnchor = () => this.pdfNoteAnchor(view.contentEl, page, id, "textAnnotation");
+			if (noteAnchor()) {
+				this.showPdfNoteCard(leaf, view, file, {
+					contents: snapshot.contents,
+					color: this.pdfRectangleColor(),
+					anchor: () => noteAnchor()?.getBoundingClientRect(),
+					save: async (contents) => !!await this.savePdfDirectMutation(file, doc, {
+						kind: "edit", id, contents, expectedHash: snapshot.expectedHash,
+					}),
+				});
+				return;
+			}
 			const contents = await requestPdfNote(this.app, doc, snapshot.contents);
 			if (contents === null || contents === snapshot.contents) return;
 			if (leaf.view !== view || view.file !== file || resolvePdfViewerForView(view)?.pdfDocument !== pdf) throw new Error("The PDF changed before the annotation could be saved.");
@@ -1093,6 +1115,83 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		} catch (error) {
 			new Notice("HTML++ could not edit the PDF annotation: " + String(error), 0);
 		}
+	}
+
+	private async openPdfHighlightNote(leaf: WorkspaceLeaf, page: number, id: string,
+		requireNote: boolean, color?: HighlightColorName): Promise<void> {
+		const view = leaf.view;
+		if (!(view instanceof FileView) || !view.file) return;
+		const file = view.file;
+		const doc = view.contentEl.ownerDocument;
+		const win = doc.defaultView;
+		const pdf = resolvePdfViewerForView(view)?.pdfDocument;
+		const editable = this.settings.pdfDirectEditing && !Platform.isMobile;
+		const isCurrent = () => leaf.view === view && view.file === file && resolvePdfViewerForView(view)?.pdfDocument === pdf;
+		try {
+			if (!win || !pdf || typeof pdf.getPage !== "function") throw new Error("The PDF is no longer available.");
+			const appearance = await readPdfHighlightAppearance(pdf as Parameters<typeof readPdfHighlightAppearance>[0], page, id);
+			if (!appearance.contents.trim()) {
+				if (requireNote) throw new Error("The linked PDF note no longer exists.");
+				if (!editable) throw new Error("Enable Direct PDF editing on desktop to add a note.");
+			}
+			const expectedHash = editable
+				? await readPdfLoadedRevision(this.app, win, file, pdf as Parameters<typeof readPdfLoadedRevision>[3]) : undefined;
+			if (!isCurrent()) throw new Error("The PDF changed before the note could be opened.");
+			const anchor = () => this.pdfNoteAnchor(view.contentEl, page, id, "highlightAnnotation");
+			if (!anchor()) throw new Error("The PDF highlight is no longer rendered.");
+			this.showPdfNoteCard(leaf, view, file, {
+				contents: appearance.contents,
+				color: color ?? this.pdfHighlightColor(appearance.color) ?? this.pdfRectangleColor(),
+				anchor: () => anchor()?.getBoundingClientRect(),
+				showHighlight: () => {
+					const resolved = resolvePdfViewerForView(view);
+					const scrollContainer = view.contentEl.querySelector<HTMLElement>(".pdf-viewer-container");
+					if (!resolved || !scrollContainer || !flashPdfTarget({ pdfViewer: resolved.pdfViewer as PdfViewerHandle["pdfViewer"], scrollContainer },
+						`#page=${page}&annotation=${encodeURIComponent(id)}`, () => undefined)) {
+						new Notice("The linked PDF highlight is no longer available.");
+					}
+				},
+				save: expectedHash ? async (contents) => !!await this.savePdfDirectMutation(file, doc, { kind: "edit", id, contents, expectedHash }) : undefined,
+			});
+		} catch (error) {
+			new Notice("HTML++ could not open the attached PDF note: " + String(error), 0);
+		}
+	}
+
+	private pdfNoteAnchor(host: HTMLElement, page: number, id: string, kind: "highlightAnnotation" | "textAnnotation"): HTMLElement | undefined {
+		return Array.from(host.querySelectorAll<HTMLElement>(`.page[data-page-number="${page}"] section.${kind}[data-annotation-id]`))
+			.find((element) => element.dataset.annotationId === id);
+	}
+
+	private showPdfNoteCard(leaf: WorkspaceLeaf, view: FileView, file: TFile, options: Omit<PdfNoteCardOptions, "close">): void {
+		if (leaf.view !== view || view.file !== file) throw new Error("The PDF changed before the note could be opened.");
+		if (this.pdfNoteCards.has(leaf)) {
+			new Notice("Save or close the current PDF note before opening another.");
+			return;
+		}
+		const pdf = resolvePdfViewerForView(view)?.pdfDocument;
+		const save = options.save;
+		const close = mountPdfNoteCard(view.contentEl, {
+			...options,
+			save: save && ((contents) => {
+				if (leaf.view !== view || view.file !== file || resolvePdfViewerForView(view)?.pdfDocument !== pdf) {
+					new Notice("The PDF changed before the note could be saved.", 0);
+					return Promise.resolve(false);
+				}
+				return save(contents);
+			}),
+			close: () => this.pdfNoteCards.delete(leaf),
+		});
+		this.pdfNoteCards.set(leaf, { view, file, close });
+	}
+
+	private pdfHighlightColor(color: number[] | undefined): HighlightColorName | undefined {
+		if (color?.length !== 3) return;
+		const nearest = HIGHLIGHT_PALETTE.map((entry) => ({
+			name: entry.name,
+			distance: Math.hypot(...pdfAnnotationColor(entry.name).map((component, index) => component * 255 - color[index])),
+		})).sort((left, right) => left.distance - right.distance)[0];
+		return nearest.distance <= 160 ? nearest.name : undefined;
 	}
 
 	private async recolorPdfHighlight(leaf: WorkspaceLeaf, page: number, id: string, color: HighlightColorName): Promise<void> {
@@ -1157,7 +1256,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			note: () => {
 				if (!id) { unsupported("Editing this highlight"); return; }
 				this.dismissPdfHighlightActions?.();
-				void this.editPdfAnnotationContents(leaf, page, id);
+				void this.openPdfHighlightNote(leaf, page, id, false, actions.color);
 			},
 			remove: () => {
 				if (!id) {
@@ -1301,15 +1400,19 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				return true;
 			}
 			void readPdfHighlightAppearance(pdf as Parameters<typeof readPdfHighlightAppearance>[0], page, id).then((appearance) => {
-				if (appearance.color?.length === 3) {
-					const color = appearance.color;
-					const nearest = HIGHLIGHT_PALETTE.map((entry) => ({
-						name: entry.name,
-						distance: Math.hypot(...pdfAnnotationColor(entry.name).map((component, index) => component * 255 - color[index])),
-					})).sort((left, right) => left.distance - right.distance)[0];
-					if (nearest.distance <= 160) actions.color = nearest.name;
+				actions.color = this.pdfHighlightColor(appearance.color) ?? actions.color;
+				if (appearance.contents.trim()) {
+					actions.noteLabel = "Open attached note";
+					actions.copyNote = () => {
+						void (async () => {
+							const subpath = buildPdfNoteSubpath(page, id);
+							const current = await readPdfHighlightAppearance(pdf as Parameters<typeof readPdfHighlightAppearance>[0], page, id);
+							if (!subpath || !current.contents.trim() || leaf.view !== view || view.file !== file ||
+								resolvePdfViewerForView(view)?.pdfDocument !== pdf) throw new Error("The PDF note is no longer available.");
+							await this.copyPdfHighlightLink(doc, file, subpath, current.contents.trim());
+						})().catch((error: unknown) => new Notice("HTML++ could not copy the PDF note link: " + String(error)));
+					};
 				}
-				actions.noteLabel = appearance.hasNote ? "Open attached note" : "Add note";
 				render();
 			}).catch((error: unknown) => {
 				if (this.dismissPdfHighlightActions === close) {
@@ -1329,7 +1432,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			text, color: color ?? "", colorLabel: color ? getHighlightSlotLabel(this.settings, color) : "",
 			title: file.basename, url: "", id: parsed.annotation ?? "", page: parsed.page,
 		});
-		return this.outputPdfLink(doc, payload, parsed.annotation ? "annotation" : parsed.rect ? "rectangle" : "selection");
+		return this.outputPdfLink(doc, payload, parsed.note ? "note" : parsed.annotation ? "annotation" : parsed.rect ? "rectangle" : "selection");
 	}
 
 	private async copyActivePdfSelection(color: HighlightColorName): Promise<void> {
@@ -1462,6 +1565,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		this.register(() => {
 			for (const { dispose } of this.pdfRectangleActions.values()) dispose();
 			this.pdfRectangleActions.clear();
+			for (const card of this.pdfNoteCards.values()) card.close();
 		});
 		this.refreshPdfRectangleActions();
 		try {
@@ -1589,11 +1693,23 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			callback: () => this.toggleLinkedHighlightMarks(),
 		});
 		forEachWindow(this, (win) => {
+			const openLinkedNote = (event: Event): void => {
+				const section = event.target;
+				const Element = win.document.defaultView?.HTMLElement;
+				if (!Element || !(section instanceof Element) || !section.matches("section.highlightAnnotation[data-annotation-id]")) return;
+				const id = section.dataset.annotationId;
+				const page = Number(section.closest<HTMLElement>(".page[data-page-number]")?.dataset.pageNumber);
+				if (!id || !Number.isInteger(page) || page < 1) return;
+				const leaf = this.app.workspace.getLeavesOfType("pdf").find((item) => item.view.containerEl.contains(section));
+				if (leaf) void this.openPdfHighlightNote(leaf, page, id, true);
+			};
+			win.document.addEventListener(PDF_NOTE_OPEN_EVENT, openLinkedNote);
 			const stop = this.trackLinkedMarkPeek(win);
 			this.linkedMarkWindows.add(win);
 			this.applyLinkedMarkClasses(win);
 			return () => {
 				stop();
+				win.document.removeEventListener(PDF_NOTE_OPEN_EVENT, openLinkedNote);
 				this.linkedMarkWindows.delete(win);
 				setLinkedMarksVisibility(win.document.body, false, false);
 			};
@@ -2239,7 +2355,7 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 					},
 					{
 						name: "PDF link output",
-						desc: "Applies to every PDF link output, including page, view, outline, rectangle, text selection, and annotation Copy. The PDF toolbar toggles and saves this preference. Note mode writes into the last Markdown note at its cursor and never also copies to the clipboard.",
+						desc: "Applies to every PDF link output, including page, view, outline, rectangle, text selection, annotation Copy, and Copy note link. The PDF toolbar toggles and saves this preference. Note mode writes into the last Markdown note at its cursor and never also copies to the clipboard.",
 						control: {
 							type: "dropdown",
 							key: "pdfLinkOutputMode",

@@ -54,12 +54,12 @@ describe("existing PDF annotation actions", () => {
 	it("routes highlight annotation editing through the saved-highlight menu", async () => {
 		const { plugin, container, leaf } = fixture();
 		const anchor = container.createEl("section", { cls: "highlightAnnotation" });
-		const edit = vi.spyOn(plugin as unknown as { editPdfAnnotationContents: (...args: unknown[]) => Promise<void> }, "editPdfAnnotationContents").mockResolvedValue(undefined);
+		const edit = vi.spyOn(plugin as unknown as { openPdfHighlightNote: (...args: unknown[]) => Promise<void> }, "openPdfHighlightNote").mockResolvedValue(undefined);
 		const handled = plugin["showPdfHighlightActions"](leaf, { anchor, subpath: "#page=2&annotation=40R1", backlinks: [] }, new MouseEvent("contextmenu", { bubbles: true }));
 		expect(handled).toBe(true);
 		await vi.waitFor(() => expect(MockMenu.last).not.toBeNull());
 		(MockMenu.last as { items: Array<{ title: string; click: () => void }> } | null)?.items.find((item) => item.title === "Add note")?.click();
-		expect(edit).toHaveBeenCalledWith(leaf, 2, "40R1");
+		expect(edit).toHaveBeenCalledWith(leaf, 2, "40R1", false, "yellow");
 	});
 	it.each([["main", false], ["pop-out", false], ["main", true], ["pop-out", true]] as const)("preserves shared PDF highlight actions through zoom in the %s document (PDF++: %s)", async (kind, pdfPlus) => {
 		const doc = kind === "main" ? document : document.implementation.createHTMLDocument("pop-out");

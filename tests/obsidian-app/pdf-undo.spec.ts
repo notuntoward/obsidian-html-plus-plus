@@ -47,6 +47,7 @@ test("PDF toolbar undo and redo restore the saved PDF bytes", async ({}, testInf
 		await page.click({ position: { x: 80, y: 80 } });
 		const noteInput = run.page.getByRole("textbox", { name: "PDF note" });
 		await expect(noteInput).toBeVisible({ timeout: 4000 });
+		await expect(run.page.locator(".hpp-pdf-note-card").getByRole("textbox", { name: "PDF note" }), "standalone PDF notes open in a card on the page").toBeFocused();
 		await noteInput.fill("Discarded note");
 		await run.page.getByRole("button", { name: "Cancel", exact: true }).click();
 		await expect(noteInput).toHaveCount(0);
@@ -76,11 +77,15 @@ test("PDF toolbar undo and redo restore the saved PDF bytes", async ({}, testInf
 			const annotations = await (await document.getPage(1)).getAnnotations();
 			return annotations.find((item: any) => item.subtype === "Text")?.contentsObj?.str ?? null;
 		})).toBe("Synthetic note contents");
-		await undo.click();
-		await expect.poll(read).toEqual(Array.from(pdf));
-		await expect(redo).toBeEnabled();
-		await redo.click();
-		await expect.poll(read).toEqual(edited);
+		for (let repeat = 0; repeat < 6; repeat++) {
+			await undo.click();
+			await expect(redo).toBeEnabled();
+			expect(await read()).toEqual(Array.from(pdf));
+			await redo.click();
+			await expect(undo).toBeEnabled();
+			expect(await read()).toEqual(edited);
+		}
+		expect(run.errors).toEqual([]);
 		const note = run.page.locator("section.textAnnotation[data-annotation-id]").first();
 		await expect(note).toBeVisible({ timeout: 15000 });
 		await note.click({ button: "right" });
