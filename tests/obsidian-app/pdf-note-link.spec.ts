@@ -23,7 +23,10 @@ for (const pdfPlus of [false, true]) {
 			await page.evaluate(async ({ data, id }) => {
 				const app = (window as any).app;
 				app.plugins.plugins[id].settings.pdfDirectEditing = true;
-				// PDF++ 0.40.31's optional View Sync callback races with native view unload.
+				// PDF++ 0.40.31's debounced View Sync page callback reads `child.file.path`
+				// without a null check; any in-place reload (including Obsidian's own
+				// onModify) clears `child.file` while the document loads.
+				// Upstream bug; see commons docs/pdf-annotator/PLAN.md Stage 13.7.
 				const pdfPlus = app.plugins.plugins["pdf-plus"];
 				if (pdfPlus) pdfPlus.settings.viewSyncFollowPageNumber = false;
 				const pdf = await app.vault.createBinary("note-link.pdf", Uint8Array.from(data).buffer);
