@@ -659,6 +659,7 @@
 }
 
 .hpp-pdf-toolbar { overflow-x: auto; overflow-y: hidden; }
+.hpp-pdf-toolbar [hidden] { display: none !important; }
 
 .hpp-pdf-toolbar > .pdf-toolbar {
 	background: transparent;
@@ -684,8 +685,6 @@
 .hpp-pdf-toolbar-host .textLayer ::selection { background-color: var(--hpp-pdf-selection-color, Highlight); }
 
 .hpp-pdf-highlight-actions-open { position: relative; }
-
-.hpp-pdf-highlight-actions-open .annotationLayer .popupWrapper { display: none; }
 
 .hpp-top-toolbar .hpp-toolbar-button:hover {
 	background: var(--background-modifier-hover);

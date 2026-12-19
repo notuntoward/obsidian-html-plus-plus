@@ -1,9 +1,11 @@
-import { createHighlightSwatch, createLinkFormatButton, createToolbarButton, createToolbarRoot, HIGHLIGHT_SLOT_ORDER, updateLinkedMarksButton } from "./annotation-toolbar";
+import { createHistoryControls, createHighlightSwatch, createLinkFormatButton, createToolbarButton, createToolbarRoot, HIGHLIGHT_SLOT_ORDER, updateLinkedMarksButton } from "./annotation-toolbar";
 import type { HighlightColorName } from "commons/color";
 
 export type PdfLinkOutputMode = "clipboard" | "note";
 
 export interface PdfToolbarActions {
+	undo(): void;
+	redo(): void;
 	selectText(): void;
 	selectColor(color: HighlightColorName): void;
 	colorLabel(color: HighlightColorName): string;
@@ -16,24 +18,36 @@ export interface PdfToolbarActions {
 	changeOutputMode(mode: PdfLinkOutputMode): void;
 }
 
-export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions) {
+export interface PdfToolbarOptions {
+	pdfPlusCoexistence?: boolean;
+}
+
+export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions, options: PdfToolbarOptions = {}) {
+	const pdfPlusCoexistence = options.pdfPlusCoexistence === true;
 	const win = host.ownerDocument.defaultView;
 	if (!win) throw new Error("The PDF toolbar requires its owner window.");
-	const element = createToolbarRoot(host, "PDF editor toolbar", "hpp-pdf-toolbar");
+	const label = pdfPlusCoexistence ? "PDF direct editing toolbar" : "PDF editor toolbar";
+	const element = createToolbarRoot(host, label, "hpp-pdf-toolbar");
+	element.setAttribute("aria-label", label);
+	if (pdfPlusCoexistence) element.classList.add("hpp-pdf-plus-coexistence");
 	host.prepend(element);
 	host.classList.add("hpp-pdf-toolbar-host");
 	element.addEventListener("pointerdown", (event) => {
 		if (!(event.target instanceof win.HTMLInputElement)) event.preventDefault();
 	});
+	const history = createHistoryControls(element, "PDF", actions, 0);
+	history.undo.disabled = true;
+	history.redo.disabled = true;
 	const group = element.createDiv({
 		cls: "hpp-tool-group",
-		attr: { role: "group", "aria-label": "PDF annotation and link tools" },
+		attr: { role: "group", "aria-label": pdfPlusCoexistence ? "PDF direct editing tools" : "PDF annotation and link tools" },
 	});
 	const pointer = createToolbarButton(group, {
 		label: "Select PDF text", icon: "mouse-pointer-2", className: "hpp-tool-cell", dataAction: "pdf-pointer", tabIndex: 0,
 		action: () => actions.selectText(),
 	});
 	pointer.setAttribute("aria-pressed", "true");
+	pointer.hidden = pdfPlusCoexistence;
 	const pens = group.createDiv({ cls: "hpp-tool-cell hpp-pens", attr: { role: "group", "aria-label": "PDF selection link colors" } });
 	const theme = host.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
 	for (const color of HIGHLIGHT_SLOT_ORDER) {
@@ -71,12 +85,15 @@ export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions) {
 		outputLabel.setText(mode === "note" ? "Note" : "Copy");
 	}
 	updateOutputMode(outputMode);
+	outputButton.hidden = pdfPlusCoexistence;
 	element.createSpan({ cls: "hpp-toolbar-spacer", attr: { "aria-hidden": "true" } });
 	const { button: formatButton, label: formatLabel } = createLinkFormatButton(element, "pdf-format", 0, () => actions.showFormat(formatButton));
+	formatButton.hidden = pdfPlusCoexistence;
 	const linkedMarks = createToolbarButton(element, {
 		label: "Show linked highlight marks", icon: "bookmark", className: "hpp-linked-marks-toggle",
 		dataAction: "pdf-linked-marks", tabIndex: 0, action: () => actions.toggleLinkedMarks(),
 	});
+	linkedMarks.hidden = pdfPlusCoexistence;
 	const zoom = element.createDiv({ cls: "hpp-pdf-native-zoom", attr: { role: "group", "aria-label": "PDF zoom controls" } });
 	let restoreNative: (() => void) | null = null;
 	function integrateNative(): void {
@@ -113,12 +130,20 @@ export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions) {
 			parent?.insertBefore(native, next?.parentNode === parent ? next : null);
 		};
 	}
-	const observer = new win.MutationObserver(integrateNative);
-	observer.observe(host, { childList: true, subtree: true });
-	integrateNative();
+	const observer = new win.MutationObserver(() => {
+		if (pdfPlusCoexistence) {
+			if (element.parentNode !== host) host.prepend(element);
+		} else integrateNative();
+	});
+	observer.observe(host, { childList: true, subtree: !pdfPlusCoexistence });
+	if (!pdfPlusCoexistence) integrateNative();
 	return {
 		element,
 		setOutputMode: updateOutputMode,
+		setHistoryState: (undo: boolean, redo: boolean): void => {
+			history.undo.disabled = !undo;
+			history.redo.disabled = !redo;
+		},
 		setFormatLabel: (label: string): void => {
 			formatLabel.textContent = label;
 			formatButton.title = `Link format: ${label}`;

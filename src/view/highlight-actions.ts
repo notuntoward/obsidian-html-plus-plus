@@ -108,13 +108,18 @@ export function showHighlightToolbar(toolbar: HTMLElement, host: HTMLElement, vi
 	button(toolbar, actions.noteLabel, "sticky-note", () => actions.note(), "", true);
 	separator();
 	button(toolbar, "Delete highlight", "trash-2", () => actions.remove(), "hpp-annotation-delete");
+	toolbar.show();
+	positionHighlightToolbar(toolbar, host, viewport, target);
+}
+
+export function positionHighlightToolbar(toolbar: HTMLElement, host: HTMLElement, viewport: DOMRect,
+	target: { left: number; top: number; bottom: number }): void {
 	const content = host.getBoundingClientRect();
 	const left = Math.max(0, viewport.left - content.left);
 	const right = Math.min(content.width, viewport.right - content.left);
 	const top = Math.max(0, viewport.top - content.top);
 	const bottom = Math.min(content.height, viewport.bottom - content.top);
 	toolbar.style.maxWidth = `${Math.max(0, right - left)}px`;
-	toolbar.show();
 	const above = target.top - content.top - toolbar.offsetHeight - 8;
 	const y = above >= top ? above : target.bottom - content.top + 8;
 	toolbar.style.left = `${Math.max(left, Math.min(target.left - content.left, right - toolbar.offsetWidth))}px`;

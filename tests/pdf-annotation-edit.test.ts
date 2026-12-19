@@ -1,0 +1,41 @@
+import { describe, expect, it, vi } from "vitest";
+import { FileSystemAdapter, type App, type TFile } from "obsidian";
+import * as crypto from "node:crypto";
+import { readPdfAnnotationForDelete, readPdfAnnotationForEdit, stagedSavePdfDirectEdit } from "../src/pdf-direct-edit";
+
+function fixture(disk: Uint8Array, loaded = disk) {
+	const fs = { readFile: vi.fn().mockResolvedValue(disk) };
+	const adapter = new FileSystemAdapter();
+	vi.spyOn(adapter, "getFullPath").mockReturnValue("sample.pdf");
+	const app = { vault: { adapter }, workspace: { getLeavesOfType: () => [] } } as unknown as App;
+	const win = { require: (id: string) => id === "node:fs/promises" ? fs : id === "node:crypto" ? crypto : {}, setTimeout } as unknown as Window;
+	const file = { path: "sample.pdf" } as TFile;
+	const document = { getData: vi.fn().mockResolvedValue(loaded), getPage: vi.fn().mockResolvedValue({ getAnnotations: async () => [
+		{ id: "2R", subtype: "Text", contentsObj: { str: "Original note" } },
+		{ id: "40R1", subtype: "Text", contentsObj: { str: "Generation one" } },
+		{ id: "3R", subtype: "Highlight", contentsObj: { str: "Original highlight" } },
+		{ id: "4R", subtype: "Square", contentsObj: { str: "Rectangle note" } },
+		{ id: "6R", subtype: "Ink", contentsObj: { str: "Unsupported" } },
+	] }) };
+	return { app, win, file, document, fs };
+}
+
+describe("editing existing PDF annotation contents", () => {
+	it.each([["2R", "Original note"], ["3R", "Original highlight"], ["4R", "Rectangle note"], ["40R1", "Generation one"]])("reads actual contents for %s", async (id, contents) => {
+		const { app, win, file, document } = fixture(Uint8Array.from([1, 2, 3]));
+		expect(await readPdfAnnotationForEdit(app, win, file, document, 1, id)).toEqual({ contents, expectedHash: crypto.createHash("sha256").update(Uint8Array.from([1, 2, 3])).digest("hex") });
+	});
+	it("refuses stale viewer data, unsupported annotations and missing IDs", async () => {
+		const stale = fixture(Uint8Array.from([1]), Uint8Array.from([2]));
+		await expect(readPdfAnnotationForEdit(stale.app, stale.win, stale.file, stale.document, 1, "2R")).rejects.toThrow("changed");
+		const current = fixture(Uint8Array.from([1]));
+		await expect(readPdfAnnotationForEdit(current.app, current.win, current.file, current.document, 1, "6R")).rejects.toThrow("not supported");
+		await expect(readPdfAnnotationForDelete(current.app, current.win, current.file, current.document, 1, "6R").then(() => "unsupported deletion accepted")).rejects.toThrow("not supported");
+		await expect(readPdfAnnotationForEdit(current.app, current.win, current.file, current.document, 1, "5R")).rejects.toThrow("no longer");
+	});
+	it("refuses to overwrite a PDF changed while the editor was open", async () => {
+		const { app, win, file } = fixture(Uint8Array.from([8]));
+		const result = await stagedSavePdfDirectEdit(app, win, file, { kind: "edit", id: "2R", contents: "New", expectedHash: "old" });
+		expect(result).toMatchObject({ kind: "failed", error: expect.stringContaining("changed") });
+	});
+});

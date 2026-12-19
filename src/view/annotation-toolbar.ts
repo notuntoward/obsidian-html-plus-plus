@@ -140,6 +140,24 @@ export function createToolbarButton(parent: HTMLElement, options: ToolbarButtonO
 	return control;
 }
 
+export function createHistoryControls(
+	host: HTMLElement,
+	kind: "snapshot" | "PDF",
+	actions: { undo(): void; redo(): void },
+	tabIndex = -1,
+) {
+	const group = host.createDiv({ cls: "hpp-top-history", attr: { role: "group", "aria-label": `${kind === "PDF" ? "PDF" : "Snapshot"} history` } });
+	const button = (direction: "undo" | "redo") => createToolbarButton(group, {
+		label: `${direction === "undo" ? "Undo" : "Redo"} ${kind} edit`,
+		title: direction === "undo" ? "Undo" : "Redo",
+		icon: toolbarActions[direction].icon,
+		action: () => actions[direction](),
+		dataAction: kind === "PDF" ? `pdf-${direction}` : direction,
+		tabIndex,
+	});
+	return { group, undo: button("undo"), redo: button("redo") };
+}
+
 export function updateLinkedMarksButton(button: HTMLButtonElement, shown: boolean): void {
 	button.setAttribute("aria-pressed", String(shown));
 	button.title = shown ? "Hide linked highlight marks" : "Show linked highlight marks";
@@ -178,12 +196,7 @@ export function mountAnnotationToolbar(
 			dataAction: id,
 		});
 	};
-	const history = element.createDiv({
-		cls: "hpp-top-history",
-		attr: { role: "group", "aria-label": "Snapshot history" },
-	});
-	button(history, "undo");
-	button(history, "redo");
+	const history = createHistoryControls(element, "snapshot", actions).group;
 	const tools = element.createDiv({
 		cls: "hpp-tool-group",
 		attr: { role: "group", "aria-label": "Tools" },

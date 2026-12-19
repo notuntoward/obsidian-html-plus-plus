@@ -194,6 +194,12 @@ describe("HTML++ plugin", () => {
 		try {
 			const toolbar = content.querySelector<HTMLElement>('.hpp-top-toolbar.hpp-pdf-toolbar');
 			expect(toolbar).not.toBeNull();
+			const pdfUndo = toolbar?.querySelector<HTMLButtonElement>('[data-action="pdf-undo"]');
+			const pdfRedo = toolbar?.querySelector<HTMLButtonElement>('[data-action="pdf-redo"]');
+			expect(pdfUndo?.disabled).toBe(true);
+			expect(pdfRedo?.disabled).toBe(true);
+			expect(pdfUndo?.getAttribute("aria-label")).toBe("Undo PDF edit");
+			expect(pdfRedo?.getAttribute("aria-label")).toBe("Redo PDF edit");
 			expect(toolbar?.querySelectorAll(".hpp-highlight-slot")).toHaveLength(4);
 			expect(toolbar?.querySelector('[data-action="pdf-pointer"]')).not.toBeNull();
 			const format = toolbar?.querySelector('[data-action="pdf-format"]');
@@ -326,6 +332,15 @@ describe("HTML++ plugin", () => {
 		]);
 		expect(registrations.hoverSources).toContain("html-plus-plus");
 		expect(registrations.protocolHandlers).toContain("html-plus-plus");
+	});
+
+	it("defaults left highlight routing on and preserves the disabled setting", async () => {
+		for (const [saved, expected] of [[null, true], [{}, true], [{ openHighlightsInLeftGroup: false }, false]] as const) {
+			const plugin = new HtmlPlusPlusPlugin(new App(), { id: "html-plus-plus", name: "HTML++" } as any);
+			vi.spyOn(plugin, "loadData").mockResolvedValue(saved);
+			await plugin.loadSettings();
+			expect(Reflect.get(plugin.settings, "openHighlightsInLeftGroup")).toBe(expected);
+		}
 	});
 
 	it("keeps automatic highlight-link copying for existing settings and defaults it off for fresh installs", async () => {
@@ -796,7 +811,7 @@ describe("HTML++ plugin", () => {
 		const group = groups.find(({ heading }) => heading === "Copying and links")!;
 		const notesGroup = groups.find(({ heading }) => heading === "Notes and highlights")!;
 		expect(notesGroup.items?.map((item) => "control" in item ? item.control?.key : undefined))
-			.toEqual(["tintOpenNoteAnchor", "showLinkedHighlightMarks", "linkedMarkPeekKey", "readablePreviewZoom", "noteHighlightFlash"]);
+			.toEqual(["openHighlightsInLeftGroup", "tintOpenNoteAnchor", "showLinkedHighlightMarks", "linkedMarkPeekKey", "readablePreviewZoom", "noteHighlightFlash"]);
 		const paletteGroup = groups.find(({ heading }) => heading === "Highlight palette")!;
 		expect(paletteGroup.items).toHaveLength(9);
 		expect(paletteGroup.items?.filter((item) => item.name.endsWith("appearance"))).toHaveLength(4);
