@@ -102,12 +102,11 @@ test("saved highlight category and note actions persist and undo", async () => {
 		for (let i = 0; i < 3; i++) expect(Math.abs(pdfPink[i] - htmlPink[i]), "painted pink PDF and HTML colors match").toBeLessThanOrEqual(12);
 		await clickHighlight();
 		await popup.getByRole("button", { name: "Add note", exact: true }).click();
-		const input = page.getByRole("textbox", { name: "PDF note" });
-		await expect(input).toBeVisible();
-		await expect(page.locator(".hpp-pdf-note-card").getByRole("textbox", { name: "PDF note" }),
-			"attached PDF notes use an inline card rather than a modal").toBeVisible({ timeout: 2000 });
+		const input = page.locator(".hpp-pdf-note").getByRole("textbox", { name: "PDF note" });
+		await expect(input, "attached PDF notes use the shared inline card rather than a modal").toBeFocused({ timeout: 4000 });
+		await expect(page.locator(".modal-container")).toHaveCount(0);
 		await input.fill("Actual user note");
-		await page.getByRole("button", { name: "Save note" }).click();
+		await input.press("Escape");
 		await expect.poll(annotation, { timeout: 15000 }).toEqual({ contents: "Actual user note", color: [255, 187, 182] });
 		await clickHighlight();
 		await expect(popup.getByRole("button", { name: "Open attached note", exact: true })).toBeVisible();

@@ -180,15 +180,3 @@ export function noteCardCss(host: HTMLElement): string | null {
 		":host([data-hpp-annotations-hidden]) .note, :host([data-hpp-note-in-margin]) .note { display: none !important; }",
 	].join("\n");
 }
-
-export function createNoteHighlightButton(parent: HTMLElement, activate: () => void): HTMLButtonElement {
-	const button = parent.createEl("button", {
-		cls: "hpp-show-linked-highlight",
-		attr: { type: "button", "aria-label": "Show linked highlight", title: "Show linked highlight" },
-	});
-	setIcon(button, "highlighter");
-	button.createSpan({ text: "Highlight" });
-	button.addEventListener("mousedown", (event) => event.stopPropagation());
-	button.addEventListener("click", (event) => { event.stopPropagation(); activate(); });
-	return button;
-}

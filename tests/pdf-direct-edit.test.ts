@@ -15,6 +15,8 @@ vi.mock("commons/pdf/direct-edit", () => ({
 	preflightPdfDirectEdit: vi.fn(async () => ({ ok: true })),
 	createPdfTextNote: async (before: Uint8Array) => ({ bytes: Uint8Array.from([...before, 45, 49]), id: "1R" }),
 	deletePdfAnnotation: vi.fn(async (before: Uint8Array) => Uint8Array.from([...before, ...new TextEncoder().encode("-delete")])),
+	updatePdfNote: vi.fn(async (before: Uint8Array) => Uint8Array.from([...before, ...new TextEncoder().encode("-note")])),
+	deletePdfNote: vi.fn(async (before: Uint8Array) => Uint8Array.from([...before, ...new TextEncoder().encode("-unnote")])),
 	recolorPdfHighlight: vi.fn(async (before: Uint8Array) => Uint8Array.from([...before, ...new TextEncoder().encode("-recolor")])),
 	editPdfAnnotationContents: async (before: Uint8Array, _id: string, contents: string) =>
 		Uint8Array.from([...before, ...new TextEncoder().encode(`|${contents}`)]),
@@ -573,6 +575,20 @@ describe("PDF staged history", () => {
 		expect(await readFile(fullPath, "utf8")).toBe("original-recolor");
 		expect((await restorePdfDirectEdit(app, win, file, "undo")).kind).toBe("saved");
 		expect(await readFile(fullPath, "utf8")).toBe("original");
+	});
+
+	it("saves a note update and a note deletion as undoable revisions", async () => {
+		const { fullPath, file, app, win } = await fixture();
+		const hash = (text: string) => crypto.createHash("sha256").update(text).digest("hex");
+		const update = { contents: "typed", popupRect: [1, 2, 3, 4] as [number, number, number, number], open: false };
+		expect((await stagedSavePdfDirectEdit(app, win, file, { kind: "note-update", id: "6R", update, expectedHash: hash("original") })).kind).toBe("saved");
+		expect(writer.updatePdfNote).toHaveBeenCalledWith(expect.any(Uint8Array), "6R", update);
+		expect(await readFile(fullPath, "utf8")).toBe("original-note");
+		expect((await stagedSavePdfDirectEdit(app, win, file, { kind: "note-delete", id: "6R", expectedHash: hash("original-note") })).kind).toBe("saved");
+		expect(writer.deletePdfNote).toHaveBeenCalledWith(expect.any(Uint8Array), "6R");
+		expect(await readFile(fullPath, "utf8")).toBe("original-note-unnote");
+		expect((await restorePdfDirectEdit(app, win, file, "undo")).kind).toBe("saved");
+		expect(await readFile(fullPath, "utf8")).toBe("original-note");
 	});
 
 	it("does not write or record a stale annotation edit", async () => {

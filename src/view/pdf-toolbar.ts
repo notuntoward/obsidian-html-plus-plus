@@ -139,6 +139,7 @@ export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions, o
 	if (!pdfPlusCoexistence) integrateNative();
 	return {
 		element,
+		note,
 		setOutputMode: updateOutputMode,
 		setHistoryState: (undo: boolean, redo: boolean): void => {
 			history.undo.disabled = !undo;

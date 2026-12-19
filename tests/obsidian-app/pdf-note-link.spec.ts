@@ -74,10 +74,13 @@ for (const pdfPlus of [false, true]) {
 				});
 				await page.locator(".workspace-leaf.mod-active .markdown-preview-view a.internal-link").nth(noteLink ? 0 : 1).click();
 			};
-			const input = page.locator(".hpp-pdf-note-card").getByRole("textbox", { name: "PDF note" });
+			const card = page.locator(`.workspace-leaf.mod-active .hpp-pdf-note[data-note-id="${annotationId}"]`);
+			const input = card.getByRole("textbox", { name: "PDF note" });
+			const pin = page.locator(".workspace-leaf.mod-active .hpp-pdf-note-margin .hpp-note-pin");
 			await follow(false);
 			await expect(page.locator(".commons-pdf-link-flash")).toBeVisible();
-			await expect(input).toHaveCount(0);
+			await expect(card, "an ordinary annotation link leaves the linked note collapsed").toBeHidden();
+			await expect(pin, "a collapsed linked note is a margin pin, as in HTML").toBeVisible();
 			const enableEditing = (enabled: boolean) => page.evaluate(({ enabled, id }) => {
 				(window as any).app.plugins.plugins[id].settings.pdfDirectEditing = enabled;
 			}, { enabled, id: PLUGIN_ID });
@@ -85,26 +88,28 @@ for (const pdfPlus of [false, true]) {
 			await follow();
 			await expect(input).toHaveValue("Original attached note contents");
 			await expect(input).not.toBeEditable();
-			await page.getByRole("button", { name: "Close note" }).click();
+			await card.getByRole("button", { name: "Collapse note to margin" }).click();
+			await expect(card).toBeHidden();
+			await expect(pin).toBeVisible();
 			await enableEditing(true);
 			await follow();
 			await expect(input).toHaveValue("Original attached note contents");
 			await expect(input).toBeFocused();
 			await input.fill("Revised attached note contents");
 			await input.press("Escape");
-			await expect(input).toHaveCount(0);
+			await expect(card, "Escape saves and collapses the note to its pin").toBeHidden();
 			await follow();
 			await expect(input).toHaveValue("Revised attached note contents");
-			await input.fill("");
-			await page.getByRole("button", { name: "Save note" }).click();
-			await expect(input).toHaveCount(0);
+			await card.getByRole("button", { name: "Delete note" }).click();
+			await expect(card).toHaveCount(0);
+			await expect(pin).toHaveCount(0);
 			const removedMenu = await selectMenu();
 			await expect(removedMenu.getByText("Add note", { exact: true })).toBeVisible();
 			await expect(removedMenu.getByText("Copy note link", { exact: true })).toHaveCount(0);
 			await page.keyboard.press("Escape");
 			await follow();
 			await expect(page.getByText("The linked PDF note no longer exists.", { exact: false })).toBeVisible();
-			await expect(input).toHaveCount(0);
+			await expect(card).toHaveCount(0);
 			await expect(highlight).toBeAttached();
 		} finally {
 			await page.evaluate(() => {
@@ -114,6 +119,13 @@ for (const pdfPlus of [false, true]) {
 		}
 		expect(run.errors).toEqual([]);
 	});
+}
+
+async function settledBox(locator: Locator): Promise<boolean> {
+	const before = await locator.boundingBox();
+	await locator.page().waitForTimeout(150);
+	const after = await locator.boundingBox();
+	return !!before && !!after && (["x", "y", "width", "height"] as const).every((key) => Math.abs(before[key] - after[key]) < 0.5);
 }
 
 async function notePaint(card: Locator) {
@@ -183,19 +195,21 @@ test("HTML and PDF attached notes paint the same theme and category colors", asy
 			await expect(annotation).toBeInViewport();
 			await annotation.click({ button: "right", force: true });
 			await page.locator(".menu:visible").getByText("Open attached note", { exact: true }).click();
-			const pdfCard = page.locator(".hpp-pdf-note-card .note");
+			const pdfCard = page.locator(`.workspace-leaf.mod-active .hpp-pdf-note[data-note-id="${annotationId}"] .note`);
 			const pdfNote = pdfCard.getByRole("textbox", { name: "PDF note" });
 			await expect(pdfNote).toHaveValue("Compared note");
 			await expect(pdfNote).toBeFocused();
+			// The PDF viewer re-fits its pages for a few frames after the viewport resize.
+			await expect.poll(() => settledBox(pdfCard), { timeout: 5000 }).toBe(true);
 			expect(await notePaint(pdfCard), `${theme}, ${width}px`).toEqual(html);
 			await expect(pdfCard).toBeInViewport({ ratio: 1 });
-			for (const cardButton of ["Show linked highlight", "Save note", "Cancel"]) {
+			for (const cardButton of ["Show linked highlight", "Collapse note to margin", "Delete note"]) {
 				await expect(pdfCard.getByRole("button", { name: cardButton })).toBeInViewport({ ratio: 1 });
 			}
 			await pdfCard.getByRole("button", { name: "Show linked highlight" }).click();
 			await expect(page.locator(".commons-pdf-link-flash")).toBeVisible();
 			await pdfNote.press("Escape");
-			await expect(pdfCard).toHaveCount(0);
+			await expect(pdfCard).toBeHidden();
 		}
 	} finally {
 		await run.close();

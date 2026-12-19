@@ -1,4 +1,5 @@
 import { getIcon, Menu, setIcon, type IconName } from "obsidian";
+import { paintToolbarNoteButton } from "./note-chrome";
 import {
 	getHighlightColor,
 	getHighlightTextColor,
@@ -405,10 +406,9 @@ export function mountAnnotationToolbar(
 				swatch.setAttribute("aria-label", `Highlight as ${label} (${index})`);
 				swatch.title = `Highlight as ${label} (${index})`;
 			}
-			const noteColor = getHighlightColor(state.activeHighlightColor, theme);
-			note.style.setProperty("--hpp-note-tint", noteColor);
+			paintToolbarNoteButton(note, getHighlightColor(state.activeHighlightColor, theme),
+				getHighlightSlotLabel(settings, state.activeHighlightColor), "N");
 			note.setAttribute("aria-pressed", String(tool === "note"));
-			note.title = `Add note (N); category ${getHighlightSlotLabel(settings, state.activeHighlightColor)}`;
 			noteLabel.textContent = "Note";
 			clean.setAttribute("aria-pressed", String(tool === "remove" || tool === "keep"));
 			cleanLabel.textContent = tool === "remove" ? "Removing" : tool === "keep" ? "Keeping" : "";

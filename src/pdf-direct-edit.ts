@@ -4,6 +4,7 @@ import { PdfEditHistory } from "./view/pdf-edit-history";
 import type {
 	PdfHighlightCreateOptions,
 	PdfSquareCreateOptions,
+	PdfNoteUpdate,
 	PdfTextNoteCreateOptions,
 } from "commons/pdf/direct-edit";
 
@@ -12,6 +13,8 @@ export type PdfDirectEditMutation =
 	| { kind: "square"; options: PdfSquareCreateOptions; expectedHash: string }
 	| { kind: "note"; options: PdfTextNoteCreateOptions; expectedHash: string }
 	| { kind: "edit"; id: string; contents: string; expectedHash: string }
+	| { kind: "note-update"; id: string; update: PdfNoteUpdate; expectedHash: string }
+	| { kind: "note-delete"; id: string; expectedHash: string }
 	| { kind: "recolor"; id: string; color: [number, number, number]; expectedHash: string }
 	| { kind: "delete"; id: string; expectedHash: string };
 
@@ -389,6 +392,10 @@ async function savePdfDirectEdit(
 			id = result.id;
 		} else if (mutation.kind === "edit") {
 			mutated = await writer.editPdfAnnotationContents(original, mutation.id, mutation.contents);
+		} else if (mutation.kind === "note-update") {
+			mutated = await writer.updatePdfNote(original, mutation.id, mutation.update);
+		} else if (mutation.kind === "note-delete") {
+			mutated = await writer.deletePdfNote(original, mutation.id);
 		} else if (mutation.kind === "recolor") {
 			mutated = await writer.recolorPdfHighlight(original, mutation.id, mutation.color);
 		} else {

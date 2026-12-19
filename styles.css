@@ -684,8 +684,46 @@
 .hpp-pdf-native-zoom { align-items: center; display: flex; flex: none; }
 .hpp-pdf-toolbar-host .textLayer ::selection { background-color: var(--hpp-pdf-selection-color, Highlight); }
 
-.hpp-pdf-highlight-actions-open, .pdf-view-content:has(> .hpp-pdf-note-card) { position: relative; }
-.hpp-pdf-note-card { position: absolute; z-index: 100; width: max-content; }
+.hpp-pdf-highlight-actions-open { position: relative; }
+
+/* PDF notes share the HTML note card, pins and placement; these rules only fit them over PDF.js. */
+.hpp-pdf-note-layer {
+	height: 0;
+	left: 0;
+	overflow: visible;
+	position: absolute;
+	top: 0;
+	width: 0;
+	z-index: 6;
+}
+
+.hpp-pdf-note-anchor {
+	pointer-events: none;
+	position: absolute;
+}
+
+.hpp-pdf-note-candidate {
+	pointer-events: auto;
+	position: absolute;
+}
+
+.hpp-pdf-note {
+	position: absolute;
+}
+
+.hpp-pdf-note-margin.hpp-note-margin {
+	bottom: 0;
+	position: absolute;
+	right: 0;
+	top: 0;
+	z-index: 6;
+}
+
+/* The pin gutter is reserved from the first layout and never changes width: narrowing the viewer later
+   re-fits and re-renders the pages, which drops link flashes and races PDF.js's annotation layer. */
+.workspace-leaf-content[data-type="pdf"] .pdf-viewer-container {
+	right: 40px;
+}
 
 .hpp-top-toolbar .hpp-toolbar-button:hover {
 	background: var(--background-modifier-hover);
@@ -874,11 +912,13 @@
 	color: var(--text-normal);
 }
 
-.hpp-top-toolbar [data-action="note"] {
+.hpp-top-toolbar [data-action="note"],
+.hpp-pdf-toolbar [data-action="pdf-note"] {
 	touch-action: none;
 }
 
-.hpp-top-toolbar [data-action="note"] > .svg-icon path:first-child {
+.hpp-top-toolbar [data-action="note"] > .svg-icon path:first-child,
+.hpp-pdf-toolbar [data-action="pdf-note"] > .svg-icon path:first-child {
 	fill: var(--hpp-note-tint);
 }
 

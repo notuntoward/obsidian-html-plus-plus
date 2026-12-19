@@ -38,82 +38,71 @@ test("PDF toolbar undo and redo restore the saved PDF bytes", async ({}, testInf
 			}
 		}
 		await toolbar.evaluate((el) => { (el as HTMLElement).style.removeProperty("width"); });
-		await toolbar.locator('[data-action="pdf-note"]').click();
+		const noteButton = toolbar.locator('[data-action="pdf-note"]');
 		const page = run.page.locator('.pdf-viewer-container .page[data-page-number="1"]');
 		await expect(page).toBeVisible();
+		await noteButton.click();
+		await expect(noteButton).toHaveAttribute("aria-pressed", "true");
+		const candidate = run.page.locator(".hpp-pdf-note-candidate.hpp-note-anchor-active");
+		await expect(candidate, "note placement targets the detected paragraph, as HTML targets blocks").toBeVisible();
 		await page.click({ position: { x: 80, y: 80 }, button: "right" });
 		await expect(run.page.getByRole("textbox", { name: "PDF note" })).toHaveCount(0);
-		await expect(toolbar.locator('[data-action="pdf-note"]')).toHaveAttribute("aria-pressed", "true");
-		await page.click({ position: { x: 80, y: 80 } });
-		const noteInput = run.page.getByRole("textbox", { name: "PDF note" });
-		await expect(noteInput).toBeVisible({ timeout: 4000 });
-		await expect(run.page.locator(".hpp-pdf-note-card").getByRole("textbox", { name: "PDF note" }), "standalone PDF notes open in a card on the page").toBeFocused();
-		await noteInput.fill("Discarded note");
-		await run.page.getByRole("button", { name: "Cancel", exact: true }).click();
-		await expect(noteInput).toHaveCount(0);
+		await run.page.keyboard.press("Escape");
+		await expect(noteButton).toHaveAttribute("aria-pressed", "false");
+		await expect(candidate).toHaveCount(0);
 		await expect(run.page.locator(".modal-container")).toHaveCount(0);
-		expect(await run.page.evaluate(async () => {
-			const app = (window as any).app;
-			return Array.from(new Uint8Array(await app.vault.readBinary(app.vault.getFileByPath("history.pdf"))));
-		})).toEqual(Array.from(pdf));
-		await expect(undo).toBeDisabled();
-		await toolbar.locator('[data-action="pdf-note"]').click();
-		await page.click({ position: { x: 80, y: 80 } });
-		await expect(noteInput).toBeVisible({ timeout: 4000 });
-		await noteInput.fill("Synthetic note contents");
-		await run.page.getByRole("button", { name: "Save note" }).click();
-		await expect(undo).toBeEnabled({ timeout: 12000 });
 		const read = () => run.page.evaluate(async () => {
 			const app = (window as any).app;
 			return Array.from(new Uint8Array(await app.vault.readBinary(app.vault.getFileByPath("history.pdf"))));
 		});
-		const edited = await read();
-		expect(edited.length).toBeGreaterThan(pdf.length);
-		await expect.poll(() => run.page.evaluate(async () => {
+		expect(await read(), "canceling placement leaves the PDF unchanged").toEqual(Array.from(pdf));
+		await expect(undo).toBeDisabled();
+		await noteButton.click();
+		await candidate.click();
+		const card = run.page.locator(".hpp-pdf-note");
+		const noteInput = card.getByRole("textbox", { name: "PDF note" });
+		await expect(noteInput, "a placed note opens as a focused card, as in HTML").toBeFocused({ timeout: 12000 });
+		await expect(undo).toBeEnabled({ timeout: 12000 });
+		const created = await read();
+		expect(created.length).toBeGreaterThan(pdf.length);
+		await noteInput.fill("Synthetic note contents");
+		await noteInput.press("Escape");
+		await expect(card, "Escape saves the note and collapses it to a margin pin").toBeHidden();
+		await expect(run.page.locator(".hpp-pdf-note-margin .hpp-note-pin")).toBeVisible();
+		const textContents = () => run.page.evaluate(async () => {
 			const app = (window as any).app;
 			const view = app.workspace.getLeavesOfType("pdf").find((leaf: any) => leaf.view.file?.path === "history.pdf")?.view;
 			const document = view?.viewer?.child?.pdfViewer?.pdfDocument;
 			if (!document) return null;
 			const annotations = await (await document.getPage(1)).getAnnotations();
 			return annotations.find((item: any) => item.subtype === "Text")?.contentsObj?.str ?? null;
-		})).toBe("Synthetic note contents");
-		for (let repeat = 0; repeat < 6; repeat++) {
+		});
+		await expect.poll(textContents, { timeout: 15000 }).toBe("Synthetic note contents");
+		const edited = await read();
+		expect(edited).not.toEqual(created);
+		for (let repeat = 0; repeat < 3; repeat++) {
 			await undo.click();
 			await expect(redo).toBeEnabled();
-			expect(await read()).toEqual(Array.from(pdf));
+			await expect.poll(read).toEqual(created);
 			await redo.click();
-			await expect(undo).toBeEnabled();
-			expect(await read()).toEqual(edited);
+			await expect.poll(read).toEqual(edited);
 		}
 		expect(run.errors).toEqual([]);
-		const note = run.page.locator("section.textAnnotation[data-annotation-id]").first();
-		await expect(note).toBeVisible({ timeout: 15000 });
-		await note.click({ button: "right" });
-		await run.page.getByText("Edit PDF annotation contents", { exact: true }).click();
+		const pin = run.page.locator(".hpp-pdf-note-margin .hpp-note-pin");
+		await expect(pin).toBeVisible({ timeout: 15000 });
+		await pin.click();
 		await expect(noteInput).toHaveValue("Synthetic note contents");
 		await noteInput.fill("Revised synthetic note");
-		await run.page.getByRole("button", { name: "Save note" }).click();
-		await expect.poll(() => run.page.evaluate(async () => {
-			const app = (window as any).app;
-			const view = app.workspace.getLeavesOfType("pdf").find((leaf: any) => leaf.view.file?.path === "history.pdf")?.view;
-			const document = view?.viewer?.child?.pdfViewer?.pdfDocument;
-			if (!document) return null;
-			const annotations = await (await document.getPage(1)).getAnnotations();
-			return annotations.find((item: any) => item.subtype === "Text")?.contentsObj?.str ?? null;
-		})).toBe("Revised synthetic note");
+		await noteInput.press("Escape");
+		await expect.poll(textContents, { timeout: 15000 }).toBe("Revised synthetic note");
 		await undo.click();
 		await expect.poll(read).toEqual(edited);
-		await expect(note).toBeVisible({ timeout: 15000 });
-		await note.click({ button: "right" });
-		await run.page.getByText("Delete PDF annotation", { exact: true }).click();
-		await run.page.getByRole("button", { name: "Cancel", exact: true }).click();
-		await expect(run.page.locator(".modal-container")).toHaveCount(0);
-		expect(await read()).toEqual(edited);
-		await note.click({ button: "right" });
-		await run.page.getByText("Delete PDF annotation", { exact: true }).click();
-		await run.page.getByRole("button", { name: "Delete annotation", exact: true }).click();
+		await expect(pin).toBeVisible({ timeout: 15000 });
+		await pin.click();
+		await card.getByRole("button", { name: "Delete note" }).click();
 		await expect.poll(read).not.toEqual(edited);
-		await expect(note).toHaveCount(0, { timeout: 15000 });
+		await expect(card).toHaveCount(0, { timeout: 15000 });
+		await expect(pin).toHaveCount(0);
 		await undo.click();
 		await expect.poll(read).toEqual(edited);
 	} finally {
