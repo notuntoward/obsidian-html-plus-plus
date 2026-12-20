@@ -111,6 +111,7 @@ import {
 } from "./native-notes";
 import { resolveNativeNote, resolveSubpathRange, setDocumentHighlight, targetHighlightColor, type NavigableNote, type NoteHighlightFlash } from "./navigation";
 import {
+	newNoteDraftToken,
 	NoteDraftRecoveryModal,
 	readNoteDrafts,
 	removeNoteDraft,
@@ -1852,7 +1853,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 		if (textarea) {
 			if (!this.noteEditors.has(textarea)) {
 				this.noteEditors.set(textarea, {
-					id, token: Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-"), persisted: null,
+					id, token: newNoteDraftToken(), persisted: null,
 				});
 			}
 			if (textarea.dataset.hppEditorBound !== "true") {

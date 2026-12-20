@@ -22,6 +22,8 @@ interface PageRect {
 interface SyntheticPdfOptions {
 	pageGeometry?: Partial<Record<number, { cropBox?: [number, number, number, number]; rotation?: number }>>;
 	outline?: { title: string; page: number; offset?: { left: number; top: number; zoom?: number }; child?: { title: string; page: number } };
+	/** Grey image XObjects drawn as [x, y, width, height] boxes, per page. */
+	images?: Partial<Record<number, [number, number, number, number][]>>;
 }
 
 /** Minimal PDF with Helvetica text and optional rectangles; `pages` is one array of lines per page. */
@@ -59,6 +61,10 @@ export function buildSyntheticPdf(pages: PageLine[][], annotations: Partial<Reco
 		fontEncoding = "/Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [128 /fi] >> /ToUnicode " + toUnicode + " 0 R";
 	}
 	const font = add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica " + fontEncoding + " >>");
+	const hasImages = Object.values(options.images ?? {}).some((boxes) => boxes?.length);
+	const image = hasImages
+		? add("<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 4 >>\nstream\n\x60\xa0\xa0\x60\nendstream")
+		: 0;
 	const pageIds = pages.map((lines, index) => {
 		const text = lines.map((line) => {
 			const radians = (line.rotation ?? 0) * Math.PI / 180;
@@ -68,8 +74,9 @@ export function buildSyntheticPdf(pages: PageLine[][], annotations: Partial<Reco
 			const pdfString = line.pdfString ?? line.text.replace(/[\\()]/g, "\\$&");
 			return `BT /F1 ${line.size} Tf ${matrix} ${line.x} ${line.y} Tm (${pdfString}) Tj ET`;
 		}).join("\n");
+		const images = (options.images?.[index + 1] ?? []).map(([x, y, width, height]) => `\nq ${width} 0 0 ${height} ${x} ${y} cm /Im1 Do Q`).join("");
 		// A page background makes the crop self-identifying even where no annotation covers it.
-		const content = (background ? `q ${background.join(" ")} rg 0 0 595 ${pageHeight} re f Q\n` : "") + text;
+		const content = (background ? `q ${background.join(" ")} rg 0 0 595 ${pageHeight} re f Q\n` : "") + text + images;
 		const contents = add(`<< /Length ${Buffer.byteLength(content, "latin1")} >>\nstream\n${content}\nendstream`);
 		const rects = annotations[index + 1] ?? [];
 		const annots = rects.length
@@ -90,7 +97,7 @@ export function buildSyntheticPdf(pages: PageLine[][], annotations: Partial<Reco
 		}
 		const crop = cropBox ? ` /CropBox [${cropBox.join(' ')}]` : '';
 		const rotate = rotation && rotation !== 0 ? ` /Rotate ${rotation}` : '';
-		return add(`<< /Type /Page /Parent ${pagesObj} 0 R /MediaBox [0 0 595 ${pageHeight}]${crop}${rotate} /Resources << /Font << /F1 ${font} 0 R >> >> /Contents ${contents} 0 R${annots} >>`);
+		return add(`<< /Type /Page /Parent ${pagesObj} 0 R /MediaBox [0 0 595 ${pageHeight}]${crop}${rotate} /Resources << /Font << /F1 ${font} 0 R >>${image ? ` /XObject << /Im1 ${image} 0 R >>` : ""} >> /Contents ${contents} 0 R${annots} >>`);
 	});
 	let outlineRoot: number | undefined;
 	if (options.outline) {

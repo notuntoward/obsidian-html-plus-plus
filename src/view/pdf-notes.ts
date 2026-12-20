@@ -1,7 +1,14 @@
-import { Menu, Notice } from "obsidian";
+import { Menu, Notice, type App } from "obsidian";
 import { getHighlightColor, HIGHLIGHT_PALETTE, type HighlightColorName } from "commons/color";
 import { relativeDirection } from "commons/geometry";
-import { findPdfTextBlock, findPdfTextBlocks, pdfTextBlockAnchor, type PdfTextBlock, type PdfTextRun } from "commons/pdf";
+import { writeClipboardItemsIn } from "commons/windows";
+import {
+	findPdfImageBlocks, findPdfTextBlock, findPdfTextBlocks, pdfTextBlockAnchor,
+	type PdfOperatorList, type PdfTextBlock, type PdfTextRun,
+} from "commons/pdf";
+import {
+	newNoteDraftToken, NoteDraftRecoveryModal, readNoteDrafts, removeNoteDraft, storeNoteDraft, type NoteDraft,
+} from "./note-draft-recovery";
 import type { PdfAnnotationRect, PdfNoteRecord, PdfNoteUpdate, PdfTextNoteCreateOptions } from "commons/pdf/direct-edit";
 import { addHighlightCategories } from "./highlight-actions";
 import { noteCardCss } from "./native-notes";
@@ -47,11 +54,17 @@ export interface PdfNotesViewer {
 }
 
 export interface PdfNotesDocument {
-	getPage(page: number): Promise<{ getTextContent(): Promise<{ items: unknown[] }> }>;
+	getPage(page: number): Promise<{
+		getTextContent(): Promise<{ items: unknown[] }>;
+		getOperatorList?(): Promise<PdfOperatorList>;
+	}>;
 }
 
 export interface PdfNotesHost {
+	app: App;
 	contentEl: HTMLElement;
+	/** The open PDF's vault path, for unsaved-draft recovery. */
+	filePath(): string | null;
 	editable(): boolean;
 	pdfDocument(): PdfNotesDocument | null;
 	viewer(): PdfNotesViewer | null;
@@ -85,6 +98,9 @@ interface ManagedNote {
 	saved: string;
 	/** Contents of a save still in flight, so blur and debounce do not write them twice. */
 	saving: string | null;
+	/** Recovery-storage key and the text stored under it, as HTML note editors keep them. */
+	token: string;
+	persisted: string | null;
 	/** The last /Open value this view wrote; reading it back is not an external change. */
 	writtenOpen?: boolean;
 	busy: number;
@@ -279,7 +295,7 @@ export class PdfNotesController {
 		this.clearPlacement();
 		this.stopToolbarDrag?.();
 		if (this.frame) this.win.cancelAnimationFrame(this.frame);
-		for (const note of this.notes.values()) this.flushSave(note);
+		this.flushDrafts();
 		for (const note of this.notes.values()) this.removeNote(note);
 		this.notes.clear();
 		this.resizeObserver.disconnect();
@@ -393,6 +409,7 @@ export class PdfNotesController {
 		if (note.busy) return;
 		if (note.textarea.value === note.saved && record.contents !== note.saved) note.textarea.value = record.contents;
 		note.saved = record.contents;
+		this.persistDraft(note);
 		note.color = colorName(record.color, note.color);
 		note.popupRect = record.popupRect ?? note.popupRect;
 		// Only an external change (undo, another annotator) moves a card the user has open or closed.
@@ -456,7 +473,7 @@ export class PdfNotesController {
 			color: colorName(record.color, fallbackColor),
 			open: record.open ?? !linked,
 			popupRect: record.popupRect ?? [0, 0, 0, 0],
-			pending, saved: record.contents, saving: null, busy: 0, timer: null,
+			pending, saved: record.contents, saving: null, token: newNoteDraftToken(), persisted: null, busy: 0, timer: null,
 			wrapper, panel, header, textarea, anchorBox, pin: null, stopGesture: () => undefined,
 		};
 		if (!record.popupRect) note.popupRect = defaultPdfNotePopupRect(this.anchorPdfRect(note), this.pageBox(note.page));
@@ -494,6 +511,7 @@ export class PdfNotesController {
 			void this.close(note);
 		});
 		textarea.addEventListener("input", () => {
+			this.persistDraft(note);
 			this.clearTimer(note);
 			note.timer = this.win.setTimeout(() => {
 				note.timer = null;
@@ -549,6 +567,7 @@ export class PdfNotesController {
 			const setting = this.host.flashSetting();
 			if (flash && note.linked && (setting === "highlight" || setting === "both")) this.flashAnchor(note);
 		} else if (note.pending && !note.textarea.value.trim()) {
+			this.discardDraft(note);
 			this.removeNote(note);
 			this.notes.delete(note.id);
 			this.layout();
@@ -594,6 +613,84 @@ export class PdfNotesController {
 		if (this.unsaved(note)) void this.saveContents(note, true);
 	}
 
+	// ── Unsaved drafts ─────────────────────────────────────────────
+
+	/** Mirrors HTML's draft storage: unsaved text is kept in local storage until a save matches it. */
+	private persistDraft(note: ManagedNote): void {
+		const path = this.host.filePath();
+		if (!path) return;
+		const text = note.textarea.value;
+		try {
+			if (text === note.saved || (note.pending && !text.trim())) {
+				if (note.persisted !== null) removeNoteDraft(this.host.app, note.token, note.persisted);
+				note.persisted = null;
+			} else {
+				storeNoteDraft(this.host.app, { token: note.token, path, noteId: note.id, text });
+				note.persisted = text;
+			}
+		} catch (error) {
+			new Notice("HTML++ could not preserve this note draft locally: " + String(error), 0);
+		}
+	}
+
+	private discardDraft(note: ManagedNote): void {
+		if (note.persisted === null) return;
+		try {
+			removeNoteDraft(this.host.app, note.token, note.persisted);
+		} catch (error) {
+			new Notice("HTML++ could not remove a saved note draft: " + String(error), 0);
+		}
+		note.persisted = null;
+	}
+
+	/** Saves every unsaved note as the view closes; drafts that cannot be saved open in the recovery dialog. */
+	private flushDrafts(): void {
+		const path = this.host.filePath();
+		const unsaved = Array.from(this.notes.values())
+			.filter((note) => note.textarea.value !== note.saved && !(note.pending && !note.textarea.value.trim()));
+		if (!unsaved.length) return;
+		const saves = unsaved.map((note) => {
+			this.clearTimer(note);
+			return this.unsaved(note) && this.host.editable() ? this.saveContents(note, true) : Promise.resolve(true);
+		});
+		void Promise.all(saves).then(() => this.queue).then(() => {
+			const failed: NoteDraft[] = unsaved.filter((note) => note.textarea.value !== note.saved)
+				.map((note) => ({ token: note.token, path: path ?? "", noteId: note.id, text: note.textarea.value }));
+			if (!failed.length || !path) return;
+			new Notice("HTML++ could not save note drafts; copy them from the recovery dialog.", 0);
+			new NoteDraftRecoveryModal(this.host.app, failed).open();
+		});
+	}
+
+	/** Restores a recovered draft into its note and saves it, as HTML's restoreUnsavedNoteDraft does. */
+	async restoreDraft(draft: NoteDraft): Promise<void> {
+		if (draft.path !== this.host.filePath()) throw new Error("The draft belongs to a different PDF.");
+		if (!this.host.editable()) throw new Error("Enable Direct PDF editing on desktop to restore this draft.");
+		await this.ready();
+		const note = this.notes.get(draft.noteId);
+		if (!note) throw new Error("The note no longer exists in this PDF.");
+		const stored = readNoteDrafts(this.host.app).find((entry) => entry.token === draft.token);
+		if (!stored && note.textarea.value === draft.text && note.saved === draft.text) return;
+		if (!stored || stored.path !== draft.path || stored.noteId !== draft.noteId || stored.text !== draft.text) {
+			throw new Error("The saved draft changed before it could be restored.");
+		}
+		if (note.saved === draft.text) {
+			removeNoteDraft(this.host.app, draft.token, draft.text);
+			return;
+		}
+		if (this.unsaved(note) && note.textarea.value !== draft.text) {
+			throw new Error("Another unsaved edit is already open in this note.");
+		}
+		this.clearTimer(note);
+		note.token = draft.token;
+		note.persisted = draft.text;
+		note.textarea.value = draft.text;
+		this.setOpen(note, true, false);
+		if (!await this.saveContents(note, true) || note.saved !== draft.text) {
+			throw new Error("The draft remains in the note editor and recovery storage because it could not be saved.");
+		}
+	}
+
 	private unsaved(note: ManagedNote): boolean {
 		return note.textarea.value !== note.saved && note.textarea.value !== note.saving;
 	}
@@ -628,7 +725,10 @@ export class PdfNotesController {
 		const run = this.queue.then(async () => {
 			try {
 				const result = await this.host.save(mutation, quiet);
-				if (result && note && contents !== undefined) note.saved = contents;
+				if (result && note && contents !== undefined) {
+					note.saved = contents;
+					this.persistDraft(note);
+				}
 				return !!result;
 			} catch (error) {
 				new Notice("HTML++ could not save the PDF note: " + String(error), 0);
@@ -646,12 +746,14 @@ export class PdfNotesController {
 	private async remove(note: ManagedNote): Promise<void> {
 		this.clearTimer(note);
 		if (note.pending) {
+			this.discardDraft(note);
 			this.removeNote(note);
 			this.notes.delete(note.id);
 			this.layout();
 			return;
 		}
 		if (await this.enqueue(note, { kind: "note-delete", id: note.id }, true)) {
+			this.discardDraft(note);
 			this.removeNote(note);
 			this.notes.delete(note.id);
 			this.refreshHideCss();
@@ -808,9 +910,14 @@ export class PdfNotesController {
 		if (!pdf) return null;
 		const key = this.documentKey;
 		// A document that is reloading can fail or return nothing; that page is read again on a later layout.
-		const promise = Promise.resolve().then(() => pdf.getPage(page)).then((proxy) => proxy.getTextContent())
-			.then((content) => findPdfTextBlocks(content.items.filter((item): item is PdfTextRun =>
-				typeof (item as PdfTextRun).str === "string" && Array.isArray((item as PdfTextRun).transform))))
+		const promise = Promise.resolve().then(() => pdf.getPage(page)).then(async (proxy) => {
+			const content = await proxy.getTextContent();
+			const text = findPdfTextBlocks(content.items.filter((item): item is PdfTextRun =>
+				typeof (item as PdfTextRun).str === "string" && Array.isArray((item as PdfTextRun).transform)));
+			// Images are optional anchors; a page whose operators cannot be read still offers its paragraphs.
+			const operators = await proxy.getOperatorList?.().catch(() => null);
+			return operators ? [...text, ...findPdfImageBlocks(operators)] : text;
+		})
 			.catch(() => null);
 		this.blocks.set(page, promise);
 		void promise.then((blocks) => {
@@ -853,6 +960,10 @@ export class PdfNotesController {
 		}
 		if (!this.scroller()) return;
 		this.ensureLayer();
+		for (const page of Array.from(this.host.contentEl.querySelectorAll<HTMLElement>(".page[data-page-number] canvas"))) {
+			const number = this.pageOfNode(page);
+			if (number) this.pageBlocks(number);
+		}
 		const theme = noteThemeOf(this.host.contentEl);
 		for (const note of this.notes.values()) {
 			this.refreshStyle(note);
@@ -933,7 +1044,7 @@ export class PdfNotesController {
 	}
 
 	private pinLabel(note: ManagedNote): string {
-		if (!note.linked) return notePinLabel({ kind: "paragraph" });
+		if (!note.linked) return notePinLabel({ kind: note.record.anchor?.startsWith("image:") ? "image" : "paragraph" });
 		const section = this.highlightSection(note.page, note.id);
 		return notePinLabel({ kind: "highlight", text: section?.textContent ?? "" });
 	}
@@ -1156,7 +1267,7 @@ export class PdfNotesController {
 		if (this.placement !== placement) return false;
 		if (!placement.candidates.length) {
 			this.clearPlacement();
-			new Notice("No visible paragraph or highlight can anchor a note.");
+			new Notice("No visible paragraph, text block or image can anchor a note.");
 			return false;
 		}
 		const current = moving ? placement.candidates.find((box) => {
@@ -1214,7 +1325,7 @@ export class PdfNotesController {
 	private addCandidate(placement: Placement, layer: HTMLElement, page: number, pdfRect: readonly number[], target: PlacementTarget): void {
 		const rect = this.pdfToLayer(page, pdfRect);
 		if (!rect) return;
-		const box = layer.createDiv({ cls: "hpp-pdf-note-candidate hpp-note-anchor-candidate", attr: { "aria-hidden": "true", "data-kind": target.kind } });
+		const box = layer.createDiv({ cls: "hpp-pdf-note-candidate hpp-note-anchor-candidate", attr: { "aria-hidden": "true", "data-kind": target.kind === "block" && target.block.kind === "image" ? "image" : target.kind } });
 		this.setBox(box, rect, rect.right - rect.left, rect.bottom - rect.top);
 		box.addEventListener("pointerdown", (event) => {
 			if (event.button !== 0) return;
@@ -1317,12 +1428,17 @@ export class PdfNotesController {
 		placement.placing = true;
 		const moving = placement.movingId ? this.notes.get(placement.movingId) : undefined;
 		this.clearPlacement();
+		await this.placeTarget(target, moving);
+	}
+
+	private async placeTarget(target: PlacementTarget, moving?: ManagedNote): Promise<void> {
 		if (target.kind === "highlight") {
 			if (!await this.openNote(target.page, target.id, { highlight: { text: target.text } })) {
 				new Notice("The selected highlight is no longer available.");
 			}
 			return;
 		}
+		const element = target.block.kind === "image" ? "image" : "paragraph";
 		const box2 = this.pageBox(target.page);
 		const anchor = pdfTextBlockAnchor(target.block);
 		const point = pdfNoteIconPoint(target.block.rect, box2);
@@ -1336,7 +1452,7 @@ export class PdfNotesController {
 			moving.popupRect = popupRect;
 			this.layout();
 			this.setOpen(moving, true, false);
-			new Notice("Note attached to the selected paragraph and saved.");
+			new Notice(`Note attached to the selected ${element} and saved.`);
 			return;
 		}
 		const color = this.host.noteColor();
@@ -1347,7 +1463,124 @@ export class PdfNotesController {
 		await this.loading;
 		const note = this.notes.get(result.id);
 		if (note) this.setOpen(note, true, false);
-		new Notice("Note added to the selected paragraph and saved.");
+		new Notice(`Note added to the selected ${element} and saved.`);
+	}
+
+	// ── Selection and image entry points ──────────────────────────
+
+	private pageOfNode(node: Node | null): number | null {
+		const element = node?.instanceOf(Element) ? node as Element : node?.parentElement;
+		const page = Number(element?.closest<HTMLElement>(".page[data-page-number]")?.dataset.pageNumber);
+		return Number.isInteger(page) && page > 0 ? page : null;
+	}
+
+	private clientToPdf(page: number, rect: { left: number; top: number; right: number; bottom: number }): PdfAnnotationRect | null {
+		const scroller = this.scroller();
+		if (!scroller) return null;
+		const box = scroller.getBoundingClientRect();
+		const x = (value: number): number => value - box.left - scroller.clientLeft + scroller.scrollLeft;
+		const y = (value: number): number => value - box.top - scroller.clientTop + scroller.scrollTop;
+		return this.layerToPdf(page, { left: x(rect.left), top: y(rect.top), right: x(rect.right), bottom: y(rect.bottom) });
+	}
+
+	private async loadBlocks(page: number): Promise<PdfTextBlock[]> {
+		const blocks = this.pageBlocks(page);
+		if (blocks) return blocks;
+		await this.blocks.get(page);
+		return this.pageBlocks(page) ?? [];
+	}
+
+	/** Finds the one paragraph that contains a text selection, as HTML's noteAnchorForRange does for elements. */
+	async blockForRange(range: Range): Promise<{ page: number; block: PdfTextBlock } | null> {
+		const page = this.pageOfNode(range.startContainer);
+		if (!page || page !== this.pageOfNode(range.endContainer)) return null;
+		const rects = Array.from(range.getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0)
+			.map((rect) => this.clientToPdf(page, rect)).filter((rect): rect is PdfAnnotationRect => !!rect);
+		if (!rects.length) return null;
+		const blocks = (await this.loadBlocks(page)).filter((block) => block.kind !== "image");
+		const tolerance = 2;
+		const block = blocks.find((candidate) => rects.every((rect) => {
+			const [cx, cy] = [(rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2];
+			const [l, b, r, t] = candidate.rect;
+			return cx >= l - tolerance && cx <= r + tolerance && cy >= b - tolerance && cy <= t + tolerance;
+		}));
+		return block ? { page, block } : null;
+	}
+
+	/** Adds a note to the paragraph that contains the selection; returns false with HTML's notice when none does. */
+	async addNoteForRange(range: Range): Promise<boolean> {
+		if (!this.host.editable()) {
+			new Notice("Enable Direct PDF editing on desktop to add a PDF note.");
+			return false;
+		}
+		const target = await this.blockForRange(range);
+		if (!target) {
+			new Notice("Select text within one visible paragraph or text block to anchor a note.");
+			return false;
+		}
+		this.clearPlacement();
+		await this.placeTarget({ kind: "block", page: target.page, block: target.block });
+		return true;
+	}
+
+	/** Returns the detected image under a viewport point; blocks come from the cache that layout warms for rendered pages. */
+	imageAt(clientX: number, clientY: number, element: Element | null): { page: number; block: PdfTextBlock } | null {
+		const page = this.pageOfNode(element);
+		if (!page) return null;
+		const point = this.clientToPdf(page, { left: clientX, top: clientY, right: clientX, bottom: clientY });
+		if (!point) return null;
+		const block = (this.pageBlocks(page) ?? []).find((candidate) => candidate.kind === "image" &&
+			point[0] >= candidate.rect[0] && point[0] <= candidate.rect[2] && point[1] >= candidate.rect[1] && point[1] <= candidate.rect[3]);
+		return block ? { page, block } : null;
+	}
+
+	async addNoteToBlock(page: number, block: PdfTextBlock): Promise<void> {
+		if (!this.host.editable()) {
+			new Notice("Enable Direct PDF editing on desktop to add a PDF note.");
+			return;
+		}
+		this.clearPlacement();
+		await this.placeTarget({ kind: "block", page, block });
+	}
+
+	/** Copies the rendered pixels of a detected image, as HTML's Copy image does for snapshot images. */
+	async copyImage(page: number, block: PdfTextBlock): Promise<void> {
+		try {
+			const view = this.pageView(page);
+			const canvas = view?.div.querySelector<HTMLCanvasElement>("canvas");
+			const layer = this.pdfToLayer(page, block.rect);
+			const origin = view && this.pageOrigin(view);
+			if (!view || !canvas || !layer || !origin) throw new Error("The image is not rendered.");
+			const win = this.win as Window & typeof globalThis;
+			if (!win.ClipboardItem) throw new Error("Image clipboard access is unavailable in this window.");
+			const canvasBox = canvas.getBoundingClientRect();
+			const pageBox = view.div.getBoundingClientRect();
+			const sx = canvas.width / canvasBox.width;
+			const sy = canvas.height / canvasBox.height;
+			const offsetX = canvasBox.left - pageBox.left;
+			const offsetY = canvasBox.top - pageBox.top;
+			const left = Math.max(0, Math.round((layer.left - origin.x - offsetX) * sx));
+			const top = Math.max(0, Math.round((layer.top - origin.y - offsetY) * sy));
+			const width = Math.min(canvas.width - left, Math.round((layer.right - layer.left) * sx));
+			const height = Math.min(canvas.height - top, Math.round((layer.bottom - layer.top) * sy));
+			if (width <= 0 || height <= 0) throw new Error("The image has no rendered pixels.");
+			const crop = this.doc.createElement("canvas");
+			crop.width = width;
+			crop.height = height;
+			const context = crop.getContext("2d");
+			if (!context) throw new Error("The image could not be rendered.");
+			context.drawImage(canvas, left, top, width, height, 0, 0, width, height);
+			const blob = await new Promise<Blob>((resolve, reject) => crop.toBlob((result) => {
+				if (result) resolve(result);
+				else reject(new Error("The image could not be encoded."));
+			}, "image/png"));
+			if (!await writeClipboardItemsIn(win, [new win.ClipboardItem({ "image/png": blob })])) {
+				throw new Error("Image clipboard access is unavailable in this window.");
+			}
+			new Notice("Image copied.");
+		} catch (error) {
+			new Notice("HTML++ could not copy the image: " + String(error));
+		}
 	}
 
 	private queueCreate(options: PdfTextNoteCreateOptions): Promise<{ id?: string } | null> {

@@ -208,6 +208,9 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 	private selectedPdfAnnotations = new WeakMap<WorkspaceLeaf, { file: TFile; page: number; id: string }>();
 	private dismissPdfHighlightActions?: () => void;
 	private pdfHighlightActionsLeaf?: WorkspaceLeaf;
+	private pdfHighlightActionsNote?: () => void;
+	/** Items added to Obsidian's native PDF context menu, keyed by the contextmenu event that opens it. */
+	private pdfMenuAdditions = new WeakMap<MouseEvent, (menu: Menu) => void>();
 	private pdfLinkOutputModeControls = new Set<(mode: PdfLinkOutputMode) => void>();
 	private pdfLinkFormatControls = new Set<(label: string) => void>();
 	private pdfLinkedMarksControls = new Set<(shown: boolean) => void>();
@@ -626,6 +629,30 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				this.activePdfRectangleModes.has(doc) || notes.placing ||
 				!(event.target instanceof win.Element)) return;
 			this.selectedPdfAnnotations.delete(leaf);
+			const selection = doc.getSelection();
+			const range = selection && !selection.isCollapsed && selection.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
+			const selectedText = !!range && !!(range.commonAncestorContainer instanceof win.Element
+				? range.commonAncestorContainer : range.commonAncestorContainer.parentElement)?.closest(".page[data-page-number]");
+			// Like HTML's selection menu, the native PDF selection menu gains "Add note to this paragraph".
+			const addSelectionItem = (): void => {
+				if (!selectedText || !range) return;
+				this.pdfMenuAdditions.set(event, (menu) => menu.addItem((item) => item
+					.setTitle("Add note to this paragraph").setIcon("sticky-note").setSection("selection")
+					.onClick(() => void notes.addNoteForRange(range))));
+			};
+			const annotationTarget = event.target.closest("section[data-annotation-id]");
+			const image = !selectedText && !annotationTarget ? notes.imageAt(event.clientX, event.clientY, event.target) : null;
+			if (image) {
+				event.preventDefault();
+				event.stopImmediatePropagation();
+				const menu = new Menu();
+				menu.addItem((item) => item.setTitle("Copy image").setIcon("image")
+					.onClick(() => void notes.copyImage(image.page, image.block)));
+				menu.addItem((item) => item.setTitle("Add note").setIcon("sticky-note")
+					.onClick(() => void notes.addNoteToBlock(image.page, image.block)));
+				menu.showAtPosition({ x: event.clientX, y: event.clientY }, doc);
+				return;
+			}
 			let note = event.target.closest<HTMLElement>("section.textAnnotation[data-annotation-id], section.squareAnnotation[data-annotation-id], section.highlightAnnotation[data-annotation-id]");
 			if (!note) {
 				const highlights = pdfNativeHighlightsAtPoint(event.target, event.clientX, event.clientY);
@@ -638,7 +665,10 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			const id = note?.dataset.annotationId;
 			const page = Number(note?.closest<HTMLElement>(".page[data-page-number]")?.dataset.pageNumber);
 			const file = view.file;
-			if (!note || !id || !file || !Number.isInteger(page) || page < 1) return;
+			if (!note || !id || !file || !Number.isInteger(page) || page < 1) {
+				addSelectionItem();
+				return;
+			}
 			this.selectedPdfAnnotations.set(leaf, { file, page, id });
 			if (notes.manages(id)) {
 				event.preventDefault();
@@ -646,7 +676,10 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				notes.showNoteMenu(id, event);
 				return;
 			}
-			if (isPdfPlusLoaded(this.app) || note.classList.contains("highlightAnnotation")) return;
+			if (isPdfPlusLoaded(this.app) || note.classList.contains("highlightAnnotation")) {
+				addSelectionItem();
+				return;
+			}
 			event.preventDefault();
 			event.stopImmediatePropagation();
 			const menu = new Menu();
@@ -777,7 +810,33 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			this.activePdfRectangleModes.set(doc, deactivate);
 		};
 
+		// N mirrors HTML's Add note shortcut: the selected highlight, then the selected paragraph, then placement.
+		const onNoteKey = (event: KeyboardEvent): void => {
+			if (event.key.toLowerCase() !== "n" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+				event.isComposing || event.defaultPrevented || notes.placing || selecting) return;
+			if (this.pdfLeafForDocument(doc) !== leaf) return;
+			const origin = event.composedPath()[0];
+			const target = origin instanceof win.Element ? origin : null;
+			if (target?.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])")) return;
+			if (target && !container.contains(target) && target !== doc.body) return;
+			event.preventDefault();
+			event.stopPropagation();
+			if (this.pdfHighlightActionsLeaf === leaf && this.pdfHighlightActionsNote) {
+				this.pdfHighlightActionsNote();
+				return;
+			}
+			const selection = doc.getSelection();
+			const range = selection && !selection.isCollapsed && selection.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
+			if (range && container.contains(range.commonAncestorContainer)) {
+				void notes.addNoteForRange(range);
+				return;
+			}
+			notes.toggleSelectedPlacement();
+		};
+		doc.addEventListener("keydown", onNoteKey, true);
+
 		return () => {
+			doc.removeEventListener("keydown", onNoteKey, true);
 			container.removeEventListener("contextmenu", outlineContextMenu, true);
 			container.removeEventListener("click", copyAnnotation, true);
 			container.removeEventListener("contextmenu", noteContextMenu, true);
@@ -1054,6 +1113,8 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		const win = doc.defaultView ?? activeWindow;
 		const currentPdf = () => leaf.view === view ? resolvePdfViewerForView(view) : null;
 		return new PdfNotesController({
+			app: this.app,
+			filePath: () => view.file?.path ?? null,
 			contentEl: view.contentEl,
 			editable: options.editable,
 			pdfDocument: () => (currentPdf()?.pdfDocument ?? null) as PdfNotesDocument | null,
@@ -1305,6 +1366,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			if (this.dismissPdfHighlightActions === close) {
 				this.dismissPdfHighlightActions = undefined;
 				this.pdfHighlightActionsLeaf = undefined;
+				this.pdfHighlightActionsNote = undefined;
 			}
 		};
 		const onScroll = () => {
@@ -1334,6 +1396,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		};
 		this.dismissPdfHighlightActions = close;
 		this.pdfHighlightActionsLeaf = leaf;
+		this.pdfHighlightActionsNote = actions.note;
 		doc.addEventListener("pointerdown", outside, true);
 		const observer = win && scroller ? new win.MutationObserver(schedulePosition) : undefined;
 		if (scroller) observer?.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ["style"] });
@@ -1507,6 +1570,19 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 	async onload(): Promise<void> {
 		this.register(() => { if (this.captureSession) void this.captureSession.cancel(); });
 		await this.loadSettings();
+		// Obsidian's PDF viewer builds its selection menu itself and fires no workspace menu event,
+		// so HTML++ appends its items when that menu is shown for a contextmenu event it recorded.
+		const nativeShowAtMouseEvent = Menu.prototype.showAtMouseEvent;
+		const additions = this.pdfMenuAdditions;
+		Menu.prototype.showAtMouseEvent = function (this: Menu, event: MouseEvent) {
+			const add = additions.get(event);
+			if (add) {
+				additions.delete(event);
+				add(this);
+			}
+			return nativeShowAtMouseEvent.call(this, event);
+		};
+		this.register(() => { Menu.prototype.showAtMouseEvent = nativeShowAtMouseEvent; });
 		this.register(() => {
 			for (const doc of new Set([...this.pdfSelectionSources.keys(), ...this.pdfSelectionRefreshTimers.keys()])) this.removePdfSelectionPalette(doc);
 		});
@@ -2150,9 +2226,15 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				const file = this.app.vault.getAbstractFileByPath(draft.path);
 				if (!(file instanceof TFile)) throw new Error("The snapshot file no longer exists.");
 				await openFileInLeaf(this.app, file, { newLeaf: "tab", reuseExisting: true });
-				const view = this.findHtmlView(draft.path);
-				if (!view) throw new Error("HTML++ could not open the snapshot view.");
-				await view.restoreUnsavedNoteDraft(draft);
+				if (file.extension.toLowerCase() === "pdf") {
+					const notes = await this.waitForPdfNotes(draft.path);
+					if (!notes) throw new Error("HTML++ could not open the PDF view.");
+					await notes.restoreDraft(draft);
+				} else {
+					const view = this.findHtmlView(draft.path);
+					if (!view) throw new Error("HTML++ could not open the snapshot view.");
+					await view.restoreUnsavedNoteDraft(draft);
+				}
 				restored++;
 				for (const duplicate of draftsForNote.slice(1)) {
 					try {
@@ -2171,6 +2253,17 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			new Notice(`Recovered and saved ${restored} unsaved note draft${restored === 1 ? "" : "s"}.`);
 		}
 		if (unresolved.length) new NoteDraftRecoveryModal(this.app, unresolved, false).open();
+	}
+
+	/** The PDF note controller is installed after the view loads, so recovery waits briefly for it. */
+	private async waitForPdfNotes(path: string): Promise<PdfNotesController | null> {
+		for (let attempt = 0; attempt < 50; attempt++) {
+			for (const [leaf, notes] of this.pdfNotes) {
+				if ((leaf.view as FileView | undefined)?.file?.path === path) return notes;
+			}
+			await new Promise<void>((resolve) => setTimeoutIn(activeWindow, resolve, 100));
+		}
+		return null;
 	}
 
 	private findHtmlView(path: string): HtmlPlusPlusView | undefined {

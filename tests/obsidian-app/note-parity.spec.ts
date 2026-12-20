@@ -29,7 +29,11 @@ interface Surface {
 	/** Opens a note on the highlight, if the format does not already store one. */
 	linkHighlightNote(): Promise<void>;
 	saved(text: string): Promise<boolean>;
+	/** Viewport box of the fixture image. */
+	imageBox(): Promise<Box>;
 }
+
+const IMAGE_RECT = [72, 300, 232, 400];
 
 type Box = { x: number; y: number; width: number; height: number };
 
@@ -151,6 +155,97 @@ async function observe(surface: Surface) {
 	return { toolbar, placement, card, pin: pinState, hover, pinMenu, reopened, linked };
 }
 
+async function select(locator: Locator): Promise<void> {
+	await locator.click();
+	await locator.evaluate((element) => {
+		const doc = element.ownerDocument;
+		const text = doc.createTreeWalker(element, NodeFilter.SHOW_TEXT).nextNode()!;
+		const range = doc.createRange();
+		range.setStart(text, 0);
+		range.setEnd(text, text.textContent!.length);
+		doc.getSelection()!.removeAllRanges();
+		doc.getSelection()!.addRange(range);
+	});
+}
+
+const drafts = (page: Page) => page.evaluate(() =>
+	((window as any).app.loadLocalStorage("html-plus-plus-note-drafts") ?? []) as { path: string; noteId: string; text: string }[]);
+
+/** The note entry points other than the toolbar: N, the selection and image menus, and unsaved-draft recovery. */
+async function observeEntryPoints(surface: Surface, path: string) {
+	const { page } = surface;
+
+	// N with nothing selected starts placement; Escape cancels it.
+	await surface.paragraph(FIRST).click();
+	await surface.paragraph(FIRST).evaluate((element) => element.ownerDocument.getSelection()!.removeAllRanges());
+	await page.keyboard.press("n");
+	await expect(surface.activeTarget).toHaveCount(1);
+	const nPlacement = { label: (await surface.targetLabel.textContent())?.trim() };
+	await page.keyboard.press("Escape");
+	await expect(surface.activeTarget).toHaveCount(0);
+
+	// N with text selected in a paragraph adds a note to that paragraph.
+	await select(surface.paragraph(FIRST));
+	await page.keyboard.press("n");
+	await expect(surface.textarea, "N on a selection opens a focused card").toBeFocused({ timeout: 12000 });
+	await page.keyboard.type("Selection note");
+	await expect(surface.textarea, "typing N inside a note card types the letter").toHaveValue("Selection note");
+	await page.keyboard.press("Escape");
+	await expect.poll(() => surface.saved("Selection note"), { timeout: 15000 }).toBe(true);
+
+	// The selection context menu offers "Add note to this paragraph".
+	await select(surface.paragraph(SECOND));
+	await surface.paragraph(SECOND).click({ button: "right", position: { x: 20, y: (await box(surface.paragraph(SECOND))).height / 2 } });
+	const selectionMenu = page.locator(".menu:visible");
+	await expect(selectionMenu).toBeVisible();
+	const offersSelectionNote = await selectionMenu.locator(".menu-item-title", { hasText: "Add note to this paragraph" }).count();
+	await selectionMenu.locator(".menu-item", { hasText: "Add note to this paragraph" }).click();
+	await expect(surface.textarea, "the selection menu opens a focused card").toBeFocused({ timeout: 12000 });
+	await page.keyboard.type("Menu note");
+	await page.keyboard.press("Escape");
+	await expect.poll(() => surface.saved("Menu note"), { timeout: 15000 }).toBe(true);
+
+	// Right-clicking an image offers Copy image and Add note; typing keeps a draft until the save matches it.
+	const image = await surface.imageBox();
+	const imageMenu = page.locator(".menu:visible");
+	await expect.poll(async () => {
+		await page.mouse.click(image.x + image.width / 2, image.y + image.height / 2, { button: "right" });
+		const found = await imageMenu.locator(".menu-item-title", { hasText: "Copy image" }).count();
+		if (!found) await page.keyboard.press("Escape");
+		return found;
+	}, { timeout: 15000 }).toBe(1);
+	const imageItems = await imageMenu.locator(".menu-item-title").allTextContents();
+	await imageMenu.locator(".menu-item", { hasText: "Add note" }).click();
+	await expect(surface.textarea, "the image menu opens a focused card").toBeFocused({ timeout: 12000 });
+	await page.keyboard.type("Image note");
+	const draftWhileTyping = (await drafts(page)).some((draft) => draft.path === path && draft.text === "Image note");
+	await page.keyboard.press("Escape");
+	await expect.poll(() => surface.saved("Image note"), { timeout: 15000 }).toBe(true);
+	await expect.poll(async () => (await drafts(page)).length, { timeout: 15000 }).toBe(0);
+	const imagePin = surface.pins.and(page.locator('[aria-label="Image note"]'));
+	await expect(imagePin).toHaveCount(1);
+	const imagePinBox = await box(imagePin);
+
+	// A stored draft is restored into its note and saved by the recovery command.
+	const noteId = await imagePin.getAttribute("data-note-id");
+	await page.evaluate(({ path, noteId, id }) => {
+		const app = (window as any).app;
+		app.saveLocalStorage("html-plus-plus-note-drafts", [{ token: "parity-draft", path, noteId, text: "Recovered draft" }]);
+		return app.commands.executeCommandById(`${id}:recover-note-drafts`);
+	}, { path, noteId, id: PLUGIN_ID });
+	await expect.poll(() => surface.saved("Recovered draft"), { timeout: 20000 }).toBe(true);
+	await expect.poll(async () => (await drafts(page)).length, { timeout: 15000 }).toBe(0);
+	await page.keyboard.press("Escape");
+
+	return {
+		nPlacement,
+		offersSelectionNote,
+		imageItems,
+		draftWhileTyping,
+		imagePin: { rightOfImage: imagePinBox.x >= image.x + image.width - 1, levelWithImage: Math.abs(imagePinBox.y - image.y) <= 12 },
+	};
+}
+
 async function open(run: ObsidianRun, path: string, data: string | number[]): Promise<void> {
 	await run.page.evaluate(async ({ path, data, id }) => {
 		const app = (window as any).app;
@@ -163,7 +258,7 @@ async function open(run: ObsidianRun, path: string, data: string | number[]): Pr
 	}, { path, data, id: PLUGIN_ID });
 }
 
-function htmlSurface(run: ObsidianRun): Surface {
+function htmlSurface(run: ObsidianRun, path = "Parity.html"): Surface {
 	const { page } = run;
 	const view = page.locator(".workspace-leaf.mod-active .hpp-view");
 	const frame: FrameLocator = view.frameLocator(".hpp-frame:not(.hpp-frame-pending)");
@@ -187,14 +282,15 @@ function htmlSurface(run: ObsidianRun): Surface {
 			await page.keyboard.press("Escape");
 			await expect(textarea).toBeHidden();
 		},
-		saved: (text) => page.evaluate(async (text) => {
+		saved: (text) => page.evaluate(async ({ text, path }) => {
 			const app = (window as any).app;
-			return (await app.vault.read(app.vault.getFileByPath("Parity.html"))).includes(text);
-		}, text),
+			return (await app.vault.read(app.vault.getFileByPath(path))).includes(text);
+		}, { text, path }),
+		imageBox: () => box(frame.locator("img")),
 	};
 }
 
-function pdfSurface(run: ObsidianRun): Surface {
+function pdfSurface(run: ObsidianRun, path = "Parity.pdf"): Surface {
 	const { page } = run;
 	const leaf = page.locator(".workspace-leaf.mod-active");
 	return {
@@ -209,14 +305,25 @@ function pdfSurface(run: ObsidianRun): Surface {
 		pins: leaf.locator(".hpp-pdf-note-margin .hpp-note-pin:visible"),
 		// The PDF fixture already stores this note on its highlight, collapsed, as another annotator would.
 		async linkHighlightNote() {},
-		saved: (text) => page.evaluate(async (text) => {
+		saved: (text) => page.evaluate(async ({ text, path }) => {
 			const app = (window as any).app;
-			const view = app.workspace.getLeavesOfType("pdf").find((item: any) => item.view.file?.path === "Parity.pdf")?.view;
+			const view = app.workspace.getLeavesOfType("pdf").find((item: any) => item.view.file?.path === path)?.view;
 			const pdf = view?.viewer?.child?.pdfViewer?.pdfDocument;
 			if (!pdf) return false;
 			const annotations = await (await pdf.getPage(1)).getAnnotations();
 			return annotations.some((item: any) => item.contentsObj?.str === text);
-		}, text),
+		}, { text, path }),
+		imageBox: () => page.evaluate(({ path, rect }) => {
+			const app = (window as any).app;
+			const view = app.workspace.getLeavesOfType("pdf").find((item: any) => item.view.file?.path === path)?.view;
+			const wrapper = view.viewer.child.pdfViewer;
+			const pageView = (wrapper.pdfViewer ?? wrapper).getPageView(0);
+			const [x1, y1, x2, y2] = pageView.viewport.convertToViewportRectangle(rect);
+			const div = pageView.div.getBoundingClientRect();
+			const left = div.left + pageView.div.clientLeft;
+			const top = div.top + pageView.div.clientTop;
+			return { x: left + Math.min(x1, x2), y: top + Math.min(y1, y2), width: Math.abs(x2 - x1), height: Math.abs(y2 - y1) };
+		}, { path, rect: IMAGE_RECT }),
 	};
 }
 
@@ -250,6 +357,38 @@ test("PDF notes match HTML notes in appearance and behavior", async ({}, testInf
 		await expect(pdf.pins, "a stored highlight note starts as a margin pin").toHaveCount(1, { timeout: 15000 });
 		const pdfObservation = await observe(pdf);
 		await run.page.screenshot({ path: testInfo.outputPath("pdf-notes.png") });
+
+		expect(pdfObservation).toEqual(htmlObservation);
+		expect(run.errors).toEqual([]);
+	} finally {
+		await run.close();
+	}
+});
+
+test("PDF note shortcuts, menus, image notes and draft recovery match HTML", async ({}, testInfo) => {
+	const bytes = buildSyntheticPdf([[
+		{ text: FIRST, x: 72, y: 700, size: 14 },
+		{ text: SECOND, x: 72, y: 620, size: 14 },
+	]], {}, undefined, 842, { images: { 1: [[IMAGE_RECT[0], IMAGE_RECT[1], IMAGE_RECT[2] - IMAGE_RECT[0], IMAGE_RECT[3] - IMAGE_RECT[1]]] } });
+	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+	test.setTimeout(240000);
+	const run = await launchObsidian();
+	run.page.setDefaultTimeout(15000);
+	try {
+		await open(run, "Entry.html", `<!doctype html><html><head><style>
+			body { margin: 32px; font: 16px/1.5 Arial, sans-serif; background: white; }
+			p { margin: 0 0 48px; } img { display: block; width: 160px; height: 100px; }
+		</style></head><body><p>${FIRST}</p><p>${SECOND}</p><img alt="" src="data:image/png;base64,${png}"></body></html>`);
+		const html = htmlSurface(run, "Entry.html");
+		await expect(html.paragraph(SECOND)).toBeVisible();
+		const htmlObservation = await observeEntryPoints(html, "Entry.html");
+		await run.page.screenshot({ path: testInfo.outputPath("html-entry-points.png") });
+
+		await open(run, "Entry.pdf", Array.from(bytes));
+		const pdf = pdfSurface(run, "Entry.pdf");
+		await expect(pdf.paragraph(SECOND)).toBeVisible({ timeout: 15000 });
+		const pdfObservation = await observeEntryPoints(pdf, "Entry.pdf");
+		await run.page.screenshot({ path: testInfo.outputPath("pdf-entry-points.png") });
 
 		expect(pdfObservation).toEqual(htmlObservation);
 		expect(run.errors).toEqual([]);

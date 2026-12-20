@@ -17,6 +17,11 @@ function isNoteDraft(item: unknown): item is NoteDraft {
 		"text" in item && typeof item.text === "string";
 }
 
+/** A recovery-storage key for one note editor session. */
+export function newNoteDraftToken(): string {
+	return Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+}
+
 export function readNoteDrafts(app: App): NoteDraft[] {
 	const stored: unknown = app.loadLocalStorage(STORAGE_KEY);
 	if (stored === null) return [];
