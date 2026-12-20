@@ -2020,6 +2020,11 @@ export class HtmlPlusPlusView extends EditableFileView {
 		}
 	}
 
+	/** Saves pending note edits before the app quits, so a debounced autosave is not lost. */
+	public flushNotesBeforeQuit(): Promise<void> {
+		return this.flushNoteDrafts();
+	}
+
 	private flushNoteDrafts(): Promise<void> {
 		if (this.closingDrafts) return this.closingDrafts;
 		this.closingDrafts = this.flushTrackedNoteDrafts().then(

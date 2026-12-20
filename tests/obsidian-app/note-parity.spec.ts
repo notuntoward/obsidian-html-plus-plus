@@ -246,6 +246,29 @@ async function observeEntryPoints(surface: Surface, path: string) {
 	};
 }
 
+/** Types into a new note and quits before the debounced autosave runs; Obsidian awaits quit tasks before exiting. */
+async function observeQuit(surface: Surface, path: string) {
+	const { page } = surface;
+	await select(surface.paragraph(FIRST));
+	await page.keyboard.press("n");
+	await expect(surface.textarea).toBeFocused({ timeout: 12000 });
+	await page.keyboard.type("Quit note");
+	const tasks = await page.evaluate(async () => {
+		const pending: (() => Promise<unknown>)[] = [];
+		(window as any).app.workspace.trigger("quit", {
+			add: (callback: () => Promise<unknown>) => pending.push(callback),
+			addPromise: (promise: Promise<unknown>) => pending.push(() => promise),
+		});
+		await Promise.all(pending.map((callback) => callback()));
+		return pending.length;
+	});
+	return {
+		awaitedQuitTasks: tasks > 0,
+		savedBeforeExit: await surface.saved("Quit note"),
+		draftsLeft: (await drafts(page)).filter((draft) => draft.path === path).length,
+	};
+}
+
 async function open(run: ObsidianRun, path: string, data: string | number[]): Promise<void> {
 	await run.page.evaluate(async ({ path, data, id }) => {
 		const app = (window as any).app;
@@ -391,6 +414,30 @@ test("PDF note shortcuts, menus, image notes and draft recovery match HTML", asy
 		await run.page.screenshot({ path: testInfo.outputPath("pdf-entry-points.png") });
 
 		expect(pdfObservation).toEqual(htmlObservation);
+		expect(run.errors).toEqual([]);
+	} finally {
+		await run.close();
+	}
+});
+
+test("quitting saves pending HTML and PDF note edits instead of leaving drafts", async () => {
+	const bytes = buildSyntheticPdf([[
+		{ text: FIRST, x: 72, y: 700, size: 14 },
+		{ text: SECOND, x: 72, y: 620, size: 14 },
+	]]);
+	test.setTimeout(180000);
+	const run = await launchObsidian();
+	run.page.setDefaultTimeout(15000);
+	try {
+		await open(run, "Quit.html", `<!doctype html><html><body><p>${FIRST}</p><p>${SECOND}</p></body></html>`);
+		const html = htmlSurface(run, "Quit.html");
+		await expect(html.paragraph(SECOND)).toBeVisible();
+		expect(await observeQuit(html, "Quit.html")).toEqual({ awaitedQuitTasks: true, savedBeforeExit: true, draftsLeft: 0 });
+
+		await open(run, "Quit.pdf", Array.from(bytes));
+		const pdf = pdfSurface(run, "Quit.pdf");
+		await expect(pdf.paragraph(SECOND)).toBeVisible({ timeout: 15000 });
+		expect(await observeQuit(pdf, "Quit.pdf")).toEqual({ awaitedQuitTasks: true, savedBeforeExit: true, draftsLeft: 0 });
 		expect(run.errors).toEqual([]);
 	} finally {
 		await run.close();

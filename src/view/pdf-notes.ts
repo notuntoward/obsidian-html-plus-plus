@@ -295,7 +295,7 @@ export class PdfNotesController {
 		this.clearPlacement();
 		this.stopToolbarDrag?.();
 		if (this.frame) this.win.cancelAnimationFrame(this.frame);
-		this.flushDrafts();
+		void this.flushDrafts();
 		for (const note of this.notes.values()) this.removeNote(note);
 		this.notes.clear();
 		this.resizeObserver.disconnect();
@@ -643,17 +643,17 @@ export class PdfNotesController {
 		note.persisted = null;
 	}
 
-	/** Saves every unsaved note as the view closes; drafts that cannot be saved open in the recovery dialog. */
-	private flushDrafts(): void {
+	/** Saves every unsaved note as the view closes or the app quits; drafts that cannot be saved open in the recovery dialog. */
+	flushDrafts(): Promise<void> {
 		const path = this.host.filePath();
 		const unsaved = Array.from(this.notes.values())
 			.filter((note) => note.textarea.value !== note.saved && !(note.pending && !note.textarea.value.trim()));
-		if (!unsaved.length) return;
+		if (!unsaved.length) return this.queue.then(() => undefined);
 		const saves = unsaved.map((note) => {
 			this.clearTimer(note);
 			return this.unsaved(note) && this.host.editable() ? this.saveContents(note, true) : Promise.resolve(true);
 		});
-		void Promise.all(saves).then(() => this.queue).then(() => {
+		return Promise.all(saves).then(() => this.queue).then(() => {
 			const failed: NoteDraft[] = unsaved.filter((note) => note.textarea.value !== note.saved)
 				.map((note) => ({ token: note.token, path: path ?? "", noteId: note.id, text: note.textarea.value }));
 			if (!failed.length || !path) return;

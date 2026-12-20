@@ -1604,12 +1604,17 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		});
 		this.refreshPdfRectangleActions();
 		try {
-			if (readNoteDrafts(this.app).length) {
-				new Notice("HTML++ has unsaved note drafts. Use Recover unsaved note drafts to restore them to their notes.", 0);
-			}
+			const drafts = readNoteDrafts(this.app);
+			if (drafts.length) this.showUnsavedDraftsNotice(drafts);
 		} catch (error) {
 			new Notice("HTML++ could not read saved note drafts: " + String(error), 0);
 		}
+		this.registerEvent(this.app.workspace.on("quit", (tasks) => {
+			for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
+				if (leaf.view instanceof HtmlPlusPlusView) tasks.add(() => (leaf.view as HtmlPlusPlusView).flushNotesBeforeQuit());
+			}
+			for (const notes of this.pdfNotes.values()) tasks.add(() => notes.flushDrafts());
+		}));
 		this.registerView(VIEW_TYPE, (leaf) => new HtmlPlusPlusView(leaf, this));
 		onEachDocument(this, "keydown", (event) => {
 			const view = this.app.workspace.getActiveViewOfType(HtmlPlusPlusView);
@@ -1904,17 +1909,10 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		});
 		this.register(registerHighlightLinkRouting(this.app, {
 			enabled: () => this.settings.openHighlightsInLeftGroup,
-			matches: (file, subpath) => {
+			matches: (file) => {
 				const extension = file.extension.toLowerCase();
-				if (extension === "pdf") {
-					const target = parsePdfSubpath(subpath);
-					return Boolean(target.selection || target.annotation || target.rect);
-				}
-				if ((extension === "html" || extension === "htm") && getRegisteredViewType(this.app, extension) === VIEW_TYPE) {
-					const target = parseAnnotationSubpath(subpath);
-					return target?.type === "highlight" || target?.type === "quote";
-				}
-				return false;
+				if (extension === "pdf") return true;
+				return (extension === "html" || extension === "htm") && getRegisteredViewType(this.app, extension) === VIEW_TYPE;
 			},
 			defer: (file) => file.extension.toLowerCase() === "pdf" && isPdfPlusLoaded(this.app),
 		}));
@@ -2195,6 +2193,19 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		});
 	}
 
+	/** Names the files with unsaved drafts at startup and offers recovery in place. */
+	private showUnsavedDraftsNotice(drafts: NoteDraft[]): void {
+		const paths = [...new Set(drafts.map((draft) => draft.path))];
+		const names = paths.map((path) => path.split("/").pop() ?? path);
+		const fragment = activeDocument.createDocumentFragment();
+		fragment.createSpan({
+			text: `HTML++ has ${drafts.length === 1 ? "an unsaved note draft" : `${drafts.length} unsaved note drafts`} for ${names.join(", ")}. `,
+		});
+		const recover = fragment.createEl("button", { text: "Recover", cls: "mod-cta" });
+		recover.addEventListener("click", () => void this.recoverNoteDrafts());
+		new Notice(fragment, 0);
+	}
+
 	private async recoverNoteDrafts(): Promise<void> {
 		let drafts: NoteDraft[];
 		try {
@@ -2336,8 +2347,8 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 				heading: "Notes and highlights",
 				items: [
 					{
-						name: "Open linked highlights to the left",
-						desc: "Open HTML and PDF highlights from notes in a tab group to the left, reusing an open file tab, even when PDF++ is installed.",
+						name: "Open linked PDF and HTML files to the left",
+						desc: "Open every PDF and HTML link from a note, with or without a highlight, in a tab group to the left, reusing an open file tab, even when PDF++ is installed.",
 						control: { type: "toggle", key: "openHighlightsInLeftGroup" },
 					},
 					{
