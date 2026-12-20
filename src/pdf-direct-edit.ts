@@ -369,7 +369,7 @@ async function savePdfDirectEdit(
 		const reason = {
 			encrypted: "encrypted",
 			signed: "signed",
-			forms: "form/XFA",
+			forms: "XFA form",
 			damaged: "damaged or unsupported",
 		}[preflight.reason ?? "damaged"];
 		return { kind: "failed", error: `HTML++ refused this ${reason} PDF.` };

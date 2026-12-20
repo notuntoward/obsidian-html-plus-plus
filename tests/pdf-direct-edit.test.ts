@@ -403,7 +403,7 @@ describe("PDF staged history", () => {
 
 	it.each([
 		["encrypted", "encrypted"], ["signed", "signed"],
-		["forms", "form/XFA"], ["damaged", "damaged or unsupported"],
+		["forms", "XFA form"], ["damaged", "damaged or unsupported"],
 	] as const)("refuses %s PDFs without writing or recording history", async (reason, label) => {
 		const { root, fullPath, file, app, win } = await fixture();
 		vi.mocked(writer.preflightPdfDirectEdit).mockResolvedValueOnce({ ok: false, reason });
