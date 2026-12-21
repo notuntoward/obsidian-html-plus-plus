@@ -1,4 +1,4 @@
-import { setIcon, setTooltip, type IconName, type Menu } from "obsidian";
+import { Menu, setIcon, setTooltip, type IconName } from "obsidian";
 import { getHighlightColor, getHighlightTextColor, type HighlightColorName } from "commons/color";
 import type { Direction } from "commons/geometry";
 
@@ -46,6 +46,109 @@ export function layoutNotePins(tops: readonly number[], frameHeight: number): { 
 		return position;
 	});
 	return { positions, height, scrollable: height > frameHeight };
+}
+
+type VerticalDirection = "above" | "below";
+interface PinPosition { top: number; direction: Direction | null }
+
+export function groupNotePins(items: readonly PinPosition[], frameHeight: number) {
+	const capacity = Math.floor(frameHeight / NOTE_PIN_SLOT);
+	const cap = Math.floor(capacity / 3);
+	const ordered = items.map((item, index) => ({ ...item, index })).sort((a, b) => a.top - b.top);
+	const above = ordered.filter((item) => item.direction === "above");
+	const below = ordered.filter((item) => item.direction === "below");
+	const total = above.length + below.length;
+	const current = items.length - total;
+	const hidden = new Set<number>();
+	if (total && cap > 0 && (above.length > cap || below.length > cap || items.length > capacity)) {
+		const controls = Number(above.length > 0) + Number(below.length > 0);
+		// Reserve group controls, then scale both populations together to preserve their proportions under the caps.
+		const budget = Math.max(0, Math.min(
+			capacity - current - controls,
+			Math.floor((cap - 1) * total / Math.max(above.length, below.length)),
+		));
+		const shares = [above.length, below.length].map((count) => budget * count / total);
+		const counts = shares.map(Math.floor);
+		if (counts[0] + counts[1] < budget) counts[shares[0] - counts[0] >= shares[1] - counts[1] ? 0 : 1]++;
+		above.slice(0, above.length - counts[0]).forEach((item) => hidden.add(item.index));
+		below.slice(counts[1]).forEach((item) => hidden.add(item.index));
+	}
+	const slots: { top: number; indices: number[]; direction?: VerticalDirection }[] = [];
+	const group = (direction: VerticalDirection, candidates: typeof above, top: number): void => {
+		const indices = candidates.filter((item) => hidden.has(item.index)).map((item) => item.index);
+		if (indices.length) slots.push({ top, indices, direction });
+	};
+	group("above", above, 0);
+	for (const item of ordered) if (!hidden.has(item.index)) slots.push({ top: item.top, indices: [item.index] });
+	group("below", below, frameHeight);
+	const layout = layoutNotePins(slots.map((slot) => slot.top), frameHeight);
+	const positions: (number | null)[] = items.map(() => null);
+	const groups: { direction: VerticalDirection; indices: number[]; top: number }[] = [];
+	slots.forEach((slot, index) => {
+		const top = layout.positions[index];
+		if (slot.direction) groups.push({ direction: slot.direction, indices: slot.indices, top });
+		else positions[slot.indices[0]] = top;
+	});
+	return { positions, groups, scrollable: layout.scrollable };
+}
+
+export interface NotePinLayoutItem extends PinPosition {
+	pin: HTMLButtonElement;
+	kind: NotePinAnchor["kind"];
+	label: string;
+}
+
+export function placeGroupedNotePins(margin: HTMLElement, items: readonly NotePinLayoutItem[], frameHeight: number): void {
+	const layout = groupNotePins(items, frameHeight);
+	margin.classList.toggle("hpp-note-margin-scrollable", layout.scrollable);
+	items.forEach((item, index) => {
+		const top = layout.positions[index];
+		item.pin.hidden = top === null;
+		if (top !== null) placeNotePin(item.pin, top);
+	});
+	for (const control of margin.querySelectorAll<HTMLElement>(".hpp-note-pin-group")) {
+		if (!layout.groups.some((group) => group.direction === control.dataset.direction)) control.remove();
+	}
+	for (const group of layout.groups) {
+		let control = margin.querySelector<HTMLButtonElement>(`.hpp-note-pin-group[data-direction="${group.direction}"]`);
+		if (!control) control = margin.createEl("button", {
+			cls: "hpp-note-pin hpp-note-pin-group",
+			attr: { type: "button", "data-direction": group.direction },
+		});
+		const members = group.indices.map((index) => items[index]);
+		const kind = members.every((member) => member.kind === members[0].kind) ? members[0].kind : "group";
+		setNotePinIcon(control, group.direction, kind);
+		let count = control.querySelector<HTMLElement>(".hpp-note-pin-count");
+		if (!count) count = control.createSpan({ cls: "hpp-note-pin-count", attr: { "aria-hidden": "true" } });
+		const text = members.length > 1 ? members.length > 99 ? "99+" : String(members.length) : "";
+		if (count.textContent !== text) count.textContent = text;
+		control.dataset.count = String(members.length);
+		const label = `${members.length} ${members.length === 1 ? "note" : "notes"} ${group.direction}`;
+		control.setAttribute("aria-label", label);
+		setTooltip(control, label, { placement: "left", delay: 0 });
+		placeNotePin(control, group.top);
+		control.onclick = () => {
+			if (members.length === 1) { members[0].pin.click(); return; }
+			const menu = new Menu();
+			for (const member of members) menu.addItem((item) => item.setTitle(member.label)
+				.setIcon(member.pin.dataset.icon ?? "sticky-note").onClick(() => member.pin.click()));
+			const rect = control.getBoundingClientRect();
+			menu.showAtPosition({ x: rect.left, y: rect.bottom }, control.ownerDocument);
+		};
+	}
+}
+
+export function fitNoteMargin(margin: HTMLElement, view: DOMRect): number {
+	const bounds = margin.getBoundingClientRect();
+	const statusBar = margin.ownerDocument.querySelector<HTMLElement>(".status-bar");
+	const overlay = statusBar?.getBoundingClientRect();
+	const clipped = overlay && overlay.width > 0 && overlay.height > 0 &&
+		overlay.left < bounds.right && overlay.right > bounds.left &&
+		overlay.top < view.bottom && overlay.bottom >= view.bottom - NOTE_PIN_HEIGHT;
+	const height = clipped ? Math.max(0, overlay.top - view.top) : view.height;
+	const maxHeight = clipped ? `${Math.floor(height)}px` : "";
+	if (margin.style.maxHeight !== maxHeight) margin.style.maxHeight = maxHeight;
+	return height;
 }
 
 export interface NotePinCallbacks {
@@ -100,19 +203,29 @@ export function placeNotePin(pin: HTMLElement, top: number): void {
 	if (pin.style.getPropertyValue("--hpp-note-pin-top") !== value) pin.style.setProperty("--hpp-note-pin-top", value);
 }
 
-export function setNotePinIcon(pin: HTMLElement, direction: Direction | null, linked: boolean): void {
+export function setNotePinIcon(pin: HTMLElement, direction: Direction | null, kind: NotePinAnchor["kind"] | "group"): void {
 	const icons: Record<Direction, IconName> = {
 		above: "arrow-up", below: "arrow-down", left: "arrow-left", right: "arrow-right",
 	};
-	const icon = direction ? icons[direction] : linked ? "highlighter" : "sticky-note";
+	const linked = kind === "highlight";
+	const icon = { highlight: "highlighter", image: "image", paragraph: "sticky-note", group: "layers" }[kind];
 	const attribute = linked ? "data-hpp-linked-highlight-direction" : "data-hpp-note-anchor-direction";
 	const other = linked ? "data-hpp-note-anchor-direction" : "data-hpp-linked-highlight-direction";
-	if (pin.getAttribute(attribute) === direction && !pin.hasAttribute(other) && pin.dataset.icon === icon) return;
 	if (direction) pin.setAttribute(attribute, direction);
 	else pin.removeAttribute(attribute);
 	pin.removeAttribute(other);
-	setIcon(pin, icon);
-	pin.dataset.icon = icon;
+	pin.classList.toggle("hpp-note-pin-offscreen", !!direction);
+	if (pin.dataset.icon !== icon) {
+		setIcon(pin, icon);
+		pin.dataset.icon = icon;
+	}
+	let badge = pin.querySelector<HTMLElement>(".hpp-note-pin-direction");
+	if (!direction) { badge?.remove(); return; }
+	if (!badge) badge = pin.createSpan({ cls: "hpp-note-pin-direction", attr: { "aria-hidden": "true" } });
+	if (badge.dataset.icon !== icons[direction]) {
+		setIcon(badge, icons[direction]);
+		badge.dataset.icon = icons[direction];
+	}
 }
 
 export const NOTE_PIN_FOCUS_CSS =
@@ -469,8 +582,8 @@ export function notePlacementKey(event: KeyboardEvent): NotePlacementKey | null 
 export interface ToolbarNoteDragOptions<T> {
 	/** Where the drag preview icon is created. */
 	owner: HTMLElement;
-	/** Starts placement; returns false when no anchors are available. */
-	start(): boolean;
+	/** Starts placement; returns false when no anchors are available. May wait for async anchor geometry. */
+	start(): boolean | Promise<boolean>;
 	active(): boolean;
 	placing(): boolean;
 	targetAt(event: PointerEvent): T | null;
@@ -481,7 +594,10 @@ export interface ToolbarNoteDragOptions<T> {
 
 /** Drag the toolbar note icon onto an anchor; a plain click keeps its normal action. Returns a cancel. */
 export function installToolbarNoteDrag<T>(button: HTMLElement, options: ToolbarNoteDragOptions<T>): () => void {
-	let drag: { pointerId: number; x: number; y: number; started: boolean } | null = null;
+	let drag: {
+		pointerId: number; x: number; y: number; started: boolean;
+		pending: Promise<boolean> | null; dropping: boolean;
+	} | null = null;
 	let preview: HTMLDivElement | null = null;
 	let suppressClick = false;
 	const finish = (cancel: boolean): void => {
@@ -495,7 +611,7 @@ export function installToolbarNoteDrag<T>(button: HTMLElement, options: ToolbarN
 	button.addEventListener("pointerdown", (event) => {
 		if (event.button !== 0 || !event.isPrimary) return;
 		suppressClick = false;
-		drag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, started: false };
+		drag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, started: false, pending: null, dropping: false };
 		button.setPointerCapture(event.pointerId);
 	});
 	button.addEventListener("pointermove", (event) => {
@@ -504,7 +620,9 @@ export function installToolbarNoteDrag<T>(button: HTMLElement, options: ToolbarN
 			if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < NOTE_DRAG_THRESHOLD) return;
 			drag.started = true;
 			suppressClick = true;
-			if (!options.start()) return;
+			const started = options.start();
+			if (started && typeof (started as Promise<boolean>).then === "function") drag.pending = started as Promise<boolean>;
+			else if (!started) return;
 			preview = options.owner.createDiv({ cls: "hpp-note-drag-preview", attr: { "aria-hidden": "true", "data-hpp-ui": "" } });
 			setIcon(preview, "sticky-note");
 		}
@@ -516,14 +634,27 @@ export function installToolbarNoteDrag<T>(button: HTMLElement, options: ToolbarN
 	});
 	button.addEventListener("pointerup", (event) => {
 		if (!drag || drag.pointerId !== event.pointerId) return;
-		const target = drag.started && options.active() ? options.targetAt(event) : null;
-		if (target) {
-			finish(false);
-			options.place(target);
-		} else finish(true);
+		const current = drag;
+		const snapshot = { clientX: event.clientX, clientY: event.clientY } as PointerEvent;
+		const complete = (started: boolean): void => {
+			if (drag !== current) return;
+			const target = started && current.started && options.active() ? options.targetAt(snapshot) : null;
+			if (target) {
+				finish(false);
+				options.place(target);
+			} else finish(true);
+		};
+		if (current.started && current.pending) {
+			current.dropping = true;
+			const pending = current.pending;
+			current.pending = null;
+			void pending.then((started) => complete(started), () => complete(false));
+			return;
+		}
+		complete(true);
 	});
-	button.addEventListener("pointercancel", () => finish(true));
-	button.addEventListener("lostpointercapture", () => finish(true));
+	button.addEventListener("pointercancel", () => { if (!drag?.dropping) finish(true); });
+	button.addEventListener("lostpointercapture", () => { if (!drag?.dropping) finish(true); });
 	button.addEventListener("click", (event) => {
 		if (!suppressClick) return;
 		event.preventDefault();

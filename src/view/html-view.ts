@@ -32,10 +32,10 @@ import { extractInfobarData } from "single-file-core/core/infobar.js";
 import { dismissAnnotationOrphan, reconcileAnnotationSelectors, type AnnotationSelectorRecord } from "./annotation-selector-recovery";
 import { createAnnotationSidebar, type AnnotationSidebar, type AnnotationSidebarItem } from "./annotation-sidebar";
 import {
-	createHighlightSwatch,
 	getHighlightSlotLabel,
 	HIGHLIGHT_SLOT_ORDER,
 	mountAnnotationToolbar,
+	mountHighlightPickerButtons,
 	type AnnotationActions,
 	type AnnotationToolbarState,
 	type HighlightSlotLabelSettingKey,
@@ -120,10 +120,10 @@ import {
 } from "./note-draft-recovery";
 import {
 	addNoteMenuItems, addNoteTextMenuItems, animateNoteFlash, createNotePin, installNoteHeader, installNoteHeaderGesture,
-	installToolbarNoteDrag, layoutNotePins, LINKED_FLASH_DURATION, NOTE_PIN_FOCUS_CSS, NOTE_PLACEMENT_PROMPT,
+	fitNoteMargin, installToolbarNoteDrag, LINKED_FLASH_DURATION, NOTE_PIN_FOCUS_CSS, NOTE_PLACEMENT_PROMPT,
 	NOTE_SAVE_DEBOUNCE_MS, noteAnchorStatus, noteDragScrollStep, notePinLabel, notePlacementCss, notePlacementKey,
-	notePlacementLabel, notePlacementLabelCss, notePreview, noteThemeOf, paintNotePin, placeNotePin,
-	revealNotePinInMargin, setNotePinIcon, updateNoteCategoryChip, type NoteClipboard,
+	notePlacementLabel, notePlacementLabelCss, notePreview, noteThemeOf, paintNotePin, placeGroupedNotePins,
+	revealNotePinInMargin, setNotePinIcon, updateNoteCategoryChip, type NoteClipboard, type NotePinLayoutItem,
 } from "./note-chrome";
 import { createSandboxedDocumentHtml } from "./sandbox";
 import { applySnapshotZoomLayout } from "./snapshot-zoom";
@@ -143,6 +143,7 @@ interface HtmlViewSettings extends Partial<Record<HighlightSlotLabelSettingKey, 
 	autoPasteHighlightLink?: boolean;
 	tintOpenNoteAnchor?: boolean;
 	noteHighlightFlash?: NoteHighlightFlash;
+	flashUnlinkedNoteOnHover?: boolean;
 	cleanupDesktopPreview?: boolean;
 }
 
@@ -870,10 +871,19 @@ export class HtmlPlusPlusView extends EditableFileView {
 				this.openHighlightActions(element, id);
 			};
 			const onMouseover = (event: MouseEvent): void => {
+				if (this.notePlacement) return;
 				const element = findHighlight(event.target);
-				if (!element || this.notePlacement || (event.relatedTarget instanceof doc.defaultView!.Node &&
-					element.contains(event.relatedTarget))) return;
-				this.flashLinkedNote(element, false);
+				if (element) {
+					if (event.relatedTarget instanceof doc.defaultView!.Node && element.contains(event.relatedTarget)) return;
+					this.flashLinkedNote(element, false);
+					return;
+				}
+				const target = event.target as Element | null;
+				const anchor = target && typeof target.closest === "function"
+					? target.closest<HTMLElement>("[data-single-file-note-refs]") : null;
+				if (!anchor || anchor.closest(".single-file-highlight")) return;
+				if (event.relatedTarget instanceof doc.defaultView!.Node && anchor.contains(event.relatedTarget)) return;
+				this.flashUnlinkedNoteForAnchor(anchor);
 			};
 			doc.addEventListener("click", onClick, true);
 			doc.addEventListener("mouseover", onMouseover, true);
@@ -1053,9 +1063,8 @@ export class HtmlPlusPlusView extends EditableFileView {
 				: parseFloat(panel?.style.top ?? "0") * scale - (doc.defaultView?.scrollY ?? 0);
 			return { host, top: frameRect.top + y - marginRect.top };
 		}).sort((a, b) => a.top - b.top);
-		const layout = layoutNotePins(positions.map(({ top }) => top), frameRect.height);
-		margin.classList.toggle("hpp-note-margin-scrollable", layout.scrollable);
-		for (const [index, { host }] of positions.entries()) {
+		const items: NotePinLayoutItem[] = [];
+		for (const { host, top } of positions) {
 			const id = host.dataset.noteId;
 			if (!id) continue;
 			let pin = this.notePins.get(id);
@@ -1066,7 +1075,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 				};
 				const live = (): HTMLElement | undefined => this.nativeNoteById(id);
 				const notePin: HTMLButtonElement = createNotePin(margin, id, {
-					open: () => this.openNativeNote(id),
+					open: () => this.openNativeNoteFromPin(id, notePin),
 					hoverChanged: (hovered) => {
 						if (hovered) this.hoveredNotePin = notePin;
 						else if (this.hoveredNotePin === notePin) this.hoveredNotePin = null;
@@ -1088,14 +1097,17 @@ export class HtmlPlusPlusView extends EditableFileView {
 				this.notePins.set(id, notePin);
 			}
 			const panel = host.shadowRoot?.querySelector<HTMLElement>(".note");
-			if (pin.hidden) pin.hidden = false;
-			placeNotePin(pin, layout.positions[index] ?? 0);
 			if (refreshMetadata) {
 				const color = HIGHLIGHT_PALETTE.find((entry) => panel?.classList.contains(`note-${entry.name}`))?.name ?? DEFAULT_COLOR;
 				paintNotePin(pin, color, noteThemeOf(this.containerEl), this.nativeNotePreview(host), this.notePinLabel(host));
 			}
-			if (refreshMetadata || this.hoveredNotePin === pin) this.updateNotePinDirection(pin, host);
+			const direction = this.updateNotePinDirection(pin, host);
+			items.push({
+				pin, top, direction, label: this.nativeNotePreview(host),
+				kind: this.highlightForNote(host) ? "highlight" : nativeNoteAnchor(host).localName === "img" ? "image" : "paragraph",
+			});
 		}
+		placeGroupedNotePins(margin, items, fitNoteMargin(margin, frameRect));
 		if (refreshMetadata) this.refreshNotePinAnchorOutline();
 	}
 
@@ -1109,11 +1121,11 @@ export class HtmlPlusPlusView extends EditableFileView {
 		return anchor === doc.documentElement || anchor === doc.body ? [] : [anchor];
 	}
 
-	private updateNotePinDirection(pin: HTMLElement, host: HTMLElement): void {
+	private updateNotePinDirection(pin: HTMLElement, host: HTMLElement): Direction | null {
 		let direction: Direction | null = null;
 		const win = host.ownerDocument.defaultView;
 		const highlight = this.highlightForNote(host);
-		if (win && this.hoveredNotePin === pin && !this.notePlacement && this.toolbarState.annotationsVisible) {
+		if (win && !this.notePlacement && this.toolbarState.annotationsVisible) {
 			const rects = this.notePinTargets(host, highlight)
 				.flatMap((target) => Array.from(target.getClientRects()))
 				.filter((rect) => rect.width > 0 && rect.height > 0);
@@ -1125,7 +1137,8 @@ export class HtmlPlusPlusView extends EditableFileView {
 				{ x: 0, y: 0, w: win.innerWidth, h: win.innerHeight },
 			);
 		}
-		setNotePinIcon(pin, direction, !!highlight);
+		setNotePinIcon(pin, direction, highlight ? "highlight" : nativeNoteAnchor(host).localName === "img" ? "image" : "paragraph");
+		return direction;
 	}
 
 	private notePinLabel(host: HTMLElement): string {
@@ -1220,6 +1233,35 @@ export class HtmlPlusPlusView extends EditableFileView {
 			doc.head.append(style);
 		}
 		if (style.textContent !== rules) style.textContent = rules;
+	}
+
+	private openNativeNoteFromPin(id: string, pin: HTMLElement): void {
+		const host = this.nativeNoteById(id);
+		if (!host) {
+			this.openNativeNote(id);
+			return;
+		}
+		const direction = pin.getAttribute("data-hpp-linked-highlight-direction") ??
+			pin.getAttribute("data-hpp-note-anchor-direction");
+		if (direction) this.revealPinnedNoteTarget(host);
+		this.openNativeNote(id);
+		if (direction) this.flashPinnedNoteTarget(host);
+	}
+
+	private revealPinnedNoteTarget(host: HTMLElement): void {
+		const highlight = this.highlightForNote(host);
+		const target = this.notePinTargets(host, highlight)[0];
+		target?.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+	}
+
+	private flashPinnedNoteTarget(host: HTMLElement): void {
+		// Linked highlight notes already flash their highlight when they open; unlinked anchors have no such path.
+		if (this.highlightForNote(host)) return;
+		const color = this.nativeNoteColor(host.dataset.noteId ?? "") ?? DEFAULT_COLOR;
+		const theme = noteThemeOf(this.containerEl);
+		for (const target of this.notePinTargets(host, undefined)) {
+			animateNoteFlash(target, getHighlightColor(color, theme), LINKED_FLASH_DURATION);
+		}
 	}
 
 	private openNativeNote(id: string, flash = true): void {
@@ -2527,6 +2569,17 @@ export class HtmlPlusPlusView extends EditableFileView {
 		}
 	}
 
+	private flashUnlinkedNoteForAnchor(anchor: HTMLElement): void {
+		if (!this.toolbarState.annotationsVisible || this.notePlacement ||
+			this.plugin.settings.flashUnlinkedNoteOnHover === false) return;
+		for (const id of splitNativeNoteRefs(anchor.getAttribute("data-single-file-note-refs") ?? "")) {
+			const host = this.nativeNoteById(id);
+			if (!host || host.dataset.hppHighlightId || this.highlightForNote(host)) continue;
+			this.animateLinkedNote(host, LINKED_FLASH_DURATION);
+			return;
+		}
+	}
+
 	private flashLinkedNote(element: HTMLElement, navigate = true): void {
 		const setting = this.plugin.settings.noteHighlightFlash ?? "both";
 		if (!this.toolbarState.annotationsVisible) return;
@@ -2658,22 +2711,11 @@ export class HtmlPlusPlusView extends EditableFileView {
 			},
 		});
 		this.setSelectionToolbarVisible(false);
-		for (const color of HIGHLIGHT_SLOT_ORDER) {
-			const theme = this.contentEl.ownerDocument.body.classList.contains("theme-dark")
-				? "dark"
-				: "light";
-			const label = getHighlightSlotLabel(this.plugin.settings, color);
-			createHighlightSwatch(this.selectionToolbar, color, {
-				className: "hpp-highlight-picker-color",
-				theme,
-				text: label,
-				label: `Highlight as ${label} (${HIGHLIGHT_SLOT_ORDER.indexOf(color) + 1})`,
-				title: `Highlight as ${label} (${HIGHLIGHT_SLOT_ORDER.indexOf(color) + 1})`,
-				pressed: false,
-				keyShortcut: String(HIGHLIGHT_SLOT_ORDER.indexOf(color) + 1),
-				onClick: () => void this.annotationActions.highlight(color),
-			});
-		}
+		const theme = this.contentEl.ownerDocument.body.classList.contains("theme-dark")
+			? "dark"
+			: "light";
+		mountHighlightPickerButtons(this.selectionToolbar, this.plugin.settings, theme,
+			(color) => void this.annotationActions.highlight(color));
 		this.updateTopToolbarState();
 	}
 

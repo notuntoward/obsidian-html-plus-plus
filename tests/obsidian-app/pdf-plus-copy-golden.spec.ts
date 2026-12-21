@@ -740,7 +740,7 @@ test("supports keyboard PDF copying in a pop-out in both themes", async () => {
 		const popout = await openPdfInPopout(run.page, selectionPdf([1, 0.8, 0.8]));
 		const target = popout.locator('.pdf-viewer-container .page[data-page-number="2"] .textLayer > span').filter({ hasText: expectedText });
 		await expect(target).toHaveCount(1, { timeout: 15_000 });
-		const yellowBackgrounds: string[] = [];
+		const pinkBackgrounds: string[] = [];
 		for (const theme of ["theme-light", "theme-dark"] as const) {
 			await popout.evaluate(() => document.getSelection()?.removeAllRanges());
 			await popout.evaluate((theme) => {
@@ -762,8 +762,8 @@ test("supports keyboard PDF copying in a pop-out in both themes", async () => {
 					width: win?.innerWidth ?? 0,
 					height: win?.innerHeight ?? 0,
 					swatches: Array.from(element.querySelectorAll<HTMLButtonElement>("[data-highlight-color]")).map((button) => ({
-						background: button.style.backgroundColor,
-						color: button.style.color,
+						background: getComputedStyle(button).backgroundColor,
+						color: getComputedStyle(button).color,
 					})),
 				};
 			});
@@ -773,20 +773,21 @@ test("supports keyboard PDF copying in a pop-out in both themes", async () => {
 			expect(appearance.bottom).toBeLessThanOrEqual(appearance.height);
 			expect(appearance.swatches).toHaveLength(4);
 			expect(appearance.swatches.every((swatch) => swatch.background && swatch.color)).toBe(true);
-			const yellow = popout.locator('.hpp-pdf-copy-palette button[data-highlight-color="yellow"]');
-			yellowBackgrounds.push(await yellow.evaluate((button) => (button as HTMLButtonElement).style.backgroundColor));
-			await expect(yellow).toBeFocused();
+			const pink = popout.locator('.hpp-pdf-copy-palette button[data-highlight-color="pink"]');
+			pinkBackgrounds.push(await pink.evaluate((button) => getComputedStyle(button).backgroundColor));
+			await expect(pink).toBeFocused();
 			await popout.locator(".pdf-viewer-container").evaluate((container) => {
 				container.dispatchEvent(new Event("scroll"));
 			});
-			await expect(yellow).toBeFocused();
+			await expect(pink).toBeFocused();
 			await installClipboardSink(popout, "pdfSelectionKeyboardOutput");
 			await popout.evaluate(() => Reflect.deleteProperty(window, "pdfSelectionKeyboardOutput"));
 			try {
 				await popout.keyboard.press("ArrowRight");
 				await expect(palette.locator("button").nth(1)).toBeFocused();
 				await popout.keyboard.press("ArrowLeft");
-				await expect(yellow).toBeFocused();
+				await expect(pink).toBeFocused();
+				await popout.keyboard.press("ArrowRight");
 				await popout.keyboard.press("Enter");
 				await expect.poll(async () => typeof await popout.evaluate(() =>
 					Reflect.get(window, "pdfSelectionKeyboardOutput")) === "string",
@@ -796,12 +797,13 @@ test("supports keyboard PDF copying in a pop-out in both themes", async () => {
 			} finally {
 				await restoreClipboardProperty(popout);
 			}
+			await popout.evaluate(() => document.getSelection()?.removeAllRanges());
 			await selectTextByMouse(popout, target, expectedText, target, expectedText, expectedText);
 			await expect(palette).toBeVisible();
 			await popout.mouse.wheel(0, 100);
 			await expect(palette).toHaveCount(0);
 		}
-		expect(yellowBackgrounds[0]).not.toBe(yellowBackgrounds[1]);
+		expect(pinkBackgrounds[0]).not.toBe(pinkBackgrounds[1]);
 	} finally {
 		await run.close();
 	}

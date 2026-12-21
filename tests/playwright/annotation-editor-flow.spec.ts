@@ -2499,10 +2499,12 @@ for (const { direction, x, y, icon } of [
 	{ direction: "left", x: 40, y: 1100, icon: "arrow-left" },
 	{ direction: "right", x: 1600, y: 1100, icon: "arrow-right" },
 ]) {
-test(`hovering a note pin indicates its linked highlight is ${direction} without navigating`, async ({ page }, testInfo) => {
+test(`a note pin indicates its off-screen linked highlight is ${direction} without hover or navigation`, async ({ page }, testInfo) => {
 	await mountDistantLinkedNote(page);
 	if (direction === "above") await page.evaluate(() => window.htmlEditorFlow.setNoteFlash("none"));
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	const pin = page.locator('.hpp-note-pin[data-note-id="1"]');
+	const before = await pin.screenshot({ animations: "allow" });
 	await frame.locator('[data-singlefile-highlight-id="1"]').evaluate((element, position) => {
 		const doc = element.ownerDocument;
 		doc.body.style.width = "2400px";
@@ -2510,15 +2512,14 @@ test(`hovering a note pin indicates its linked highlight is ${direction} without
 		parent.style.cssText = `position:absolute;left:${position.x}px;top:${position.y}px;margin:0`;
 		doc.defaultView!.scrollTo(500, 900);
 	}, { x, y });
-	const pin = page.locator('.hpp-note-pin[data-note-id="1"]');
 	await page.mouse.move(700, 450);
-	const before = await pin.screenshot({ animations: "allow" });
 	const state = await page.evaluate(() => ({ source: window.htmlEditorFlow.source, writes: window.htmlEditorFlow.writes() }));
 	const scroll = await frame.locator("html").evaluate((root) => ({ x: root.ownerDocument.defaultView!.scrollX, y: root.ownerDocument.defaultView!.scrollY }));
-	await pin.hover();
 	await expect(pin).toHaveAttribute("data-hpp-linked-highlight-direction", direction);
-	await expect(pin).toHaveAttribute("data-icon", icon);
+	await expect(pin).toHaveAttribute("data-icon", "highlighter");
+	await expect(pin.locator(".hpp-note-pin-direction")).toHaveAttribute("data-icon", icon);
 	expect((await pin.screenshot({ animations: "allow" })).equals(before)).toBe(false);
+	await pin.hover();
 	expect(await frame.locator("html").evaluate((root) => ({ x: root.ownerDocument.defaultView!.scrollX, y: root.ownerDocument.defaultView!.scrollY }))).toEqual(scroll);
 	expect(await page.evaluate(() => ({ source: window.htmlEditorFlow.source, writes: window.htmlEditorFlow.writes() }))).toEqual(state);
 	await page.screenshot({ path: testInfo.outputPath("offscreen-highlight-direction.png"), animations: "allow" });
@@ -2527,15 +2528,15 @@ test(`hovering a note pin indicates its linked highlight is ${direction} without
 	if (newDirection) await expect(pin).toHaveAttribute("data-hpp-linked-highlight-direction", newDirection);
 	else await expect(pin).not.toHaveAttribute("data-hpp-linked-highlight-direction");
 	await page.mouse.move(700, 450);
-	await expect(pin).not.toHaveAttribute("data-hpp-linked-highlight-direction");
-	await expect(pin).toHaveAttribute("data-icon", "highlighter");
+	if (newDirection) await expect(pin).toHaveAttribute("data-hpp-linked-highlight-direction", newDirection);
+	else await expect(pin).toHaveAttribute("data-icon", "highlighter");
 	await pin.focus();
-	await expect(pin).not.toHaveAttribute("data-hpp-linked-highlight-direction");
-	await expect(pin).toHaveAttribute("data-icon", "highlighter");
+	if (newDirection) await expect(pin).toHaveAttribute("data-hpp-linked-highlight-direction", newDirection);
+	else await expect(pin).toHaveAttribute("data-icon", "highlighter");
 });
 }
 
-test("an unhovered focused pin keeps its note icon even after hover ends", async ({ page }) => {
+test("an unhovered focused pin keeps its off-screen arrow even after hover ends", async ({ page }) => {
 	await mountDistantLinkedNote(page);
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollTo(0, 900));
@@ -2543,14 +2544,16 @@ test("an unhovered focused pin keeps its note icon even after hover ends", async
 	await page.mouse.move(700, 450);
 	await pin.focus();
 	await expect(pin).toBeFocused();
-	await expect(pin).not.toHaveAttribute("data-hpp-linked-highlight-direction");
+	await expect(pin).toHaveAttribute("data-hpp-linked-highlight-direction", "above");
 	await expect(pin).toHaveAttribute("data-icon", "highlighter");
+	await expect(pin.locator(".hpp-note-pin-direction")).toHaveAttribute("data-icon", "arrow-up");
 	await pin.hover();
 	await expect(pin).toHaveAttribute("data-hpp-linked-highlight-direction", "above");
 	await page.mouse.move(700, 450);
 	await expect(pin).toBeFocused();
-	await expect(pin).not.toHaveAttribute("data-hpp-linked-highlight-direction");
+	await expect(pin).toHaveAttribute("data-hpp-linked-highlight-direction", "above");
 	await expect(pin).toHaveAttribute("data-icon", "highlighter");
+	await expect(pin.locator(".hpp-note-pin-direction")).toHaveAttribute("data-icon", "arrow-up");
 });
 
 test("a visible linked highlight fragment keeps the normal pin icon and the margin has no tooltip", async ({ page }) => {
@@ -2578,7 +2581,7 @@ for (const { direction, x, y, icon, target, width } of [
 	{ direction: "left", x: 40, y: 1100, icon: "arrow-left", target: "img", width: 320 },
 	{ direction: "right", x: 1600, y: 1100, icon: "arrow-right", target: "img", width: 900 },
 ]) {
-test(`hovering a note pin indicates its off-screen ${target} anchor is ${direction}`, async ({ page }, testInfo) => {
+test(`a note pin indicates its off-screen ${target} anchor is ${direction} without hover`, async ({ page }, testInfo) => {
 	await page.setViewportSize({ width, height: 720 });
 	const anchor = target === "p"
 		? '<p id="target">Note anchor</p>'
@@ -2590,6 +2593,9 @@ test(`hovering a note pin indicates its off-screen ${target} anchor is ${directi
 	await frame.locator("single-file-note textarea").press("Escape");
 	const pin = page.locator('.hpp-note-pin[data-note-id="1"]');
 	await expect(pin).toBeVisible();
+	const anchorIcon = target === "img" ? "image" : "sticky-note";
+	await expect(pin).toHaveAttribute("data-icon", anchorIcon);
+	const before = await pin.screenshot({ animations: "allow" });
 	await frame.locator("#target").evaluate((element, position) => {
 		const anchor = element as HTMLElement;
 		anchor.style.left = `${position.x}px`;
@@ -2597,16 +2603,16 @@ test(`hovering a note pin indicates its off-screen ${target} anchor is ${directi
 		anchor.ownerDocument.defaultView!.scrollTo(500, 900);
 	}, { x, y });
 	await page.mouse.move(width - 1, 700);
-	const before = await pin.screenshot({ animations: "allow" });
 	const state = await page.evaluate(() => ({ source: window.htmlEditorFlow.source, writes: window.htmlEditorFlow.writes() }));
 	const scroll = await frame.locator("html").evaluate((root) => ({
 		x: root.ownerDocument.defaultView!.scrollX, y: root.ownerDocument.defaultView!.scrollY,
 	}));
-	await pin.hover();
 	await expect(pin, "off-screen element anchor direction").toHaveAttribute("data-hpp-note-anchor-direction", direction);
-	await expect(pin).toHaveAttribute("data-icon", icon);
-	await expect(frame.locator("#target")).toHaveCSS("outline-style", "solid");
+	await expect(pin).toHaveAttribute("data-icon", anchorIcon);
+	await expect(pin.locator(".hpp-note-pin-direction")).toHaveAttribute("data-icon", icon);
 	expect((await pin.screenshot({ animations: "allow" })).equals(before)).toBe(false);
+	await pin.hover();
+	await expect(frame.locator("#target")).toHaveCSS("outline-style", "solid");
 	await page.screenshot({ path: testInfo.outputPath("offscreen-element-anchor.png"), animations: "allow" });
 	expect(await frame.locator("html").evaluate((root) => ({
 		x: root.ownerDocument.defaultView!.scrollX, y: root.ownerDocument.defaultView!.scrollY,
@@ -2614,11 +2620,11 @@ test(`hovering a note pin indicates its off-screen ${target} anchor is ${directi
 	expect(await page.evaluate(() => ({ source: window.htmlEditorFlow.source, writes: window.htmlEditorFlow.writes() }))).toEqual(state);
 	await frame.locator("#target").evaluate((element) => element.scrollIntoView());
 	await expect(pin).not.toHaveAttribute("data-hpp-note-anchor-direction");
-	await expect(pin).toHaveAttribute("data-icon", "sticky-note");
+	await expect(pin).toHaveAttribute("data-icon", anchorIcon);
 	await page.mouse.move(width - 1, 700);
 	await pin.focus();
 	await expect(pin).not.toHaveAttribute("data-hpp-note-anchor-direction");
-	await expect(pin).toHaveAttribute("data-icon", "sticky-note");
+	await expect(pin).toHaveAttribute("data-icon", anchorIcon);
 	await expect(frame.locator("#target")).toHaveCSS("outline-style", "solid");
 });
 }
@@ -2679,6 +2685,69 @@ test("a note without a resolvable element anchor keeps its normal pin on hover",
 	await expect(pin).not.toHaveAttribute("data-hpp-linked-highlight-direction");
 	await expect(pin).toHaveAttribute("data-icon", "sticky-note");
 });
+
+for (const { width, dark } of [{ width: 600, dark: false }, { width: 320, dark: true }]) {
+test(`long-document pin groups preserve visible pins and proportional direction caps at ${width}px`, async ({ page }, testInfo) => {
+	await page.setViewportSize({ width, height: 720 });
+	await mountDistantLinkedNote(page);
+	await page.evaluate((value) => window.htmlEditorFlow.setNoteTheme(value), dark);
+	await page.evaluate(async () => {
+		const doc = new DOMParser().parseFromString(window.htmlEditorFlow.source, "text/html");
+		const prototype = doc.querySelector("single-file-note")!.cloneNode(true) as HTMLElement;
+		doc.body.replaceChildren();
+		doc.body.style.cssText = "margin:0;height:5000px";
+		for (let index = 0; index < 64; index++) {
+			const id = String(index + 1);
+			const anchor = doc.createElement("p");
+			anchor.id = `anchor-${id}`;
+			anchor.textContent = `Anchor ${id}`;
+			const top = index < 50 ? 100 + index * 10 : index < 54 ? 1700 + (index - 50) * 40 : 4000 + (index - 54) * 10;
+			anchor.style.cssText = `position:absolute;top:${top}px;margin:0`;
+			anchor.setAttribute("data-single-file-note-refs", id);
+			const note = prototype.cloneNode(true) as HTMLElement;
+			note.dataset.noteId = id;
+			const textarea = note.querySelector<HTMLTemplateElement>("template")!.content.querySelector("textarea")!;
+			textarea.textContent = `Grouped note ${id}`;
+			doc.body.append(anchor, note);
+		}
+		window.htmlEditorFlow.setExternalSource(doc.documentElement.outerHTML);
+		await window.htmlEditorFlow.refresh();
+	});
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollTo(0, 1500));
+	const groups = page.locator(".hpp-note-pin-group");
+	await expect(groups).toHaveCount(2);
+	const state = await page.locator(".hpp-note-margin").evaluate((margin) => {
+		const pins = Array.from(margin.querySelectorAll<HTMLElement>(".hpp-note-pin:not([hidden])"));
+		const ordinary = pins.filter((pin) => !pin.classList.contains("hpp-note-pin-group"));
+		const count = (direction: string) => ordinary.filter((pin) => pin.getAttribute("data-hpp-note-anchor-direction") === direction).length;
+		const group = (direction: string) => Number(margin.querySelector<HTMLElement>(`.hpp-note-pin-group[data-direction="${direction}"]`)?.dataset.count);
+		const rects = pins.map((pin) => pin.getBoundingClientRect()).sort((a, b) => a.top - b.top);
+		return {
+			cap: Math.floor(margin.clientHeight / 30 / 3), above: count("above"), below: count("below"),
+			hiddenAbove: group("above"), hiddenBelow: group("below"),
+			current: ordinary.filter((pin) => !pin.hasAttribute("data-hpp-note-anchor-direction")).map((pin) => pin.dataset.noteId),
+			overlap: rects.slice(1).some((rect, index) => rect.top < rects[index].bottom),
+		};
+	});
+	expect(state.above + 1).toBeLessThanOrEqual(state.cap);
+	expect(state.below + 1).toBeLessThanOrEqual(state.cap);
+	expect(state.above + state.hiddenAbove).toBe(50);
+	expect(state.below + state.hiddenBelow).toBe(10);
+	expect(Math.abs(state.above - (state.above + state.below) * 50 / 60)).toBeLessThanOrEqual(1);
+	expect(state.current.sort()).toEqual(["51", "52", "53", "54"]);
+	expect(state.overlap).toBe(false);
+	await expect(page.locator(".hpp-note-pin[data-note-id][hidden]").first()).toBeHidden();
+	await expect(page.locator(".hpp-note-pin:visible")).toHaveCount(state.above + state.below + 6);
+	await page.screenshot({ path: testInfo.outputPath("long-document-groups.png") });
+	await page.locator('.hpp-note-pin-group[data-direction="above"]').click();
+	const choices = await page.evaluate(() => window.htmlEditorFlow.menuTitles());
+	expect(choices).toHaveLength(state.hiddenAbove);
+	await page.evaluate((title) => window.htmlEditorFlow.clickMenuItem(title), choices[0]);
+	await expect(frame.locator("single-file-note textarea:visible")).toBeFocused();
+	await expect.poll(() => frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollY)).toBeLessThan(600);
+});
+}
 
 for (const { width, zoom, dark } of [{ width: 600, zoom: 100, dark: false }, { width: 320, zoom: 130, dark: true }]) {
 test(`off-screen note pins follow note position rather than creation order and never overlap at ${width}px and ${zoom}% zoom`, async ({ page }, testInfo) => {

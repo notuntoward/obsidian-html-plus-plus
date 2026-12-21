@@ -15,7 +15,7 @@ import {
 } from "obsidian";
 import { forEachWindow, onEachDocument, ownerWindow, readClipboardIn, setTimeoutIn, writeClipboardIn } from "commons/windows";
 import { buildPdfNoteSubpath, buildPdfPageSubpath, buildPdfSelectionSubpath, buildPdfViewSubpath, capturePdfAnnotationGeometry, capturePdfRectSubpath, capturePdfTextSelection, capturePdfViewPosition, flashPdfTarget, installPdfBacklinkHighlights, pdfNativeHighlightsAtPoint, installPdfRectEmbeds, isPdfView, installPdfSubpathNavigation, installReadingPdfPreview, isPdfPlusLoaded, parsePdfSubpath, PDF_NOTE_OPEN_EVENT, readPdfAnnotationText, readPdfOutlineLinkForElement, registerPdfFeatureOwner, registerPdfSharedFeature, resolvePdfViewerForView, revealPdfOutlinePage, setPdfSidebarView, type PdfBacklinkOccurrence, type PdfOutlineLink, type PdfTextSelection, type PdfViewerHandle } from "commons/pdf";
-import { HIGHLIGHT_PALETTE, getHighlightColor, getHighlightTextColor, type HighlightColorName } from "commons/color";
+import { HIGHLIGHT_PALETTE, getHighlightColor, type HighlightColorName } from "commons/color";
 import { focusLeafAndWindow, getActiveLeafInFocusedWindow, getRegisteredViewType, isLeafAttached, openFileInLeaf, registerHighlightLinkRouting, registerOpenLinkReuse } from "commons/workspace";
 import { registerHotkeyPolicy, trackModifierHold, type HotkeyPolicyRegistration } from "commons/keyboard";
 import { parseAnnotationSubpath, setLinkedMarksVisibility } from "commons/links";
@@ -41,11 +41,10 @@ import { positionHighlightToolbar, showHighlightMenu, showHighlightToolbar, type
 import { clearSelectedHighlightRegion, drawSelectedHighlightRegion } from "./view/highlight-region";
 import { buildLinkFormatMenu } from "./view/link-format-menu";
 import { resolveLinkedHighlightInteraction } from "commons/links";
-import { readPdfBacklinkSelectionText, type PdfHighlightActionTarget } from "commons/pdf";
+import { readPdfBacklinkSelectionText, type PdfHighlightActionTarget, type PdfTextBlock } from "commons/pdf";
 import {
 	anySlotCopies,
 	activePreset,
-	CHOOSER_PRESETS,
 	COPY_PRESETS,
 	isLinkTemplatePreset,
 	LINK_TEMPLATE_PRESETS,
@@ -68,6 +67,7 @@ import {
 	HIGHLIGHT_SLOT_LABEL_KEYS,
 	HIGHLIGHT_SLOT_ORDER,
 	getHighlightSlotLabel,
+	mountHighlightPickerButtons,
 	type HighlightSlotAppearanceSettingKey,
 	type HighlightSlotLabelSettingKey,
 } from "./view/annotation-toolbar";
@@ -98,6 +98,8 @@ export interface HtmlPlusPlusSettings
 	/** Bare key that briefly shows hidden linked-highlight marks while held. */
 	linkedMarkPeekKey: "mod" | "alt" | "off";
 	noteHighlightFlash: NoteHighlightFlash;
+	/** Flash an unlinked note when its paragraph/image anchor is hovered. */
+	flashUnlinkedNoteOnHover: boolean;
 	cleanupDesktopPreview: boolean;
 	readablePreviewZoom: boolean;
 	captureFolder: string;
@@ -129,6 +131,7 @@ export const DEFAULT_SETTINGS: HtmlPlusPlusSettings = {
 	showLinkedHighlightMarks: false,
 	linkedMarkPeekKey: "alt",
 	noteHighlightFlash: "both",
+	flashUnlinkedNoteOnHover: true,
 	cleanupDesktopPreview: true,
 	readablePreviewZoom: true,
 	captureFolder: "HTML++ Captures",
@@ -270,18 +273,6 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		this.pdfSelectionSources.delete(doc);
 	}
 
-	private installPdfSelectionPaletteStyle(doc: Document): void {
-		if (doc.querySelector("style[data-hpp-pdf-copy-palette]")) return;
-		const style = doc.createElement("style");
-		style.setAttribute("data-hpp-pdf-copy-palette", "");
-		style.textContent = `
-.hpp-pdf-copy-palette { position: fixed; z-index: 10000; display: flex; align-items: center; gap: 4px; padding: 5px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-m); background: var(--background-primary); box-shadow: var(--shadow-l); }
-.hpp-pdf-copy-palette button { width: 28px; height: 28px; border: 1px solid var(--background-modifier-border); border-radius: var(--radius-s); cursor: pointer; }
-.hpp-pdf-copy-palette button:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
-.hpp-pdf-copy-format { width: 32px !important; display: grid; place-items: center; background: var(--background-secondary); color: var(--text-normal); }`;
-		(doc.head ?? doc.documentElement).appendChild(style);
-	}
-
 	private schedulePdfSelectionPalette(doc: Document): void {
 		this.pdfSelectionRefreshTimers.get(doc)?.();
 		const win = ownerWindow(doc.body);
@@ -314,55 +305,22 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		}
 		const win = doc.defaultView;
 		if (!rect || !win) return;
-		this.installPdfSelectionPaletteStyle(doc);
 		const palette = doc.body.createDiv({
-			cls: "hpp-pdf-copy-palette",
-			attr: { role: "toolbar", "aria-label": "PDF copy controls", tabindex: "-1" },
+			cls: "hpp-selection-toolbar hpp-highlight-picker hpp-pdf-copy-palette",
+			attr: { role: "toolbar", "aria-label": "Highlight as", "data-hpp-ui": "" },
 		});
 		this.pdfSelectionPalettes.set(doc, palette);
 		palette.addEventListener("pointerdown", (event) => event.preventDefault());
 		const theme = doc.body.classList.contains("theme-dark") ? "dark" : "light";
-		const left = Math.max(8, Math.min(rect.left, win.innerWidth - 176));
-		const top = rect.top > 48 ? rect.top - 42 : rect.bottom + 8;
+		mountHighlightPickerButtons(palette, this.settings, theme, (color) => {
+			const current = this.cachedPdfSelection(doc);
+			this.removePdfSelectionPalette(doc);
+			if (current) void this.copyPdfSelectionLink(doc, current, color);
+		});
+		const left = Math.max(8, Math.min(rect.left, win.innerWidth - palette.offsetWidth - 8));
+		const above = rect.top - palette.offsetHeight - 8;
 		palette.style.left = `${left}px`;
-		palette.style.top = `${Math.max(8, top)}px`;
-		for (const color of HIGHLIGHT_PALETTE) {
-			const label = getHighlightSlotLabel(this.settings, color.name);
-			const button = palette.createEl("button", {
-				attr: {
-					type: "button",
-					"aria-label": `${this.settings.pdfLinkOutputMode === "note" ? "Write" : "Copy"} PDF selection as ${label}`,
-					title: `${this.settings.pdfLinkOutputMode === "note" ? "Write" : "Copy"} PDF selection as ${label}`,
-					"data-highlight-color": color.name,
-				},
-			});
-			button.style.background = getHighlightColor(color.name, theme);
-			button.style.color = getHighlightTextColor(color.name, theme);
-			button.addEventListener("click", (event) => {
-				event.preventDefault();
-				const current = this.cachedPdfSelection(doc);
-				if (current) void this.copyPdfSelectionLink(doc, current, color.name);
-			});
-		}
-		const format = palette.createEl("button", {
-			cls: "hpp-pdf-copy-format",
-			attr: { type: "button", "aria-label": "Choose PDF link format", title: "Choose PDF link format" },
-		});
-		setIcon(format, "link");
-		format.addEventListener("click", (event) => {
-			event.preventDefault();
-			event.stopPropagation();
-			const menu = new Menu();
-			for (const preset of [...CHOOSER_PRESETS, "custom", "quote"] as const) {
-				menu.addItem((item) => item
-					.setTitle(COPY_PRESETS[preset].label)
-					.setChecked(preset === this.settings.linkTemplatePreset)
-					.onClick(() => void this.copyPdfSelectionLink(doc, this.cachedPdfSelection(doc) ?? selection,
-						this.settings.defaultHighlightColor, preset)));
-			}
-			const rect = format.getBoundingClientRect();
-			menu.showAtPosition({ x: rect.left, y: rect.bottom });
-		});
+		palette.style.top = `${Math.max(8, above >= 8 ? above : rect.bottom + 8)}px`;
 		palette.addEventListener("keydown", (event) => {
 			if (event.key === "Escape") {
 				event.preventDefault();
@@ -641,8 +599,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 					.onClick(() => void notes.addNoteForRange(range))));
 			};
 			const annotationTarget = event.target.closest("section[data-annotation-id]");
-			const image = !selectedText && !annotationTarget ? notes.imageAt(event.clientX, event.clientY, event.target) : null;
-			if (image) {
+			const showImageMenu = (image: { page: number; block: PdfTextBlock }): void => {
 				event.preventDefault();
 				event.stopImmediatePropagation();
 				const menu = new Menu();
@@ -651,6 +608,21 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				menu.addItem((item) => item.setTitle("Add note").setIcon("sticky-note")
 					.onClick(() => void notes.addNoteToBlock(image.page, image.block)));
 				menu.showAtPosition({ x: event.clientX, y: event.clientY }, doc);
+			};
+			const image = !selectedText && !annotationTarget ? notes.imageAt(event.clientX, event.clientY, event.target) : null;
+			if (image) {
+				showImageMenu(image);
+				return;
+			}
+			if (!selectedText && !annotationTarget && notes.imageBlocksPending(event.clientX, event.clientY, event.target)) {
+				// Image geometry is still loading (for example right after scrolling to a figure); wait for
+				// it instead of letting the native menu win and losing the image actions.
+				event.preventDefault();
+				event.stopImmediatePropagation();
+				const target = event.target;
+				const x = event.clientX;
+				const y = event.clientY;
+				void notes.imageAtAsync(x, y, target).then((found) => { if (found) showImageMenu(found); });
 				return;
 			}
 			let note = event.target.closest<HTMLElement>("section.textAnnotation[data-annotation-id], section.squareAnnotation[data-annotation-id], section.highlightAnnotation[data-annotation-id]");
@@ -1134,6 +1106,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			noteColor: options.noteColor,
 			colorLabel: (color) => getHighlightSlotLabel(this.settings, color),
 			flashSetting: () => this.settings.noteHighlightFlash ?? "both",
+			flashUnlinkedNoteOnHover: () => this.settings.flashUnlinkedNoteOnHover !== false,
 			tintOpenAnchor: () => this.settings.tintOpenNoteAnchor,
 			flashHighlight: (page, id) => this.flashPdfAnnotation(view, page, id),
 			copyLink: (note) => {
@@ -1564,7 +1537,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		if (!await this.outputPdfLink(doc, payload, "selection")) return;
 		leaf.view.containerEl.style.setProperty("--hpp-pdf-selection-color",
 			getHighlightColor(color, doc.body.classList.contains("theme-dark") ? "dark" : "light"));
-		this.removePdfSelectionPalette(doc);
+		if (this.pdfSelections.get(doc) === selection) this.removePdfSelectionPalette(doc);
 	}
 
 	async onload(): Promise<void> {
@@ -2038,6 +2011,10 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			this.settings.openHighlightsInLeftGroup = DEFAULT_SETTINGS.openHighlightsInLeftGroup;
 			shouldSave = true;
 		}
+		if (typeof this.settings.flashUnlinkedNoteOnHover !== "boolean") {
+			this.settings.flashUnlinkedNoteOnHover = DEFAULT_SETTINGS.flashUnlinkedNoteOnHover;
+			shouldSave = true;
+		}
 		if (typeof this.settings.cleanupDesktopPreview !== "boolean") {
 			this.settings.cleanupDesktopPreview = DEFAULT_SETTINGS.cleanupDesktopPreview;
 			new Notice("HTML++ reset an invalid desktop cleanup preview setting.");
@@ -2389,6 +2366,11 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 							},
 						},
 					},
+					{
+						name: "Flash notes when their anchor is hovered",
+						desc: "Hovering a paragraph or image that has a note flashes the note, like hovering a highlight flashes its linked note.",
+						control: { type: "toggle", key: "flashUnlinkedNoteOnHover" },
+					},
 				],
 			},
 			{
@@ -2472,12 +2454,12 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 						const label = DEFAULT_HIGHLIGHT_SLOT_LABELS[color];
 						return [
 							{
-								name: `${label} Ã‚Â· slot ${index + 1} meaning`,
+								name: `${label} · slot ${index + 1} meaning`,
 								desc: "Editable name for this fixed SingleFile color slot.",
 								control: { type: "text" as const, key: labelKey },
 							},
 							{
-								name: `${label} Ã‚Â· slot ${index + 1} appearance`,
+								name: `${label} · slot ${index + 1} appearance`,
 								desc: "The stock appearance is fixed; existing snapshot colors are never rewritten.",
 								control: {
 									type: "dropdown" as const,

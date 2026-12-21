@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import HtmlPlusPlusPlugin, { DEFAULT_SETTINGS, HtmlPlusPlusSettingTab } from "../src/main";
@@ -16,6 +16,11 @@ function setEmptyViewRegistry(app: App): void {
 }
 
 describe("HTML++ plugin", () => {
+	beforeEach(() => {
+		vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+	});
+	afterEach(() => vi.unstubAllGlobals());
+
 	it("routes PDF page and transformed view links through the configured output mode", async () => {
 		const doc = document.implementation.createHTMLDocument("popout");
 		const writeText = vi.fn().mockResolvedValue(undefined);
@@ -210,8 +215,8 @@ describe("HTML++ plugin", () => {
 			MockNotice.notices.length = 0;
 			const note = toolbar?.querySelector<HTMLButtonElement>('[data-action="pdf-note"]');
 			note?.click();
-			expect(MockNotice.notices.at(-1)?.message).toContain("PDF note placement is not implemented");
-			expect(note?.getAttribute("aria-pressed")).toBe("true");
+			expect(MockNotice.notices.at(-1)?.message).toContain("Enable Direct PDF editing on desktop to add a PDF note.");
+			expect(note?.getAttribute("aria-pressed")).toBe("false");
 			toolbar?.querySelector<HTMLButtonElement>('[data-highlight-color="pink"]')?.click();
 			expect(note?.getAttribute("aria-pressed")).toBe("false");
 			expect(copySelection).not.toHaveBeenCalled();
@@ -421,6 +426,17 @@ describe("HTML++ plugin", () => {
 		expect(save).toHaveBeenCalled();
 		expect(MockNotice.notices.map((notice: { message: string }) => notice.message))
 			.toContain("HTML++ reset an invalid note and highlight flash setting.");
+	});
+
+	it("defaults unlinked-anchor note flashing on and preserves a saved opt-out", async () => {
+		const fresh = new HtmlPlusPlusPlugin(new App(), { id: "html-plus-plus", name: "HTML++" } as any);
+		vi.spyOn(fresh, "loadData").mockResolvedValue({ autoCopyHighlightLink: false });
+		await fresh.loadSettings();
+		expect(fresh.settings.flashUnlinkedNoteOnHover).toBe(true);
+		const optedOut = new HtmlPlusPlusPlugin(new App(), { id: "html-plus-plus", name: "HTML++" } as any);
+		vi.spyOn(optedOut, "loadData").mockResolvedValue({ autoCopyHighlightLink: false, flashUnlinkedNoteOnHover: false });
+		await optedOut.loadSettings();
+		expect(optedOut.settings.flashUnlinkedNoteOnHover).toBe(false);
 	});
 
 	it.each([null, { autoCopyHighlightLink: false }, { autoCopyHighlightLink: false, cleanupDesktopPreview: false }])(
@@ -811,10 +827,12 @@ describe("HTML++ plugin", () => {
 		const group = groups.find(({ heading }) => heading === "Copying and links")!;
 		const notesGroup = groups.find(({ heading }) => heading === "Notes and highlights")!;
 		expect(notesGroup.items?.map((item) => "control" in item ? item.control?.key : undefined))
-			.toEqual(["openHighlightsInLeftGroup", "tintOpenNoteAnchor", "showLinkedHighlightMarks", "linkedMarkPeekKey", "readablePreviewZoom", "noteHighlightFlash"]);
+			.toEqual(["openHighlightsInLeftGroup", "tintOpenNoteAnchor", "showLinkedHighlightMarks", "linkedMarkPeekKey", "readablePreviewZoom", "noteHighlightFlash", "flashUnlinkedNoteOnHover"]);
 		const paletteGroup = groups.find(({ heading }) => heading === "Highlight palette")!;
 		expect(paletteGroup.items).toHaveLength(9);
 		expect(paletteGroup.items?.filter((item) => item.name.endsWith("appearance"))).toHaveLength(4);
+		expect(paletteGroup.items?.filter((item) => /^Green · slot 4 (meaning|appearance)$/.test(item.name))).toHaveLength(2);
+expect(paletteGroup.items?.some((item) => /[ÃÂ]/.test(item.name))).toBe(false);
 		expect(paletteGroup.items?.some((item) => item.name.includes("copy after highlighting"))).toBe(false);
 		expect(paletteGroup.items?.some((item) => item.name.includes("copy preset"))).toBe(false);
 		const captureGroup = groups.find(({ heading }) => heading === "Page capture")!;
@@ -827,6 +845,9 @@ describe("HTML++ plugin", () => {
 		expect(plugin.settings.noteHighlightFlash).toBe("note");
 		await tab.setControlValue("noteHighlightFlash", "invalid");
 		expect(plugin.settings.noteHighlightFlash).toBe("note");
+		expect(plugin.settings.flashUnlinkedNoteOnHover).toBe(true);
+		await tab.setControlValue("flashUnlinkedNoteOnHover", false);
+		expect(plugin.settings.flashUnlinkedNoteOnHover).toBe(false);
 		await tab.setControlValue("autoPrepareCapture", true);
 		expect(plugin.settings.autoPrepareCapture).toBe(true);
 

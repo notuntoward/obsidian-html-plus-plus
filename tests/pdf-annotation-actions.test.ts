@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { App, FileView, type WorkspaceLeaf } from "obsidian";
 import { MockMenu, MockNotice } from "commons/testing/obsidian-mock";
@@ -34,9 +34,11 @@ function fixture(doc: Document = document) {
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
 	MockMenu.last = null;
 	MockNotice.notices.length = 0;
 });
+afterEach(() => vi.unstubAllGlobals());
 
 describe("existing PDF annotation actions", () => {
 	it.each(["textAnnotation", "squareAnnotation"])("opens a %s context menu with edit and delete", (className) => {

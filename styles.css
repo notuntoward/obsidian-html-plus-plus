@@ -342,6 +342,10 @@
 	z-index: var(--layer-popover);
 }
 
+.hpp-selection-toolbar.hpp-pdf-copy-palette {
+	position: fixed;
+}
+
 .hpp-selection-toolbar .hpp-highlight-picker-color {
 	background: var(--hpp-selection-color);
 	border: 0;
@@ -492,8 +496,7 @@
 	scrollbar-width: thin;
 }
 
-.hpp-note-margin[hidden],
-.hpp-note-pin[hidden] {
+.hpp-note-margin[hidden] {
 	display: none;
 }
 
@@ -515,9 +518,48 @@
 	width: 26px;
 }
 
+.hpp-note-margin button.hpp-note-pin[hidden] {
+	display: none;
+}
+
 .hpp-note-pin svg {
 	height: 16px;
 	width: 16px;
+}
+
+.hpp-note-pin.hpp-note-pin-offscreen > svg {
+	height: 13px;
+	transform: translate(-3px, -3px);
+	width: 13px;
+}
+
+.hpp-note-pin-direction {
+	bottom: 0;
+	display: flex;
+	pointer-events: none;
+	position: absolute;
+	right: 0;
+}
+
+.hpp-note-pin-direction svg {
+	height: 11px;
+	stroke-width: 3px;
+	width: 11px;
+}
+
+.hpp-note-pin-group {
+	--hpp-note-pin-color: var(--background-secondary);
+	--hpp-note-pin-text: var(--text-normal);
+}
+
+.hpp-note-pin-count {
+	font-size: 9px;
+	font-weight: var(--font-semibold);
+	line-height: 10px;
+	pointer-events: none;
+	position: absolute;
+	right: 0;
+	top: 0;
 }
 
 .hpp-note-pin:focus-visible {

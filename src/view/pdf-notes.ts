@@ -1,9 +1,9 @@
 import { Menu, Notice, type App } from "obsidian";
 import { getHighlightColor, HIGHLIGHT_PALETTE, type HighlightColorName } from "commons/color";
-import { relativeDirection } from "commons/geometry";
+import { relativeDirection, type Direction } from "commons/geometry";
 import { writeClipboardItemsIn } from "commons/windows";
 import {
-	findPdfImageBlocks, findPdfTextBlock, findPdfTextBlocks, pdfTextBlockAnchor,
+	findPdfFigureBlocks, findPdfTextBlock, findPdfTextBlocks, pdfTextBlockAnchor,
 	type PdfOperatorList, type PdfTextBlock, type PdfTextRun,
 } from "commons/pdf";
 import {
@@ -14,10 +14,10 @@ import { addHighlightCategories } from "./highlight-actions";
 import { noteCardCss } from "./native-notes";
 import {
 	addNoteMenuItems, addNoteTextMenuItems, animateNoteFlash, createNotePin, installNoteHeader, installNoteHeaderGesture,
-	installToolbarNoteDrag, layoutNotePins, LINKED_FLASH_DURATION, NOTE_PIN_FOCUS_CSS, NOTE_PLACEMENT_PROMPT,
+	fitNoteMargin, installToolbarNoteDrag, LINKED_FLASH_DURATION, NOTE_PIN_FOCUS_CSS, NOTE_PLACEMENT_PROMPT,
 	NOTE_SAVE_DEBOUNCE_MS, noteAnchorStatus, noteDragScrollStep, notePinLabel, notePlacementCss, notePlacementKey,
-	notePlacementLabel, notePlacementLabelCss, notePreview, noteThemeOf, paintNotePin, paintToolbarNoteButton, placeNotePin,
-	revealNotePinInMargin, setNotePinIcon, updateNoteCategoryChip, type NoteClipboard,
+	notePlacementLabel, notePlacementLabelCss, notePreview, noteThemeOf, paintNotePin, paintToolbarNoteButton, placeGroupedNotePins,
+	revealNotePinInMargin, setNotePinIcon, updateNoteCategoryChip, type NoteClipboard, type NotePinLayoutItem,
 } from "./note-chrome";
 import { firstVisibleNoteAnchor, spatialNoteAnchor, nextNoteAnchor } from "./element-target";
 import { targetHighlightColor } from "./navigation";
@@ -74,6 +74,7 @@ export interface PdfNotesHost {
 	noteColor(): HighlightColorName;
 	colorLabel(color: HighlightColorName): string;
 	flashSetting(): PdfNoteFlashSetting;
+	flashUnlinkedNoteOnHover(): boolean;
 	tintOpenAnchor(): boolean;
 	flashHighlight(page: number, id: string, duration: number): void;
 	copyLink(note: { page: number; id: string; contents: string }): void;
@@ -84,6 +85,16 @@ export interface PdfNotesHost {
 }
 
 type Rect = { left: number; top: number; right: number; bottom: number };
+
+interface PdfImageCopyDiagnostic {
+	startedAt: string;
+	stages: { name: string; elapsedMs: number }[];
+	source?: [number, number];
+	output?: [number, number];
+	bytes?: number;
+	maxVisibleTaskGapMs: number;
+	error?: string;
+}
 
 interface ManagedNote {
 	id: string;
@@ -206,6 +217,13 @@ export class PdfNotesController {
 	private readonly win: Window;
 	private readonly notes = new Map<string, ManagedNote>();
 	private documentKey: object | null = null;
+	/**
+	 * Obsidian's menu Escape handler runs before note key handlers and removes our capture listener.
+	 * Remember the dismiss for the current task so the focused note control consumes that Escape.
+	 */
+	private menuDismissed = false;
+	private hoveredHighlight: string | null = null;
+	private hoveredAnchorNote: string | null = null;
 	private loading: Promise<void> | null = null;
 	private reloadAgain = false;
 	private blocks = new Map<number, PdfTextBlock[] | Promise<PdfTextBlock[] | null>>();
@@ -217,7 +235,7 @@ export class PdfNotesController {
 	private status: HTMLElement;
 	private hoveredPin: HTMLButtonElement | null = null;
 	private focusedPin: HTMLButtonElement | null = null;
-	private hoveredHighlight: string | null = null;
+
 	private flashAnimation: Animation | null = null;
 	private anchorAnimation: Animation | null = null;
 	private queue: Promise<unknown> = Promise.resolve();
@@ -228,6 +246,8 @@ export class PdfNotesController {
 	private readonly mutationObserver: MutationObserver;
 	private observedScroller: HTMLElement | null = null;
 	private stopToolbarDrag: (() => void) | null = null;
+	private readonly imageCopyDiagnostics: PdfImageCopyDiagnostic[] = [];
+	private imageCopyWatch: number | null = null;
 
 	constructor(private readonly host: PdfNotesHost) {
 		this.doc = host.contentEl.ownerDocument;
@@ -246,7 +266,10 @@ export class PdfNotesController {
 		this.doc.addEventListener("keydown", onKeydown, true);
 		const onMove = (event: MouseEvent): void => this.trackHighlightHover(event);
 		host.contentEl.addEventListener("mousemove", onMove, true);
-		const onLeave = (): void => { this.hoveredHighlight = null; };
+		const onLeave = (): void => {
+			this.hoveredHighlight = null;
+			this.hoveredAnchorNote = null;
+		};
 		host.contentEl.addEventListener("mouseleave", onLeave);
 		this.cleanups.push(() => {
 			this.doc.removeEventListener("keydown", onKeydown, true);
@@ -262,10 +285,7 @@ export class PdfNotesController {
 		this.refreshToolbarTint(button);
 		this.stopToolbarDrag = installToolbarNoteDrag<HTMLElement>(button, {
 			owner: this.host.contentEl,
-			start: () => {
-				void this.startPlacement();
-				return true;
-			},
+			start: () => this.startPlacement(),
 			active: () => !!this.placement,
 			placing: () => !!this.placement?.placing,
 			targetAt: (event) => this.candidateAt(event.clientX, event.clientY),
@@ -295,6 +315,7 @@ export class PdfNotesController {
 		this.clearPlacement();
 		this.stopToolbarDrag?.();
 		if (this.frame) this.win.cancelAnimationFrame(this.frame);
+		if (this.imageCopyWatch !== null) this.win.clearInterval(this.imageCopyWatch);
 		void this.flushDrafts();
 		for (const note of this.notes.values()) this.removeNote(note);
 		this.notes.clear();
@@ -479,7 +500,7 @@ export class PdfNotesController {
 		if (!record.popupRect) note.popupRect = defaultPdfNotePopupRect(this.anchorPdfRect(note), this.pageBox(note.page));
 		installNoteHeader(this.host.contentEl, shadow, header, notePreview(record.contents, record.id), {
 			toggle: () => this.setOpen(note, !note.open),
-			collapse: () => void this.close(note),
+			collapse: () => { if (!this.consumeMenuDismiss()) void this.close(note); },
 			remove: () => void this.remove(note),
 			move: () => this.startMove(note),
 			nudge: (dx, dy) => this.moveCard(note, dx, dy, true),
@@ -502,12 +523,13 @@ export class PdfNotesController {
 			event.stopPropagation();
 			const menu = new Menu();
 			addNoteTextMenuItems(menu, textarea, this.host.clipboard);
-			menu.showAtMouseEvent(event);
+			this.showDismissibleNoteMenu(menu, () => menu.showAtMouseEvent(event));
 		});
 		textarea.addEventListener("keydown", (event) => {
 			event.stopPropagation();
 			if (event.key !== "Escape" || event.isComposing) return;
 			event.preventDefault();
+			if (this.consumeMenuDismiss()) return;
 			void this.close(note);
 		});
 		textarea.addEventListener("input", () => {
@@ -576,6 +598,30 @@ export class PdfNotesController {
 			note.pin?.focus({ preventScroll: true });
 		}
 		if (persist && !open && storedOpen && !note.pending && this.host.editable()) this.enqueue(note, { kind: "note-update", id: note.id, update: { open, popupRect: note.popupRect } }, true);
+	}
+
+	private openFromPin(note: ManagedNote, pin: HTMLElement): void {
+		const direction = pin.getAttribute("data-hpp-linked-highlight-direction") ??
+			pin.getAttribute("data-hpp-note-anchor-direction");
+		if (!direction) {
+			this.setOpen(note, true);
+			return;
+		}
+		this.revealNoteAnchor(note);
+		this.setOpen(note, true, false);
+		const setting = this.host.flashSetting();
+		if (!note.linked || setting === "highlight" || setting === "both") this.flashAnchor(note);
+	}
+
+	private revealNoteAnchor(note: ManagedNote): void {
+		const scroller = this.scroller();
+		if (!scroller) return;
+		const rect = (note.anchorBox.hidden ? note.wrapper : note.anchorBox).getBoundingClientRect();
+		if (!rect.width && !rect.height) return;
+		const view = scroller.getBoundingClientRect();
+		const left = scroller.scrollLeft + rect.left + rect.width / 2 - (view.left + view.width / 2);
+		const top = scroller.scrollTop + rect.top + rect.height / 2 - (view.top + view.height / 2);
+		scroller.scrollTo({ left: Math.max(0, left), top: Math.max(0, top), behavior: "instant" });
 	}
 
 	private async close(note: ManagedNote): Promise<void> {
@@ -781,6 +827,31 @@ export class PdfNotesController {
 
 	// ── Menus ──────────────────────────────────────────────────────
 
+	private consumeMenuDismiss(): boolean {
+		if (!this.menuDismissed) return false;
+		this.menuDismissed = false;
+		return true;
+	}
+
+	/** Menus opened from note chrome must consume Escape before a focused pin or header key handler. */
+	private showDismissibleNoteMenu(menu: Menu, show: () => void): void {
+		const dismiss = (key: KeyboardEvent): void => {
+			if (key.key !== "Escape" || key.isComposing) return;
+			key.preventDefault();
+			key.stopImmediatePropagation();
+			menu.hide();
+		};
+		this.doc.addEventListener("keydown", dismiss, true);
+		this.win.addEventListener("keydown", dismiss, true);
+		menu.onHide(() => {
+			this.doc.removeEventListener("keydown", dismiss, true);
+			this.win.removeEventListener("keydown", dismiss, true);
+			this.menuDismissed = true;
+			this.win.setTimeout(() => { this.menuDismissed = false; }, 0);
+		});
+		show();
+	}
+
 	private openMenu(note: ManagedNote, position: { x: number; y: number }): void {
 		const menu = new Menu();
 		addNoteMenuItems(menu, {
@@ -791,7 +862,7 @@ export class PdfNotesController {
 			move: () => this.startMove(note),
 			remove: () => void this.remove(note),
 		});
-		menu.showAtPosition(position, this.doc);
+		this.showDismissibleNoteMenu(menu, () => menu.showAtPosition(position, this.doc));
 	}
 
 	private addCategories(menu: Menu, note: ManagedNote, heading = "Category"): void {
@@ -803,7 +874,7 @@ export class PdfNotesController {
 		const menu = new Menu();
 		this.addCategories(menu, note, "Note category");
 		const rect = chip.getBoundingClientRect();
-		menu.showAtPosition({ x: rect.left, y: rect.bottom }, this.doc);
+		this.showDismissibleNoteMenu(menu, () => menu.showAtPosition({ x: rect.left, y: rect.bottom }, this.doc));
 	}
 
 	// ── Geometry ───────────────────────────────────────────────────
@@ -914,9 +985,12 @@ export class PdfNotesController {
 			const content = await proxy.getTextContent();
 			const text = findPdfTextBlocks(content.items.filter((item): item is PdfTextRun =>
 				typeof (item as PdfTextRun).str === "string" && Array.isArray((item as PdfTextRun).transform)));
-			// Images are optional anchors; a page whose operators cannot be read still offers its paragraphs.
+			// Figure/image geometry is optional; a page whose operators cannot be read still offers its paragraphs.
 			const operators = await proxy.getOperatorList?.().catch(() => null);
-			return operators ? [...text, ...findPdfImageBlocks(operators)] : text;
+			const view = (proxy as { view?: number[] }).view ?? this.pageBox(page);
+			const width = view && view.length >= 4 ? Math.abs(view[2] - view[0]) : undefined;
+			const height = view && view.length >= 4 ? Math.abs(view[3] - view[1]) : undefined;
+			return operators ? [...text, ...findPdfFigureBlocks(operators, width, height)] : text;
 		})
 			.catch(() => null);
 		this.blocks.set(page, promise);
@@ -960,7 +1034,11 @@ export class PdfNotesController {
 		}
 		if (!this.scroller()) return;
 		this.ensureLayer();
-		for (const page of Array.from(this.host.contentEl.querySelectorAll<HTMLElement>(".page[data-page-number] canvas"))) {
+		const scroller = this.scroller();
+		const viewport = scroller?.getBoundingClientRect();
+		for (const page of Array.from(this.host.contentEl.querySelectorAll<HTMLElement>(".page[data-page-number]"))) {
+			const rect = page.getBoundingClientRect();
+			if (viewport && (rect.bottom < viewport.top - viewport.height || rect.top > viewport.bottom + viewport.height)) continue;
 			const number = this.pageOfNode(page);
 			if (number) this.pageBlocks(number);
 		}
@@ -1031,15 +1109,17 @@ export class PdfNotesController {
 			const top = note.anchorBox.hidden ? scrollerRect.top - marginRect.top : box.top - marginRect.top;
 			return { note, top };
 		}).sort((left, right) => left.top - right.top);
-		const layout = layoutNotePins(positions.map(({ top }) => top), scroller.clientHeight);
-		margin.classList.toggle("hpp-note-margin-scrollable", layout.scrollable);
 		const theme = noteThemeOf(this.host.contentEl);
-		for (const [index, { note }] of positions.entries()) {
+		const items: NotePinLayoutItem[] = [];
+		for (const { note, top } of positions) {
 			if (!note.pin) note.pin = this.createPin(margin, note);
-			placeNotePin(note.pin, layout.positions[index] ?? 0);
 			paintNotePin(note.pin, note.color, theme, notePreview(note.textarea.value, note.id), this.pinLabel(note));
-			this.updatePinDirection(note);
+			items.push({
+				pin: note.pin, top, direction: this.updatePinDirection(note), label: notePreview(note.textarea.value, note.id),
+				kind: note.linked ? "highlight" : note.record.anchor?.startsWith("image:") ? "image" : "paragraph",
+			});
 		}
+		placeGroupedNotePins(margin, items, fitNoteMargin(margin, scrollerRect));
 		this.refreshAnchorOutline();
 	}
 
@@ -1051,7 +1131,7 @@ export class PdfNotesController {
 
 	private createPin(margin: HTMLElement, note: ManagedNote): HTMLButtonElement {
 		const pin: HTMLButtonElement = createNotePin(margin, note.id, {
-			open: () => this.setOpen(note, true),
+			open: () => this.openFromPin(note, pin),
 			hoverChanged: (hovered) => {
 				if (hovered) this.hoveredPin = pin;
 				else if (this.hoveredPin === pin) this.hoveredPin = null;
@@ -1066,18 +1146,18 @@ export class PdfNotesController {
 			menu: (event) => this.openMenu(note, { x: event.clientX, y: event.clientY }),
 			remove: () => void this.remove(note),
 			move: () => this.startMove(note),
-			escape: () => this.scroller()?.focus(),
+			escape: () => { if (!this.consumeMenuDismiss()) this.scroller()?.focus(); },
 			placing: () => !!this.placement,
 		});
 		return pin;
 	}
 
-	private updatePinDirection(note: ManagedNote): void {
+	private updatePinDirection(note: ManagedNote): Direction | null {
 		const pin = note.pin;
 		const scroller = this.scroller();
-		if (!pin || !scroller) return;
-		let direction = null;
-		if (this.hoveredPin === pin && !this.placement && !note.anchorBox.hidden) {
+		if (!pin || !scroller) return null;
+		let direction: Direction | null = null;
+		if (!this.placement && !note.anchorBox.hidden) {
 			const rect = note.anchorBox.getBoundingClientRect();
 			const view = scroller.getBoundingClientRect();
 			const visible = rect.bottom > view.top && rect.top < view.bottom && rect.right > view.left && rect.left < view.right;
@@ -1086,7 +1166,8 @@ export class PdfNotesController {
 				{ x: view.left, y: view.top, w: view.width, h: view.height },
 			);
 		}
-		setNotePinIcon(pin, direction, note.linked);
+		setNotePinIcon(pin, direction, note.linked ? "highlight" : note.record.anchor?.startsWith("image:") ? "image" : "paragraph");
+		return direction;
 	}
 
 	private refreshAnchorOutline(): void {
@@ -1105,15 +1186,41 @@ export class PdfNotesController {
 	private trackHighlightHover(event: MouseEvent): void {
 		const target = event.target;
 		if (this.placement || !(target instanceof (this.win as Window & typeof globalThis).Element)) return;
+		if (target.closest(".hpp-pdf-note, .hpp-pdf-note-margin, .hpp-note-pin, [data-hpp-ui]")) {
+			this.hoveredHighlight = null;
+			this.hoveredAnchorNote = null;
+			return;
+		}
 		const section = target.closest<HTMLElement>("section.highlightAnnotation[data-annotation-id]") ??
 			this.highlightAtPoint(event.clientX, event.clientY);
 		const id = section?.dataset.annotationId ?? null;
-		if (id === this.hoveredHighlight) return;
-		this.hoveredHighlight = id;
-		const note = id ? this.notes.get(id) : undefined;
-		const setting = this.host.flashSetting();
-		if (!note || note.pending || (setting !== "note" && setting !== "both")) return;
-		this.flashNote(note);
+		if (id !== this.hoveredHighlight) {
+			this.hoveredHighlight = id;
+			if (id) {
+				const note = this.notes.get(id);
+				const setting = this.host.flashSetting();
+				if (note && !note.pending && (setting === "note" || setting === "both")) this.flashNote(note);
+			}
+		}
+		if (id) {
+			this.hoveredAnchorNote = null;
+			return;
+		}
+		const anchorNote = this.unlinkedNoteAtPoint(event.clientX, event.clientY);
+		const anchorId = anchorNote?.id ?? null;
+		if (anchorId === this.hoveredAnchorNote) return;
+		this.hoveredAnchorNote = anchorId;
+		if (!anchorNote || anchorNote.pending || !this.host.flashUnlinkedNoteOnHover()) return;
+		this.flashNote(anchorNote);
+	}
+
+	private unlinkedNoteAtPoint(x: number, y: number): ManagedNote | null {
+		for (const note of this.notes.values()) {
+			if (note.linked || note.pending || note.anchorBox.hidden) continue;
+			const rect = note.anchorBox.getBoundingClientRect();
+			if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) return note;
+		}
+		return null;
 	}
 
 	private highlightAtPoint(x: number, y: number): HTMLElement | null {
@@ -1174,10 +1281,19 @@ export class PdfNotesController {
 		const startScroll = scroller?.scrollTop ?? 0;
 		let pointer = { x: event.clientX, y: event.clientY };
 		let scrollTimer = 0;
+		const placementStart = note.linked ? null : this.startPlacement(note.id);
+		const updateTarget = (): void => {
+			const placement = this.placement;
+			if (!placement) return;
+			const box = this.candidateAt(pointer.x, pointer.y);
+			const target = box ? placement.targets.get(box) : undefined;
+			this.setPlacementTarget(target?.kind === "block" && target.page === note.page ? box : null, false);
+		};
 		const apply = (): void => {
 			const dy = pointer.y - startY + (scroller ? scroller.scrollTop - startScroll : 0);
 			note.wrapper.style.left = `${start.left + pointer.x - startX}px`;
 			note.wrapper.style.top = `${start.top + dy}px`;
+			updateTarget();
 		};
 		const autoScroll = (): void => {
 			scrollTimer = 0;
@@ -1198,11 +1314,46 @@ export class PdfNotesController {
 			this.doc.removeEventListener("mousemove", move, true);
 			this.doc.removeEventListener("mouseup", up, true);
 			if (scrollTimer) this.win.cancelAnimationFrame(scrollTimer);
-			this.commitCard(note, this.cardRect(note));
+			const rect = this.cardRect(note);
+			const finishDrop = async (): Promise<void> => {
+				if (placementStart) {
+					const started = await placementStart.catch(() => false);
+					const placement = this.placement;
+					const box = placement && started ? this.candidateAt(pointer.x, pointer.y) : null;
+					const target = box ? placement?.targets.get(box) : undefined;
+					if (placement && this.placement === placement) this.stopPlacement();
+					if (target?.kind === "block" && target.page === note.page &&
+						await this.attachDraggedNote(note, target.block, rect)) return;
+				}
+				this.commitCard(note, rect);
+			};
+			void finishDrop();
 		};
 		this.doc.addEventListener("mousemove", move, true);
 		this.doc.addEventListener("mouseup", up, true);
 		apply();
+	}
+
+	/** Re-anchors a card dragged onto a paragraph or image, keeping the dropped card position. */
+	private async attachDraggedNote(note: ManagedNote, block: PdfTextBlock, rect: Rect): Promise<boolean> {
+		const anchor = pdfTextBlockAnchor(block);
+		if (note.record.anchor === anchor) return false;
+		const box = this.pageBox(note.page);
+		const point = pdfNoteIconPoint(block.rect, box);
+		const popupRect = this.layerToPdf(note.page, rect) ?? note.popupRect;
+		const saved = await this.enqueue(note, {
+			kind: "note-update", id: note.id, update: { anchor, point, popupRect },
+		}, true);
+		if (!saved) {
+			this.layout();
+			return true;
+		}
+		note.record = { ...note.record, anchor, rect: [point[0] - 8, point[1] - 8, point[0] + 8, point[1] + 8] };
+		note.popupRect = popupRect;
+		this.layout();
+		this.setOpen(note, true, false);
+		new Notice(`Note attached to the selected ${block.kind === "image" ? "image" : "paragraph"} and saved.`);
+		return true;
 	}
 
 	private resizeCard(note: ManagedNote, event: MouseEvent): void {
@@ -1543,11 +1694,53 @@ export class PdfNotesController {
 		await this.placeTarget({ kind: "block", page, block });
 	}
 
+
+	/** True when the page containing this element has not finished loading its text and image geometry. */
+	imageBlocksPending(_clientX: number, _clientY: number, element: Element | null): boolean {
+		const page = this.pageOfNode(element);
+		if (!page) return false;
+		this.pageBlocks(page);
+		return !Array.isArray(this.blocks.get(page));
+	}
+
+	/** Resolves imageAt after the page's text and image geometry finishes loading. */
+	async imageAtAsync(clientX: number, clientY: number, element: Element | null): Promise<{ page: number; block: PdfTextBlock } | null> {
+		const page = this.pageOfNode(element);
+		if (!page) return null;
+		await this.loadBlocks(page);
+		return this.imageAt(clientX, clientY, element);
+	}
 	/** Copies the rendered pixels of a detected image, as HTML's Copy image does for snapshot images. */
 	async copyImage(page: number, block: PdfTextBlock): Promise<void> {
+		const diagnostic: PdfImageCopyDiagnostic = {
+			startedAt: new Date().toISOString(), stages: [], maxVisibleTaskGapMs: 0,
+		};
+		this.imageCopyDiagnostics.push(diagnostic);
+		if (this.imageCopyDiagnostics.length > 8) this.imageCopyDiagnostics.shift();
+		const started = this.win.performance.now();
+		const step = (name: string): void => {
+			diagnostic.stages.push({ name, elapsedMs: Math.round(this.win.performance.now() - started) });
+		};
+		if (this.imageCopyWatch !== null) this.win.clearInterval(this.imageCopyWatch);
+		let previous = started;
+		let visible = this.doc.visibilityState === "visible";
+		this.imageCopyWatch = this.win.setInterval(() => {
+			const now = this.win.performance.now();
+			if (visible && this.doc.visibilityState === "visible") {
+				diagnostic.maxVisibleTaskGapMs = Math.max(diagnostic.maxVisibleTaskGapMs, Math.round(now - previous));
+			}
+			visible = this.doc.visibilityState === "visible";
+			previous = now;
+			if (now - started >= 60_000 && this.imageCopyWatch !== null) {
+				this.win.clearInterval(this.imageCopyWatch);
+				this.imageCopyWatch = null;
+				step("watch.end");
+			}
+		}, 100);
+		step("begin");
 		try {
 			const view = this.pageView(page);
-			const canvas = view?.div.querySelector<HTMLCanvasElement>("canvas");
+			const canvas = view?.div.querySelector<HTMLCanvasElement>(".canvasWrapper > canvas");
 			const layer = this.pdfToLayer(page, block.rect);
 			const origin = view && this.pageOrigin(view);
 			if (!view || !canvas || !layer || !origin) throw new Error("The image is not rendered.");
@@ -1555,6 +1748,9 @@ export class PdfNotesController {
 			if (!win.ClipboardItem) throw new Error("Image clipboard access is unavailable in this window.");
 			const canvasBox = canvas.getBoundingClientRect();
 			const pageBox = view.div.getBoundingClientRect();
+			if (!canvasBox.width || !canvasBox.height || !canvas.width || !canvas.height) {
+				throw new Error("The PDF page canvas is not ready.");
+			}
 			const sx = canvas.width / canvasBox.width;
 			const sy = canvas.height / canvasBox.height;
 			const offsetX = canvasBox.left - pageBox.left;
@@ -1565,20 +1761,34 @@ export class PdfNotesController {
 			const height = Math.min(canvas.height - top, Math.round((layer.bottom - layer.top) * sy));
 			if (width <= 0 || height <= 0) throw new Error("The image has no rendered pixels.");
 			const crop = this.doc.createElement("canvas");
-			crop.width = width;
-			crop.height = height;
+			const scale = Math.min(1, 4096 / Math.max(width, height));
+			crop.width = Math.max(1, Math.round(width * scale));
+			crop.height = Math.max(1, Math.round(height * scale));
+			diagnostic.source = [width, height];
+			diagnostic.output = [crop.width, crop.height];
 			const context = crop.getContext("2d");
 			if (!context) throw new Error("The image could not be rendered.");
-			context.drawImage(canvas, left, top, width, height, 0, 0, width, height);
-			const blob = await new Promise<Blob>((resolve, reject) => crop.toBlob((result) => {
+			step("draw.begin");
+			context.drawImage(canvas, left, top, width, height, 0, 0, crop.width, crop.height);
+			step("draw.end");
+			step("encode.begin");
+			const png = new Promise<Blob>((resolve, reject) => crop.toBlob((result) => {
+				step("encode.end");
+				diagnostic.bytes = result?.size;
 				if (result) resolve(result);
 				else reject(new Error("The image could not be encoded."));
 			}, "image/png"));
-			if (!await writeClipboardItemsIn(win, [new win.ClipboardItem({ "image/png": blob })])) {
-				throw new Error("Image clipboard access is unavailable in this window.");
-			}
+			step("clipboard.begin");
+			const [copied] = await Promise.all([
+				writeClipboardItemsIn(win, [new win.ClipboardItem({ "image/png": png })]), png,
+			]);
+			step("clipboard.end");
+			if (!copied) throw new Error("Image clipboard access is unavailable in this window.");
 			new Notice("Image copied.");
+			step("end");
 		} catch (error) {
+			step("error");
+			diagnostic.error = String(error).slice(0, 300);
 			new Notice("HTML++ could not copy the image: " + String(error));
 		}
 	}

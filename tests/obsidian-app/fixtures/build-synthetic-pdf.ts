@@ -24,6 +24,8 @@ interface SyntheticPdfOptions {
 	outline?: { title: string; page: number; offset?: { left: number; top: number; zoom?: number }; child?: { title: string; page: number } };
 	/** Grey image XObjects drawn as [x, y, width, height] boxes, per page. */
 	images?: Partial<Record<number, [number, number, number, number][]>>;
+	/** Filled vector rectangles drawn as [x, y, width, height] boxes, per page. */
+	paths?: Partial<Record<number, [number, number, number, number][]>>;
 }
 
 /** Minimal PDF with Helvetica text and optional rectangles; `pages` is one array of lines per page. */
@@ -75,8 +77,10 @@ export function buildSyntheticPdf(pages: PageLine[][], annotations: Partial<Reco
 			return `BT /F1 ${line.size} Tf ${matrix} ${line.x} ${line.y} Tm (${pdfString}) Tj ET`;
 		}).join("\n");
 		const images = (options.images?.[index + 1] ?? []).map(([x, y, width, height]) => `\nq ${width} 0 0 ${height} ${x} ${y} cm /Im1 Do Q`).join("");
+		const paths = (options.paths?.[index + 1] ?? []).map(([x, y, width, height]) =>
+			`\nq 0.2 0.45 0.7 rg ${x} ${y} ${width} ${height} re f Q`).join("");
 		// A page background makes the crop self-identifying even where no annotation covers it.
-		const content = (background ? `q ${background.join(" ")} rg 0 0 595 ${pageHeight} re f Q\n` : "") + text + images;
+		const content = (background ? `q ${background.join(" ")} rg 0 0 595 ${pageHeight} re f Q\n` : "") + text + paths + images;
 		const contents = add(`<< /Length ${Buffer.byteLength(content, "latin1")} >>\nstream\n${content}\nendstream`);
 		const rects = annotations[index + 1] ?? [];
 		const annots = rects.length

@@ -37,6 +37,100 @@ async function selectedOutlinePaints(page: Page, region: Locator): Promise<boole
 	}, { before: Array.from(visible), after: Array.from(hidden) });
 }
 
+async function pickerAppearance(target: Locator) {
+	return target.evaluate((element) => {
+		const css = (node: Element) => {
+			const style = getComputedStyle(node);
+			return {
+				display: style.display,
+				background: style.backgroundColor,
+				color: style.color,
+				borderRadius: style.borderRadius,
+				borderWidth: style.borderTopWidth,
+				borderColor: style.borderTopColor,
+				padding: style.padding,
+				gap: style.gap,
+				fontSize: style.fontSize,
+				fontWeight: style.fontWeight,
+				height: style.height,
+				boxShadow: style.boxShadow,
+			};
+		};
+		return {
+			role: element.getAttribute("role"),
+			ariaLabel: element.getAttribute("aria-label"),
+			container: css(element),
+			buttons: Array.from(element.querySelectorAll<HTMLButtonElement>("button")).map((button) => ({
+				text: button.textContent,
+				ariaLabel: button.getAttribute("aria-label"),
+				title: button.title,
+				color: button.getAttribute("data-highlight-color"),
+				shortcut: button.getAttribute("aria-keyshortcuts"),
+				pressed: button.getAttribute("aria-pressed"),
+				style: css(button),
+			})),
+		};
+	});
+}
+
+test("PDF drag-selection color picker matches the HTML picker", async () => {
+	const run = await launchObsidian();
+	const { page } = run;
+	try {
+		const pdf = buildSyntheticPdf([[{ text: "PICKER PARITY TEXT", x: 72, y: 700, size: 14 }]]);
+		await page.evaluate(async ({ bytes }) => {
+			const app = (window as any).app;
+			await app.vault.createBinary("picker.pdf", Uint8Array.from(bytes).buffer);
+			const html = await app.vault.create("picker.html",
+				'<html><body><p><span id="pick">PICKER PARITY TEXT</span></p></body></html>');
+			const leaf = app.workspace.getLeaf("tab");
+			await leaf.openFile(html);
+			app.workspace.setActiveLeaf(leaf, { focus: true });
+		}, { bytes: Array.from(pdf) });
+		const frame = page.locator(".workspace-leaf.mod-active .hpp-view").frameLocator(".hpp-frame:not(.hpp-frame-pending)");
+		const span = frame.locator("#pick");
+		await expect(span).toBeVisible();
+		await span.evaluate((element) => {
+			const doc = element.ownerDocument;
+			const range = doc.createRange();
+			const text = element.firstChild!;
+			range.setStart(text, 0);
+			range.setEnd(text, text.textContent!.length);
+			const selection = doc.defaultView!.getSelection()!;
+			selection.removeAllRanges();
+			selection.addRange(range);
+			element.dispatchEvent(new doc.defaultView!.MouseEvent("mouseup", { bubbles: true }));
+		});
+		const htmlPicker = page.locator(".hpp-highlight-picker:visible");
+		await expect(htmlPicker).toBeVisible();
+		const htmlAppearance = await pickerAppearance(htmlPicker);
+		expect(htmlAppearance.buttons.map((button) => button.color)).toEqual(["pink", "yellow", "blue", "green"]);
+		expect(htmlAppearance.buttons.every((button) => button.text && button.text !== button.color),
+			"the gold-standard HTML picker labels every color").toBe(true);
+
+		await page.evaluate(async () => {
+			const app = (window as any).app;
+			const leaf = app.workspace.getLeaf("tab");
+			await leaf.openFile(app.vault.getFileByPath("picker.pdf"));
+			app.workspace.setActiveLeaf(leaf, { focus: true });
+		});
+		const text = page.locator('.pdf-viewer-container .page[data-page-number="1"] .textLayer > span').filter({ hasText: "PICKER PARITY TEXT" });
+		await expect(text).toBeVisible();
+		const box = await text.boundingBox();
+		if (!box) throw new Error("PDF text is not visible for selection");
+		await page.mouse.move(box.x + 1, box.y + box.height / 2);
+		await page.mouse.down();
+		await page.mouse.move(box.x + box.width - 1, box.y + box.height / 2, { steps: 5 });
+		await page.mouse.up();
+		const pdfPicker = page.locator(".hpp-pdf-copy-palette:visible");
+		await expect(pdfPicker).toBeVisible();
+		expect(await pickerAppearance(pdfPicker)).toEqual(htmlAppearance);
+	} finally {
+		await run.close();
+	}
+	expect(run.errors).toEqual([]);
+});
+
 for (const pdfPlus of [false, true]) {
 	test(`PDF and HTML highlight actions match with PDF++ ${pdfPlus ? "enabled" : "disabled"}`, async () => {
 		const run = await launchObsidian(pdfPlus ? { pdfPlus: { release: PDF_PLUS, hoverPDFLinkToOpen: false } } : {});

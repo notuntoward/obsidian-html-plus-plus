@@ -525,3 +525,24 @@ export function createHighlightSwatch(
 	button.addEventListener("click", options.onClick);
 	return button;
 }
+
+export function mountHighlightPickerButtons(
+	parent: HTMLElement,
+	settings: Partial<Record<HighlightSlotLabelSettingKey, string>>,
+	theme: HighlightTheme,
+	onPick: (color: HighlightColorName) => void,
+): HTMLButtonElement[] {
+	return HIGHLIGHT_SLOT_ORDER.map((color, index) => {
+		const label = getHighlightSlotLabel(settings, color);
+		return createHighlightSwatch(parent, color, {
+			className: "hpp-highlight-picker-color",
+			theme,
+			text: label,
+			label: `Highlight as ${label} (${index + 1})`,
+			title: `Highlight as ${label} (${index + 1})`,
+			pressed: false,
+			keyShortcut: String(index + 1),
+			onClick: () => onPick(color),
+		});
+	});
+}
