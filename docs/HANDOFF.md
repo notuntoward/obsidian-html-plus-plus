@@ -1,5 +1,50 @@
 # HTML++ handoff
 
+## 2026-12-21 - Published checkpoint; cold PDF image-copy freeze remains open
+
+The user explicitly paused this incomplete stage to continue in a new session. This entry supersedes older pending pin-acceptance, artifact and next-reproduction instructions below.
+
+### Publication and completed work
+
+- Both original checkouts are on `commons-adoption`. Source checkpoints were committed and pushed before this handoff: HTML++ `477198b18531e2322d748902ab284a33fb6e55dc`; commons `a635bd91bca3a453e6fe4fa8d527134a50f766d7`. This also published the earlier related PDF/note commits that were ahead of origin. Both source tips were verified remotely, with clean worktrees before this documentation update. No tags, release, default-branch changes, hook bypasses or attribution overrides.
+- **User accepted all pin behavior.** Keep persistent offscreen arrows, the same object-type icon plus arrow badge, click-to-reveal/flash and proportional long-document grouping. Each direction's hard one-third cap includes its group control; preserve current-view pins and keep the nearest offscreen anchors individual. Actual CSS visibility, native SVGs, group choice/navigation and pixel changes are tested. Do not change accepted pins while debugging copying.
+- PDF image actions now find vector/mixed figures through commons, wait for cold geometry, choose the actual rendered page canvas, reject unrendered crops and cap output at 4096 pixels per side. Copy image and Add note work, including saved image-note anchors. Pending paragraph-column/citation, drag/reanchor, menu/hover and selection-picker changes from the interrupted work were preserved, tested as recorded below and published.
+- Latest verified runtime artifact: `C:\Users\scott\repos\obsidian-html-plus-plus\main.js`; SHA-256 `642bfeaa5f84f7cd45134400e03b7ba04fa869244d47a28fef1c91098f1a4ab6`; build start `1797893595721`, mtime `2026-12-21T22:53:18.635Z`. Fingerprints: `watch.end`, `clipboard.begin`, `hpp-note-pin-group`. CSS SHA-256 remains `52ccd72138b0341aca6ca614a5ebb9f63a3c45088a699b6906da0c2659f03e59`.
+
+### Remaining failure and what the evidence does not prove
+
+- User report: the first right-click Copy image of the supplied `Runge25LaboratoryMiceEngrafted.pdf` figure after starting Obsidian can freeze keyboard/mouse input for roughly 30 seconds, then recover with a correct clipboard image. Later copies, including the same figure, work. **There is no established root cause or fix.**
+- Original retained real-session traces (UTC): renderer startup `22:22:10.694`; copies at `22:22:24.502` and `22:23:41.606` finished in 77/78 ms, with maximum visible renderer timer gaps of 115/130 ms during the original five-second sampling window. Drawing took 1-3 ms; PNG encoding and the clipboard call completed quickly. Both crops were 1398x1323 pixels / 483420 PNG bytes. The user confirmed the first copy froze in that same session.
+- A renderer timer can continue while native window/input handling stalls, and five seconds cannot exclude a later renderer stall. Do not infer the freeze is fixed, blame the clipboard implementation, or blame other plugins from these timings alone.
+- One user-driven genuine restart changed the main PID from 31608 to 7928. That first copy did **not** freeze: renderer startup `22:40:58.507`, copy `22:41:32.729` (34.222 seconds later), completion 143 ms, maximum five-second timer gap 258 ms. The earlier first copy began 13.808 seconds after renderer startup. Startup timing is a competing explanation, not a proven cause; no copy-code fix preceded this successful attempt.
+- To observe beyond five seconds, the final source edit only extends `PdfNotesController.imageCopyDiagnostics` sampling to 60 seconds and appends `watch.end`. It retains at most eight content-free operations per controller, with owner-window timers cleared on disposal/next copy. Diagnostics are temporary and must be removed after the cause is established, or retained only by agreement.
+- A separate Windows observer was tested against an owned, message-only window's known busy loop. It samples native WM_NULL responsiveness, CPU, memory, threads, priority and clipboard owner/open-window PIDs; it never reads clipboard contents. Targeting is restricted to the same user's default-profile Obsidian process tree, excluding disposable profiles. It tolerates overlapping old/new processes during restart.
+- The first observer stopped on that restart overlap and missed the successful cold copy. The corrected four-minute run ended normally at `22:58:37.591`, with 87 responsive native-window samples and no native stall. After the new main PID 58664 appeared at `22:55:36`, the clipboard sequence stayed 8229 and owner PID stayed zero. **No image copy was confirmed in that window:** the user's result form and subsequent diagnostic retrieval were interrupted. Do not treat this as a passed reproduction or assume whether the user copied afterward.
+- Observed host metadata: Electron 43.8.4, Chromium 150.0.7871.250; Electron `app.getVersion()` returned 1.15.0.
+
+### Resume with one discriminating observation
+
+1. Read each checkout's current instructions and verify `commons-adoption`; do not recreate checkouts or relink vaults. Load the Obsidian CLI skill before live diagnostics. Agents do not reload Main or automate personal-vault regressions.
+2. **Before any reload/restart, preserve existing in-memory copy diagnostics from Main if it is already open.** The final attempted retrieval was interrupted, so the latest 60-second records and loaded fingerprint are unknown. CLI commands can launch a closed app; do not start Main merely to probe it.
+3. Use the bounded read-only probe below. It returns metadata and at most three copies from each of four controllers, not note/PDF text. `require("obsidian")` does not work in CLI eval; the Electron remote PID lookup does.
+
+```bash
+Obsidian.com vault=Main eval 'code=(() => {const p=app.plugins.plugins["html-plus-plus"];if(!p)return JSON.stringify({error:"HTML++ is not loaded"});const all=[...p.pdfNotes.values(),...Array.from(p.pdfReadOnlyNotes.values(),entry=>entry.notes)];return JSON.stringify({rendererStarted:new Date(performance.timeOrigin).toISOString(),mainPid:require("electron").remote.process.pid,controllers:all.length,copies:all.slice(0,4).map(n=>({minuteWatchLoaded:n.copyImage.toString().includes("watch.end"),records:n.imageCopyDiagnostics?.slice(-3)}))});})()'
+```
+
+4. Compare the actual failing copy with renderer and native-window response over the full relevant interval. If another cold attempt is necessary, first make the observer ready and allow enough time for the user to restart/copy; the last short observation window missed the operation. Do not repeat speculative fixes or request repeated restarts without a distinguishing measurement.
+5. Once the observed condition is understood, build a focused functional regression that fails before the fix and asserts responsiveness plus decoded clipboard pixels at the actual boundary. Current app tests intercept native clipboard writes; they cannot prove OS clipboard latency. Use isolated synthetic/disposable data for automated repros, not Main; the supplied PDF is only read/copied into the disposable vault.
+6. Preserve accepted pins, implement the targeted fix, bundle/fingerprint, run affected focused checks and document remaining real-app evidence. Full commons/consumer gates still require the user's stage-gate request. Do not call this stage complete yet.
+
+Machine-local evidence is retained under `C:\Users\scott\.copilot\session-state\c1008478-90dd-4917-adb4-696d73eedb11\files`: `copy-watchdog.cs`, `copy-watchdog.exe`, `cold-copy-native-watch.jsonl` and `cold-copy-native-watch-2.jsonl`. Read these outside-workspace files through the direct POSIX shell, not workspace file tools. The observer has ended; the temporary `.copy-watchdog.cs` was removed from commons before committing. A new machine will not have this local evidence.
+
+### Validation and still-open gates
+
+- After the final 60-second diagnostic edit: `npx vitest run tests/pdf-notes.test.ts` (10 passed), `npm run typecheck`, `npx eslint src/view/pdf-notes.ts`, `npm run bundle` and `npm run verify -- watch.end` all exited zero; mtime/hash/fingerprints were checked. This is a successful production bundle, **not** a passed full `npm run build`.
+- Reused unchanged accepted-pin evidence: 75 focused tests (73 unit + two README); 14 selected browser cases; four selected native app cases, plus the supplied-PDF figure case. Earlier focused commons evidence: 18 text-block/guardrail tests, typecheck and changed-source lint. Earlier full/preview results below are historical, not a new whole-stage pass.
+- Full build, full browser, full commons and required consumer gates remain deferred. The additional native PDF note-color case intermittently reports `#injectLinkAnnotations: Error: render method must be called before injectLinkAnnotations`; community-review lint has documented existing findings. Neither is claimed fixed or bypassed.
+- Publication reused these results; no application checks or rebuild are needed for this handoff-only update. No dependency installs, Main note writes, agent-triggered Main reloads, vault-link/settings changes or speculative clipboard algorithm replacement were made during this investigation.
+
 ## 2026-12-21 - Persistent offscreen arrows; real clipboard stall needs timings
 
 - Follow-up requirements are implemented in shared note chrome for both adapters: keep the same object icon on/off screen (note, image, highlighter), with a separate directional badge. Mixed-type groups use a stack icon; homogeneous groups keep their type icon. Group menus retain each member's type icon.
