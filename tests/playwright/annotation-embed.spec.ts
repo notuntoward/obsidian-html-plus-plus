@@ -15,9 +15,12 @@ const bundle = buildSync({
 					metadataCache: { getFirstLinkpathDest: () => file },
 					vault: { cachedRead: async () => '<img src="https://example.invalid/leak"><p><mark class="single-file-highlight single-file-highlight-blue" data-singlefile-highlight-id="1">' + "long quoted text ".repeat(20) + '</mark></p>' },
 				},
+				register(callback) {
+					window.addEventListener("pagehide", callback, { once: true });
+				},
 				registerMarkdownPostProcessor(callback) {
 					const section = document.querySelector(".section");
-					if (section) callback(section, { sourcePath: "source.md" });
+					if (section) callback(section, { sourcePath: "source.md", addChild: child => plugin.register(() => child.unload()) });
 				},
 				registerEditorExtension(extension) {
 					const host = document.querySelector(".editor-host");

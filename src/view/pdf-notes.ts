@@ -1,9 +1,9 @@
 import { Menu, Notice, type App } from "obsidian";
-import { getHighlightColor, HIGHLIGHT_PALETTE, type HighlightColorName } from "commons/color";
+import { getHighlightColor, getHighlightTextColor, HIGHLIGHT_PALETTE, type HighlightColorName } from "commons/color";
 import { relativeDirection, type Direction } from "commons/geometry";
 import { writeClipboardItemsIn } from "commons/windows";
 import {
-	findPdfFigureBlocks, findPdfTextBlock, findPdfTextBlocks, pdfTextBlockAnchor,
+	findPdfFigureBlocksAsync, findPdfTextBlock, findPdfTextBlocks, pdfTextBlockAnchor,
 	type PdfOperatorList, type PdfTextBlock, type PdfTextRun,
 } from "commons/pdf";
 import {
@@ -14,9 +14,9 @@ import { addHighlightCategories } from "./highlight-actions";
 import { noteCardCss } from "./native-notes";
 import {
 	addNoteMenuItems, addNoteTextMenuItems, animateNoteFlash, createNotePin, installNoteHeader, installNoteHeaderGesture,
-	fitNoteMargin, installToolbarNoteDrag, LINKED_FLASH_DURATION, NOTE_PIN_FOCUS_CSS, NOTE_PLACEMENT_PROMPT,
-	NOTE_SAVE_DEBOUNCE_MS, noteAnchorStatus, noteDragScrollStep, notePinLabel, notePlacementCss, notePlacementKey,
-	notePlacementLabel, notePlacementLabelCss, notePreview, noteThemeOf, paintNotePin, paintToolbarNoteButton, placeGroupedNotePins,
+	fitNoteMargin, installToolbarNoteDrag, LINKED_FLASH_DURATION, NOTE_PLACEMENT_PROMPT,
+	NOTE_SAVE_DEBOUNCE_MS, noteAnchorStatus, noteDragScrollStep, notePinLabel, notePlacementKey,
+	notePlacementLabel, notePlacementLabelPosition, notePreview, noteThemeOf, paintNotePin, paintToolbarNoteButton, placeGroupedNotePins,
 	revealNotePinInMargin, setNotePinIcon, updateNoteCategoryChip, type NoteClipboard, type NotePinLayoutItem,
 } from "./note-chrome";
 import { firstVisibleNoteAnchor, spatialNoteAnchor, nextNoteAnchor } from "./element-target";
@@ -135,7 +135,6 @@ interface Placement {
 	target: HTMLElement | null;
 	movingId: string | null;
 	placing: boolean;
-	baseStyle: string;
 	label: HTMLElement;
 }
 
@@ -160,20 +159,21 @@ export function pdfNoteIconPoint(anchor: PdfAnnotationRect, pageBox: number[] | 
 	return [Math.min(anchor[2] + ICON_OFFSET, right), anchor[3] - ICON_OFFSET];
 }
 
-/** Hides PDF.js's own icon and popup for managed notes; text icons stay laid out so note links can find them. */
-export function pdfNoteHideCss(scope: string, notes: readonly { id: string; linked: boolean; popupId?: string }[]): string {
-	const escape = (value: string): string => value.replace(/["\\]/g, "\\$&");
-	return notes.flatMap(({ id, linked, popupId }) => {
-		const rules = [
-			`${scope} section.popupAnnotation[aria-controls~="pdfjs_internal_id_${escape(id)}"]`,
-			`${scope} .popupWrapper[data-annotation-id="${escape(id)}"]`,
-			...(popupId ? [`${scope} section.popupAnnotation[data-annotation-id="${escape(popupId)}"]`] : []),
-		].map((selector) => `${selector} { display: none !important; }`);
-		if (!linked) {
-			rules.push(`${scope} section.textAnnotation[data-annotation-id="${escape(id)}"] { visibility: hidden !important; pointer-events: none !important; }`);
-		}
-		return rules;
-	}).join("\n");
+/** Synchronizes PDF.js annotation visibility without changing unmanaged annotations. */
+export function syncPdfNoteVisibility(root: HTMLElement, notes: readonly { id: string; linked: boolean; popupId?: string }[]): void {
+	const ids = new Set(notes.map((note) => note.id));
+	const unlinked = new Set(notes.filter((note) => !note.linked).map((note) => note.id));
+	const popupIds = new Set(notes.flatMap((note) => note.popupId ? [note.popupId] : []));
+	const selector = "section.popupAnnotation, .popupWrapper, section.textAnnotation, .hpp-pdf-hidden-popup, .hpp-pdf-hidden-icon";
+	for (const element of Array.from(root.querySelectorAll<HTMLElement>(selector))) {
+		const id = element.dataset.annotationId ?? "";
+		const controls = (element.getAttribute("aria-controls") ?? "").split(/\s+/);
+		const popup = element.matches(".popupWrapper") && ids.has(id) ||
+			element.matches("section.popupAnnotation") && (popupIds.has(id) || controls.some((value) =>
+				value.startsWith("pdfjs_internal_id_") && ids.has(value.slice("pdfjs_internal_id_".length))));
+		element.classList.toggle("hpp-pdf-hidden-popup", popup);
+		element.classList.toggle("hpp-pdf-hidden-icon", element.matches("section.textAnnotation") && unlinked.has(id));
+	}
 }
 
 /** The PDF /C color written for a highlight category: the light palette color, as 0-1 RGB. */
@@ -229,8 +229,6 @@ export class PdfNotesController {
 	private blocks = new Map<number, PdfTextBlock[] | Promise<PdfTextBlock[] | null>>();
 	private layer: HTMLElement | null = null;
 	private margin: HTMLElement | null = null;
-	private style: HTMLStyleElement;
-	private placementStyle: HTMLStyleElement | null = null;
 	private placement: Placement | null = null;
 	private status: HTMLElement;
 	private hoveredPin: HTMLButtonElement | null = null;
@@ -255,7 +253,6 @@ export class PdfNotesController {
 		if (!win) throw new Error("PDF notes require their owner window.");
 		this.win = win;
 		host.contentEl.setAttribute("data-hpp-pdf-notes", "");
-		this.style = host.contentEl.createEl("style", { attr: { "data-hpp-pdf-notes-style": "" } });
 		this.status = host.contentEl.createDiv({
 			cls: "hpp-note-placement-status", attr: { role: "status", "aria-live": "polite" },
 		});
@@ -324,7 +321,7 @@ export class PdfNotesController {
 		for (const cleanup of this.cleanups.splice(0)) cleanup();
 		this.layer?.remove();
 		this.margin?.remove();
-		this.style.remove();
+		syncPdfNoteVisibility(this.host.contentEl, []);
 		this.status.remove();
 		this.host.contentEl.removeAttribute("data-hpp-pdf-notes");
 	}
@@ -419,7 +416,7 @@ export class PdfNotesController {
 			this.removeNote(note);
 			this.notes.delete(note.id);
 		}
-		this.refreshHideCss();
+		this.refreshNoteVisibility();
 	}
 
 	private applyRecord(note: ManagedNote, record: PdfNoteRecord): void {
@@ -438,20 +435,16 @@ export class PdfNotesController {
 		this.paint(note);
 	}
 
-	private refreshHideCss(): void {
+	private refreshNoteVisibility(): void {
+		syncPdfNoteVisibility(this.host.contentEl, Array.from(this.notes.values())
+			.filter((note) => !note.pending)
+			.map((note) => ({ id: note.id, linked: note.linked, popupId: note.record.popupId })));
 		const theme = noteThemeOf(this.host.contentEl);
-		const tints = this.host.tintOpenAnchor()
-			? Array.from(this.notes.values()).filter((note) => note.open && !note.linked)
-				.map((note) => `.hpp-pdf-note-anchor[data-note-id="${note.id}"] { background-color: color-mix(in srgb, ${getHighlightColor(note.color, theme)} 8%, transparent); }`)
-			: [];
-		const css = [
-			pdfNoteHideCss("[data-hpp-pdf-notes]", Array.from(this.notes.values())
-				.filter((note) => !note.pending)
-				.map((note) => ({ id: note.id, linked: note.linked, popupId: note.record.popupId }))),
-			NOTE_PIN_FOCUS_CSS,
-			...tints,
-		].join("\n");
-		if (this.style.textContent !== css) this.style.textContent = css;
+		for (const note of this.notes.values()) {
+			const tinted = this.host.tintOpenAnchor() && note.open && !note.linked;
+			note.anchorBox.classList.toggle("hpp-pdf-note-anchor-tinted", tinted);
+			if (tinted) note.anchorBox.setCssProps({ "--hpp-note-anchor-tint": getHighlightColor(note.color, theme) });
+		}
 	}
 
 	// ── Note elements ──────────────────────────────────────────────
@@ -560,7 +553,7 @@ export class PdfNotesController {
 		const preview = notePreview(note.textarea.value, note.id);
 		note.header.setAttribute("title", `Move or collapse note: ${preview}`);
 		updateNoteCategoryChip(note.header, note.linked, this.host.colorLabel(note.color), (chip) => this.openCategoryMenu(note, chip));
-		this.refreshHideCss();
+		this.refreshNoteVisibility();
 		this.schedule();
 	}
 
@@ -597,7 +590,7 @@ export class PdfNotesController {
 		} else {
 			note.pin?.focus({ preventScroll: true });
 		}
-		if (persist && !open && storedOpen && !note.pending && this.host.editable()) this.enqueue(note, { kind: "note-update", id: note.id, update: { open, popupRect: note.popupRect } }, true);
+		if (persist && !open && storedOpen && !note.pending && this.host.editable()) void this.enqueue(note, { kind: "note-update", id: note.id, update: { open, popupRect: note.popupRect } }, true);
 	}
 
 	private openFromPin(note: ManagedNote, pin: HTMLElement): void {
@@ -637,7 +630,7 @@ export class PdfNotesController {
 			if (this.notes.get(note.id) !== note) return;
 			this.removeNote(note);
 			this.notes.delete(note.id);
-			this.refreshHideCss();
+			this.refreshNoteVisibility();
 			this.layout();
 			return;
 		}
@@ -802,7 +795,7 @@ export class PdfNotesController {
 			this.discardDraft(note);
 			this.removeNote(note);
 			this.notes.delete(note.id);
-			this.refreshHideCss();
+			this.refreshNoteVisibility();
 			this.layout();
 			new Notice("Note deleted and saved.");
 		}
@@ -990,7 +983,7 @@ export class PdfNotesController {
 			const view = (proxy as { view?: number[] }).view ?? this.pageBox(page);
 			const width = view && view.length >= 4 ? Math.abs(view[2] - view[0]) : undefined;
 			const height = view && view.length >= 4 ? Math.abs(view[3] - view[1]) : undefined;
-			return operators ? [...text, ...findPdfFigureBlocks(operators, width, height)] : text;
+			return operators ? [...text, ...await findPdfFigureBlocksAsync(operators, this.win, width, height)] : text;
 		})
 			.catch(() => null);
 		this.blocks.set(page, promise);
@@ -1036,6 +1029,7 @@ export class PdfNotesController {
 		this.ensureLayer();
 		const scroller = this.scroller();
 		const viewport = scroller?.getBoundingClientRect();
+		if (!viewport || viewport.width <= 0 || viewport.height <= 0) return;
 		for (const page of Array.from(this.host.contentEl.querySelectorAll<HTMLElement>(".page[data-page-number]"))) {
 			const rect = page.getBoundingClientRect();
 			if (viewport && (rect.bottom < viewport.top - viewport.height || rect.top > viewport.bottom + viewport.height)) continue;
@@ -1070,7 +1064,7 @@ export class PdfNotesController {
 			note.anchorBox.style.setProperty("--hpp-note-pin-focus-color", highlight ?? getHighlightColor(note.color, theme));
 		}
 		this.layoutPins();
-		this.refreshHideCss();
+		this.refreshNoteVisibility();
 	}
 
 	private setBox(element: HTMLElement, rect: Rect, width: number, height: number): void {
@@ -1406,10 +1400,14 @@ export class PdfNotesController {
 		label.textContent = notePlacementLabel(!!movingId);
 		const moving = movingId ? this.notes.get(movingId) : undefined;
 		const color = moving?.color ?? this.host.noteColor();
-		const baseStyle = notePlacementCss(color, noteThemeOf(this.host.contentEl), ".pdf-viewer-container");
-		this.placementStyle ??= this.host.contentEl.createEl("style", { attr: { "data-hpp-note-placement": "" } });
-		this.placementStyle.textContent = baseStyle;
-		const placement: Placement = { candidates: [], targets: new Map(), target: null, movingId, placing: false, baseStyle, label };
+		const theme = noteThemeOf(this.host.contentEl);
+		const fill = getHighlightColor(color, theme);
+		scroller.setCssProps({
+			"--hpp-note-placement-fill": fill,
+			"--hpp-note-placement-edge": `color-mix(in srgb, ${fill} 65%, ${theme === "dark" ? "#fff" : "#000"})`,
+			"--hpp-note-placement-text": getHighlightTextColor(color, theme),
+		});
+		const placement: Placement = { candidates: [], targets: new Map(), target: null, movingId, placing: false, label };
 		this.placement = placement;
 		scroller.classList.add("hpp-note-placement-active");
 		this.host.placementChanged(true);
@@ -1518,13 +1516,10 @@ export class PdfNotesController {
 			return;
 		}
 		target.classList.add("hpp-note-anchor-active");
-		const scroller = this.scroller();
-		const origin = scroller?.getBoundingClientRect();
 		const rect = target.getBoundingClientRect();
 		placement.label.classList.add("hpp-note-target-label-visible");
-		const css = notePlacementLabelCss(placement.baseStyle, rect, this.win.innerWidth);
-		if (this.placementStyle && this.placementStyle.textContent !== css) this.placementStyle.textContent = css;
-		if (origin) placement.label.style.setProperty("position", "fixed");
+		const { left, top } = notePlacementLabelPosition(rect, this.win.innerWidth);
+		placement.label.setCssProps({ "--hpp-note-label-left": `${left}px`, "--hpp-note-label-top": `${top}px` });
 		if (announce) this.status.textContent = noteAnchorStatus(placement.candidates.indexOf(target), placement.candidates.length);
 	}
 
@@ -1564,9 +1559,9 @@ export class PdfNotesController {
 		this.placement = null;
 		for (const box of placement.candidates) box.remove();
 		placement.label.remove();
-		this.placementStyle?.remove();
-		this.placementStyle = null;
-		this.scroller()?.classList.remove("hpp-note-placement-active");
+		const scroller = this.scroller();
+		scroller?.classList.remove("hpp-note-placement-active");
+		scroller?.setCssProps({ "--hpp-note-placement-fill": "", "--hpp-note-placement-edge": "", "--hpp-note-placement-text": "" });
 		this.status.textContent = "";
 		this.host.placementChanged(false);
 		this.refreshAnchorOutline();
@@ -1620,7 +1615,7 @@ export class PdfNotesController {
 	// ── Selection and image entry points ──────────────────────────
 
 	private pageOfNode(node: Node | null): number | null {
-		const element = node?.instanceOf(Element) ? node as Element : node?.parentElement;
+		const element = node?.instanceOf(Element) ? node : node?.parentElement;
 		const page = Number(element?.closest<HTMLElement>(".page[data-page-number]")?.dataset.pageNumber);
 		return Number.isInteger(page) && page > 0 ? page : null;
 	}

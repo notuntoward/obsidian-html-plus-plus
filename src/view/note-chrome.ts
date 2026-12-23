@@ -178,9 +178,9 @@ export function createNotePin(margin: HTMLElement, id: string, callbacks: NotePi
 	});
 	pin.addEventListener("keydown", (event) => {
 		if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey || callbacks.placing()) return;
-		const action = event.key === "Delete" || event.key === "Backspace" ? callbacks.remove
-			: event.key.toLowerCase() === "m" ? callbacks.move
-				: event.key === "Escape" ? callbacks.escape : null;
+		const action = event.key === "Delete" || event.key === "Backspace" ? () => callbacks.remove()
+			: event.key.toLowerCase() === "m" ? () => callbacks.move()
+				: event.key === "Escape" ? () => callbacks.escape() : null;
 		if (!action) return;
 		event.preventDefault();
 		event.stopPropagation();
@@ -300,8 +300,8 @@ export function installNoteHeader(
 	});
 	shadow.querySelector(".note-anchor")?.remove();
 	for (const [className, name, icon, action] of [
-		["hpp-note-collapse", "Collapse note to margin", "arrow-right-to-line", callbacks.collapse],
-		["note-remove", "Delete note", "trash-2", callbacks.remove],
+		["hpp-note-collapse", "Collapse note to margin", "arrow-right-to-line", () => callbacks.collapse()],
+		["note-remove", "Delete note", "trash-2", () => callbacks.remove()],
 	] as const) {
 		shadow.querySelector(`.${className}`)?.remove();
 		const control = owner.createEl("button", {
@@ -557,9 +557,15 @@ export function notePlacementCss(color: HighlightColorName, theme: NoteTheme, ro
 }
 
 /** Positions the target label above the active target, kept within the viewport. */
+export function notePlacementLabelPosition(rect: DOMRect, viewportWidth: number, origin = { left: 0, top: 0 }): { left: number; top: number } {
+	return {
+		left: Math.max(0, Math.min(Math.round(rect.left - origin.left), viewportWidth - 150)) + origin.left,
+		top: Math.max(0, Math.round(rect.top - origin.top - 28)) + origin.top,
+	};
+}
+
 export function notePlacementLabelCss(baseStyle: string, rect: DOMRect, viewportWidth: number, origin = { left: 0, top: 0 }): string {
-	const left = Math.max(0, Math.min(Math.round(rect.left - origin.left), viewportWidth - 150)) + origin.left;
-	const top = Math.max(0, Math.round(rect.top - origin.top - 28)) + origin.top;
+	const { left, top } = notePlacementLabelPosition(rect, viewportWidth, origin);
 	return `${baseStyle}\n[data-hpp-note-target-label].hpp-note-target-label-visible { left: ${left}px !important; top: ${top}px !important; }`;
 }
 

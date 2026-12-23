@@ -25,6 +25,25 @@ start dependent work on the assumption that an incomplete feature is "close
 enough"; continue independent authorized work where possible. Checkpoints are
 opportunities to report progress, not automatic stops or requests to continue.
 
+## Mandatory PDF / HTML / Markdown parity gate
+
+The same annotation operation MUST look and behave alike in PDF and HTML, including its Markdown output. A working implementation in each format, tested independently, is NOT parity. Do not ship a one-format UI change or infer equivalence from state, markers, a single pixel, or the existence of a canvas.
+
+For rectangular areas, acceptance requires paired tests using equivalent synthetic content and the actual generated styles:
+
+- Both toolbars use the same crop icon, **Area** label, tool-cell styling and position immediately after **Note**, including narrow layouts.
+- Both sources show an unfilled outline in the chosen color, with border actions for recolor, note, copy and deletion. The interior remains usable. Escape, outside click and tool changes dismiss actions.
+- Both Markdown Reading view AND Live Preview show only the original selected content, with the same available-width/aspect-ratio policy. No annotation tint, outline, extra open button, padding, PDF toolbar, document remainder or following pages may appear.
+- Test empty/media/nested HTML targets as well as text, persisted geometry, real painted crop pixels, copied links, existing/reused embeds and plugin load/reload order. A prepared link or a Reading-view-only render is not proof of the paste path.
+- HTML byte patches and saved markers must remain resolvable after stock SingleFile editor note/highlight saves. Keep the real stock-saved fixtures.
+- Display sizing MUST be shared across PDF/HTML and Reading/Live Preview: native width aliases, native-derived hover grips, keyboard/exact-width controls, context presets/Fit and cancellation. Assert persisted note bytes, independent duplicate occurrences, aspect ratio, responsive clamping, focus and undo. Never alter crop geometry, the HTML capture-layout `width` or saved source metadata to resize an embed.
+- Compare painted hover grips with a real native image in light/dark themes and normal/narrow layouts; clean rectangular crops must not inherit rounded file frames. Exercise PDF++ with its renderer retained, including combined rectangle/annotation destinations. A style string or one-format resize test is not acceptance.
+- Without PDF++, a PDF area embed MUST NOT construct or render the native full-document viewer, even transiently. Assert this from factory invocation through visible unscrolled crop pixels and bounded paste-to-paint timing, including a large synthetic input. A hidden or later-removed viewer is not acceptance; synthetic padding cannot establish responsiveness for a real complex PDF.
+- Double-clicking either format's crop MUST open its source at the linked target in both Markdown modes. Exercise the actual pointer path and verify the resulting source and PDF page, not just a click handler.
+- In Reading view, force a redraw between an area resize key-down and key-up for both formats; the intended occurrence must still be saved, while its duplicate stays unchanged. Wait for the intended crop to be visibly ready before testing successive context-menu actions.
+
+A reported real-session mismatch invalidates the relevant green fixture: first reproduce the observed condition and prove the intended failing assertion, then fix production code. Any deliberate divergence needs explicit user approval recorded here, not a local test that silently blesses it.
+
 ## Product goals, ordered
 
 1. Open and render existing SingleFile and Zotero HTML snapshots in an Obsidian

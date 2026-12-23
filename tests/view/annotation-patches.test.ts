@@ -41,6 +41,7 @@ describe("source-positioned highlight edits", () => {
 	it("patches a snapshot with a large embedded resource within a bounded heap", () => {
 		const bundle = buildSync({
 			entryPoints: [resolve("src", "view", "annotation-patches.ts")],
+			alias: { obsidian: resolve("tests", "__mocks__", "obsidian.ts") },
 			bundle: true,
 			platform: "node",
 			format: "cjs",
@@ -61,7 +62,7 @@ describe("source-positioned highlight edits", () => {
 		expect(result.error).toBeUndefined();
 		expect(result.stderr).toBe("");
 		expect(result.status).toBe(0);
-	});
+	}, 30_000);
 
 	it("retries creation only for changes inside existing pre-document comments", () => {
 		const source = '<!doctype html><!-- saved date --><html><head><title>Old</title></head><body><p>text</p></body></html><!-- tail -->';

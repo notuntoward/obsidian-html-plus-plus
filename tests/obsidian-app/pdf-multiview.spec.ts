@@ -28,36 +28,45 @@ async function expectBothViewsRefresh(secondPane: "split" | "tab"): Promise<void
 		const toolbar = first.locator(".hpp-pdf-toolbar");
 		await expect(toolbar).toBeVisible();
 		await toolbar.locator('[data-action="pdf-note"]').click();
-		await first.locator('.pdf-viewer-container .page[data-page-number="1"]').click({ position: { x: 80, y: 80 } });
-		const input = run.page.getByRole("textbox", { name: "PDF note" });
+		await run.page.keyboard.press("Enter");
+		const input = first.getByRole("textbox", { name: "PDF note" });
 		await expect(input).toBeVisible();
 		await input.fill("Both views refresh");
-		await run.page.getByRole("button", { name: "Save note" }).click();
+		await input.press("Escape");
 		const contents = () => run.page.evaluate(async () => {
 			const app = (window as any).app;
 			const leaves = app.workspace.getLeavesOfType("pdf").filter((leaf: any) => leaf.view.file?.path === "two-views.pdf");
-			return Promise.all(leaves.map(async (leaf: any) => {
+			const result: Record<string, string | null> = {};
+			for (const leaf of leaves) {
+				const key = leaf.view.containerEl.getAttribute("data-synthetic-pdf-view") as "first" | "second";
 				const document = leaf.view.viewer?.child?.pdfViewer?.pdfDocument;
-				if (!document) return null;
+				if (!document) { result[key] = null; continue; }
 				const annotations = await (await document.getPage(1)).getAnnotations();
-				return annotations.find((item: any) => item.subtype === "Text")?.contentsObj?.str ?? null;
-			}));
+				result[key] = annotations.find((item: any) => item.subtype === "Text")?.contentsObj?.str ?? null;
+			}
+			return result;
 		});
-		await expect(run.page.getByText("PDF annotation saved.", { exact: true }), "save completes without waiting for a hidden canvas").toBeVisible({ timeout: 6000 });
 		const show = (name: "first" | "second") => run.page.evaluate(async (key) => {
 			const app = (window as any).app;
 			const leaf = Reflect.get(window, "pdfMultiviewLeaves")[key];
 			await app.workspace.revealLeaf(leaf);
 			app.workspace.setActiveLeaf(leaf, { focus: true });
 		}, name);
+		await expect.poll(async () => (await contents()).first, { timeout: 15000 }).toBe("Both views refresh");
 		if (secondPane === "tab") await show("second");
-		await expect(second.locator("section.textAnnotation[data-annotation-id]")).toBeVisible();
-		await expect.poll(contents, { timeout: 15000 }).toEqual(["Both views refresh", "Both views refresh"]);
+		await expect(second.locator(".hpp-pdf-note-margin .hpp-note-pin")).toBeVisible();
+		await expect.poll(contents, { timeout: 15000 }).toEqual({ first: "Both views refresh", second: "Both views refresh" });
 		if (secondPane === "tab") await show("first");
 		await toolbar.getByRole("button", { name: "Undo PDF edit" }).click();
 		await expect(run.page.getByText("PDF edit undone.", { exact: true })).toBeVisible({ timeout: 6000 });
 		if (secondPane === "tab") await show("second");
-		await expect.poll(contents, { timeout: 15000 }).toEqual([null, null]);
+		await expect.poll(contents, { timeout: 15000 }).toEqual({ first: "", second: "" });
+		if (secondPane === "tab") await show("first");
+		await expect(toolbar.getByRole("button", { name: "Undo PDF edit" })).toBeEnabled({ timeout: 15000 });
+		await toolbar.getByRole("button", { name: "Undo PDF edit" }).click();
+		await expect.poll(async () => (await contents()).first, { timeout: 15000 }).toBe(null);
+		if (secondPane === "tab") await show("second");
+		await expect.poll(contents, { timeout: 15000 }).toEqual({ first: null, second: null });
 		await expect(run.page.getByText(/open views? could not refresh/)).toHaveCount(0);
 	} finally {
 		await run.close();

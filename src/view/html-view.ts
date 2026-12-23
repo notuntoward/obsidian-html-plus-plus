@@ -5,7 +5,6 @@ import {
 	Modal,
 	Notice,
 	TFile,
-	setIcon,
 	setTooltip,
 	type IconName,
 	type LinkCache,
@@ -32,10 +31,12 @@ import { extractInfobarData } from "single-file-core/core/infobar.js";
 import { dismissAnnotationOrphan, reconcileAnnotationSelectors, type AnnotationSelectorRecord } from "./annotation-selector-recovery";
 import { createAnnotationSidebar, type AnnotationSidebar, type AnnotationSidebarItem } from "./annotation-sidebar";
 import {
+	createToolbarButton,
 	getHighlightSlotLabel,
 	HIGHLIGHT_SLOT_ORDER,
 	mountAnnotationToolbar,
 	mountHighlightPickerButtons,
+	styleAreaSelection,
 	type AnnotationActions,
 	type AnnotationToolbarState,
 	type HighlightSlotLabelSettingKey,
@@ -71,6 +72,10 @@ import {
 import { confirmElementCleanup } from "./element-cleanup";
 import { addHighlightCategories, showHighlightMenu, showHighlightToolbar, type HighlightActions } from "./highlight-actions";
 import { clearSelectedHighlightRegion, drawSelectedHighlightRegion } from "./highlight-region";
+import {
+	areaClientRect, captureAreaRect, patchAreaColor, patchDeleteArea, patchNewArea,
+	positionAreaOverlay, readSavedAreas, resolveAreaMarker, type SavedAreaAnnotation,
+} from "./area-annotations";
 import { buildLinkFormatMenu, type CopyAutomationKey } from "./link-format-menu";
 import {
 	planKeepOnlyElements,
@@ -192,6 +197,21 @@ interface CleanupTargeting {
 	regionOutline: HTMLDivElement;
 	selectedTargets: HTMLElement[];
 	style: HTMLStyleElement;
+}
+
+interface AreaGesture {
+	doc: Document;
+	anchor: HTMLElement;
+	pointerId: number;
+	start: { x: number; y: number };
+	current: { x: number; y: number };
+	overlay: HTMLDivElement;
+}
+
+interface AreaOverlay {
+	area: SavedAreaAnnotation;
+	anchor: HTMLElement;
+	overlay: HTMLDivElement;
 }
 
 interface HtmlParserWindow extends Window {
@@ -362,6 +382,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 		undo: () => void this.undoLastAnnotationWrite(),
 		redo: () => void this.redoLastAnnotationWrite(),
 		pointer: () => {
+			this.setAreaCaptureMode(false);
 			this.stopCleanupMode(false);
 			this.clearNotePlacement(false);
 			this.setHighlightMode(false);
@@ -369,17 +390,20 @@ export class HtmlPlusPlusView extends EditableFileView {
 			this.setSelectionToolbarVisible(false);
 		},
 		highlighter: () => {
+			this.setAreaCaptureMode(false);
 			this.stopCleanupMode(false);
 			this.clearNotePlacement(false);
 			this.setHighlightMode(!this.toolbarState.highlightMode);
 		},
 		armColor: (color) => {
+			this.setAreaCaptureMode(false);
 			this.stopCleanupMode(false);
 			this.clearNotePlacement(false);
 			this.toolbarState.activeHighlightColor = color;
 			this.setHighlightMode(true);
 		},
 		selectColor: (color) => {
+			this.setAreaCaptureMode(false);
 			const hasSelection = !!this.selectedRange && !!this.selectedQuote;
 			if (hasSelection) {
 				this.stopCleanupMode(false);
@@ -402,6 +426,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 		},
 		highlight: (color) => this.highlightSelection(color),
 		note: () => {
+			this.setAreaCaptureMode(false);
 			if (this.toolbarState.cleanupMode) this.stopCleanupMode(false);
 			this.activateNoteTool();
 		},
@@ -449,6 +474,12 @@ export class HtmlPlusPlusView extends EditableFileView {
 	private deferHistoryRender = false;
 	private historyRenderPending = false;
 	private annotationToolbar: HTMLDivElement | null = null;
+	private areaToolButton: HTMLButtonElement | null = null;
+	private areaCaptureEnabled = false;
+	private selectedArea: string | null = null;
+	private suppressAreaMouseUp = false;
+	private areaGesture: AreaGesture | null = null;
+	private areaOverlays: AreaOverlay[] = [];
 	private hostKeydownCleanup: (() => void) | null = null;
 	private pendingEditorWrite: Promise<void> = Promise.resolve();
 	private noteSaveTimers = new Map<HTMLTextAreaElement, () => void>();
@@ -636,6 +667,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 		this.contentEl.addClass("hpp-view");
 		this.toolbar = mountAnnotationToolbar(this.contentEl, this.toolbarState, this.annotationActions, this.plugin.settings,
 			(menu, position) => this.showSnapshotMenu(menu, position));
+		this.createAreaToolButton();
 		this.createHighlightControls();
 		this.notePlacementStatus = this.contentEl.createDiv({
 			cls: "hpp-note-placement-status",
@@ -968,6 +1000,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 			clearSelectedHighlightRegion(doc);
 		}
 		this.toolbarState.selectedHighlight = null;
+		this.selectedArea = null;
 		this.annotationToolbar?.hide();
 	}
 
@@ -989,6 +1022,18 @@ export class HtmlPlusPlusView extends EditableFileView {
 		const onHostKeydown = (event: KeyboardEvent): void => {
 			const active = hostDocument.activeElement;
 			if (!active || !this.contentEl.contains(active)) return;
+			if (event.key === "Escape" && this.selectedArea && !event.isComposing) {
+				event.preventDefault();
+				event.stopPropagation();
+				this.dismissAnnotationPopups();
+				return;
+			}
+			if (this.areaCaptureEnabled && event.key === "Escape" && !event.isComposing) {
+				event.preventDefault();
+				event.stopPropagation();
+				this.setAreaCaptureMode(false);
+				return;
+			}
 			const doc = this.frame?.contentDocument;
 			const frameSelection = doc?.defaultView?.getSelection();
 			const hostSelection = hostDocument.getSelection();
@@ -1010,8 +1055,17 @@ export class HtmlPlusPlusView extends EditableFileView {
 			}
 			if (doc && this.handleHighlightShortcut(event)) event.stopPropagation();
 		};
+		const onHostPointerDown = (event: PointerEvent): void => {
+			if (!this.selectedArea || !(event.target instanceof hostDocument.defaultView!.Node)) return;
+			if (event.target instanceof hostDocument.defaultView!.Element && event.target.closest(".menu")) return;
+			if (!this.annotationToolbar?.contains(event.target) && event.target !== this.frame) this.dismissAnnotationPopups();
+		};
 		hostDocument.addEventListener("keydown", onHostKeydown);
-		this.hostKeydownCleanup = () => hostDocument.removeEventListener("keydown", onHostKeydown);
+		hostDocument.addEventListener("pointerdown", onHostPointerDown, true);
+		this.hostKeydownCleanup = () => {
+			hostDocument.removeEventListener("keydown", onHostKeydown);
+			hostDocument.removeEventListener("pointerdown", onHostPointerDown, true);
+		};
 	}
 
 	private updateNoteMargin(refreshMetadata = true): void {
@@ -2475,6 +2529,68 @@ export class HtmlPlusPlusView extends EditableFileView {
 			(menu, position) => this.showSnapshotMenu(menu, position), { x, y });
 	}
 
+	private openAreaActions(area: SavedAreaAnnotation, overlay: HTMLElement): void {
+		const doc = this.frame?.contentDocument;
+		const toolbar = this.annotationToolbar;
+		const frameRect = this.frame?.getBoundingClientRect();
+		if (!doc?.body || !toolbar || !frameRect || !resolveAreaMarker(doc.body, area)) {
+			new Notice("HTML++ could not resolve this saved area in the snapshot.");
+			return;
+		}
+		const rect = overlay.getBoundingClientRect();
+		this.clearSelectedHighlight();
+		this.selectedArea = area.id;
+		showHighlightToolbar(toolbar, this.contentEl, frameRect, {
+			left: frameRect.left + rect.left, top: frameRect.top + rect.top, bottom: frameRect.top + rect.bottom,
+		}, this.plugin.settings, this.areaActions(area), (menu, position) => this.showSnapshotMenu(menu, position));
+	}
+
+	private areaActions(area: SavedAreaAnnotation): HighlightActions {
+		const doc = this.frame?.contentDocument;
+		const resolved = doc?.body ? resolveAreaMarker(doc.body, area) : null;
+		return {
+			kind: "area",
+			color: area.color,
+			label: (color) => getHighlightSlotLabel(this.plugin.settings, color),
+			recolor: (color) => void this.recolorArea(area.id, color),
+			noteLabel: "Add note to anchor",
+			note: () => { if (resolved) void this.placeEditorNote(resolved.anchor); },
+			copy: (preset) => void this.copyAreaLink(area, preset),
+			copyText: () => {},
+			remove: () => void this.deleteArea(area.id),
+		};
+	}
+
+	private async copyAreaLink(area: SavedAreaAnnotation, preset?: LinkTemplatePreset): Promise<void> {
+		const doc = this.frame?.contentDocument;
+		if (!doc?.body || !resolveAreaMarker(doc.body, area)) {
+			new Notice("The saved area or its crop metadata is no longer available.");
+			return;
+		}
+		try {
+			const subpath = buildAnnotationSubpath({ type: "area", ...area });
+			const copied = await this.copyAnnotationLink(
+				subpath, `Area ${area.id}`, area.color, area.id, preset ?? "destination",
+				preset === undefined, preset === undefined,
+			);
+			new Notice(copied ? "Area link copied." : "HTML++ could not access the clipboard in this window.");
+		} catch (error) {
+			new Notice("HTML++ could not copy the area link: " + String(error));
+		}
+	}
+
+	private async recolorArea(id: string, color: HighlightColorName): Promise<void> {
+		const saved = await this.saveNativeEditor((source, recordPatches) => patchAreaColor(source, id, color, recordPatches));
+		this.annotationToolbar?.hide();
+		new Notice(saved ? `Area changed to ${color} and saved.` : "The area could not be recolored.");
+	}
+
+	private async deleteArea(id: string): Promise<void> {
+		const saved = await this.saveNativeEditor((source, recordPatches) => patchDeleteArea(source, id, recordPatches));
+		this.annotationToolbar?.hide();
+		new Notice(saved ? "Area deleted and saved." : "The area could not be deleted.");
+	}
+
 	private highlightActions(element: HTMLElement, id: string): HighlightActions {
 		const attachedNoteId = this.findNativeNoteForHighlight(element)?.dataset.noteId;
 		const linking = this.backlinksForHighlight(element, id);
@@ -2800,6 +2916,9 @@ export class HtmlPlusPlusView extends EditableFileView {
 
 	private updateTopToolbarState(): void {
 		this.toolbar?.update(!!this.notePlacement);
+		if (this.areaCaptureEnabled) {
+			this.toolbar?.element.querySelector<HTMLButtonElement>('[data-action="pointer"]')?.setAttribute("aria-pressed", "false");
+		}
 	}
 
 	refreshCopyControls(): void {
@@ -2807,6 +2926,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 	}
 
 	private setCleanupMode(mode: "remove" | "keep"): void {
+		this.setAreaCaptureMode(false);
 		if (this.toolbarState.cleanupMode === mode) {
 			this.stopCleanupMode(true);
 			return;
@@ -3167,6 +3287,193 @@ export class HtmlPlusPlusView extends EditableFileView {
 		if (selected) this.openHighlightActions(selected.element, selected.id);
 	}
 
+	private beginAreaGesture(doc: Document, event: PointerEvent): void {
+		const target = event.target instanceof doc.defaultView!.HTMLElement ? event.target : null;
+		const anchor = target && doc.body.contains(target) &&
+			!target.closest("[data-hpp-ui], single-file-note, template")
+			? target : doc.body;
+		if (!anchor) {
+			new Notice("Choose a visible snapshot element as the area anchor.");
+			return;
+		}
+		const overlay = doc.createElement("div");
+		overlay.dataset.hppAreaSelection = "";
+		overlay.dataset.hppUi = "";
+		styleAreaSelection(overlay, this.toolbarState.activeHighlightColor,
+			this.containerEl.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light");
+		doc.documentElement.append(overlay);
+		this.areaGesture = {
+			doc, anchor, pointerId: event.pointerId,
+			start: { x: event.clientX, y: event.clientY },
+			current: { x: event.clientX, y: event.clientY }, overlay,
+		};
+		try { target?.setPointerCapture?.(event.pointerId); } catch { /* The pointer can still complete on the frame document. */ }
+		this.drawAreaGesture();
+	}
+
+	private async finishAreaGesture(doc: Document, event: PointerEvent): Promise<void> {
+		const gesture = this.areaGesture;
+		if (!gesture || gesture.doc !== doc || gesture.pointerId !== event.pointerId) return;
+		event.preventDefault();
+		event.stopPropagation();
+		gesture.current = { x: event.clientX, y: event.clientY };
+		this.cancelAreaGesture();
+		this.suppressAreaMouseUp = true;
+		const width = Math.abs(event.clientX - gesture.start.x);
+		const height = Math.abs(event.clientY - gesture.start.y);
+		if (width < 4 || height < 4) {
+			new Notice("The selected area is too small.");
+			return;
+		}
+		const layoutWidth = doc.documentElement.clientWidth || doc.documentElement.scrollWidth;
+		if (!layoutWidth) {
+			new Notice("HTML++ could not measure the snapshot layout width.");
+			return;
+		}
+		try {
+			const rect = captureAreaRect(gesture.anchor, gesture.start, gesture.current);
+			let created: SavedAreaAnnotation | undefined;
+			const saved = await this.saveNativeEditor((source, recordPatches) => patchNewArea(
+				source, doc, gesture.anchor,
+				{ rect, layoutWidth, color: this.toolbarState.activeHighlightColor },
+				(area) => { created = area; }, recordPatches,
+			), undefined, true, canRetryCreation);
+			this.setAreaCaptureMode(false);
+			if (!saved || !created) return;
+			await this.waitForFrameReady();
+			const currentDocument = this.frame?.contentDocument;
+			const resolved = currentDocument?.body ? resolveAreaMarker(currentDocument.body, created) : null;
+			const overlay = this.areaOverlays.find((item) => item.area.id === created!.id)?.overlay;
+			if (!resolved || !overlay) {
+				new Notice("Area saved, but its anchor could not be resolved in the reloaded snapshot.");
+				return;
+			}
+			this.openAreaActions(created, overlay);
+			await this.copyAreaLink(created);
+		} catch (error) {
+			this.setAreaCaptureMode(false);
+			new Notice("HTML++ could not save the selected area: " + String(error));
+		}
+	}
+
+	private createAreaToolButton(): void {
+		const toolbar = this.toolbar;
+		if (!toolbar) return;
+		const tools = toolbar.element.querySelector<HTMLElement>(".hpp-tool-group");
+		const note = tools?.querySelector("[data-action='note']");
+		if (!tools || !note) throw new Error("The snapshot annotation toolbar is unavailable.");
+		const button = createToolbarButton(tools, {
+			label: "Select a rectangle to output its embed link", icon: "crop", text: "Area",
+			className: "hpp-tool-cell hpp-area-tool", dataAction: "area",
+			action: () => this.setAreaCaptureMode(!this.areaCaptureEnabled),
+		});
+		button.setAttribute("aria-pressed", "false");
+		note.after(button);
+		this.areaToolButton = button;
+	}
+
+	private setAreaCaptureMode(enabled: boolean): void {
+		if (enabled || this.areaCaptureEnabled || this.selectedArea) this.dismissAnnotationPopups();
+		if (enabled && (!this.frameReady || !this.frame?.contentDocument)) {
+			new Notice("HTML++ is still loading this snapshot.");
+			return;
+		}
+		if (enabled) {
+			this.stopCleanupMode(false);
+			this.clearNotePlacement(false);
+			this.setHighlightMode(false);
+			this.clearSelectedHighlight();
+			this.setSelectionToolbarVisible(false);
+		}
+		this.areaCaptureEnabled = enabled;
+		this.areaToolButton?.setAttribute("aria-pressed", String(enabled));
+		this.areaToolButton?.setAttribute("aria-label", enabled ? "Cancel rectangular area selection" : "Select rectangular area");
+		this.areaToolButton?.setAttribute("title", enabled ? "Drag in the snapshot to capture an area; Escape cancels" : "Select rectangular area");
+		this.frame?.contentDocument?.documentElement.classList.toggle("hpp-area-capture-active", enabled);
+		if (!enabled) this.cancelAreaGesture();
+		this.updateTopToolbarState();
+	}
+
+	private cancelAreaGesture(): void {
+		this.areaGesture?.overlay.remove();
+		this.areaGesture = null;
+	}
+
+	private drawAreaGesture(): void {
+		const gesture = this.areaGesture;
+		if (!gesture) return;
+		const left = Math.min(gesture.start.x, gesture.current.x);
+		const top = Math.min(gesture.start.y, gesture.current.y);
+		const width = Math.abs(gesture.current.x - gesture.start.x);
+		const height = Math.abs(gesture.current.y - gesture.start.y);
+		positionAreaOverlay(gesture.doc, gesture.overlay, { left, top, right: left + width, bottom: top + height, width, height });
+	}
+
+	private installAreaOverlays(doc: Document): void {
+		this.clearAreaOverlays();
+		for (const area of readSavedAreas(doc.body)) {
+			const resolved = resolveAreaMarker(doc.body, area);
+			if (!resolved) continue;
+			const overlay = doc.createElement("div");
+			overlay.className = "hpp-saved-area";
+			overlay.dataset.hppAreaOverlay = area.id;
+			overlay.dataset.hppUi = "";
+			overlay.setAttribute("role", "button");
+			overlay.setAttribute("tabindex", "0");
+			overlay.setAttribute("aria-label", `Saved area ${area.id}; open area actions`);
+			overlay.title = `Saved area ${area.id}`;
+			const color = getHighlightColor(area.color, "light");
+			const open = (event: Event): void => {
+				event.preventDefault();
+				event.stopPropagation();
+				this.openAreaActions(area, overlay);
+			};
+			const edges = {
+				top: "top:0!important;left:0!important;right:0!important;height:6px!important;border-top:1px solid!important;",
+				right: "right:0!important;top:0!important;bottom:0!important;width:6px!important;border-right:1px solid!important;",
+				bottom: "bottom:0!important;left:0!important;right:0!important;height:6px!important;border-bottom:1px solid!important;",
+				left: "left:0!important;top:0!important;bottom:0!important;width:6px!important;border-left:1px solid!important;",
+			} as const;
+			for (const [edge, position] of Object.entries(edges)) {
+				const hit = doc.createElement("span");
+				hit.dataset.hppAreaEdge = edge;
+				hit.dataset.hppUi = "";
+				hit.setAttribute("aria-hidden", "true");
+				hit.style.cssText = `position:absolute!important;display:block!important;box-sizing:border-box!important;z-index:1!important;pointer-events:auto!important;cursor:pointer!important;background:transparent!important;touch-action:manipulation!important;${position}border-color:${color}!important;`;
+				hit.addEventListener("pointerdown", (event) => event.stopPropagation());
+				hit.addEventListener("click", open);
+				hit.addEventListener("contextmenu", open);
+				overlay.append(hit);
+			}
+			overlay.addEventListener("keydown", (event) => {
+				if (event.key !== "Enter" && event.key !== " ") return;
+				open(event);
+			});
+			doc.documentElement.append(overlay);
+			this.areaOverlays.push({ area, anchor: resolved.anchor, overlay });
+		}
+		this.refreshAreaOverlays(doc);
+	}
+
+	private refreshAreaOverlays(doc: Document): void {
+		const layoutWidth = doc.documentElement.clientWidth || doc.documentElement.scrollWidth;
+		for (const item of this.areaOverlays) {
+			if (item.anchor.ownerDocument !== doc || !item.anchor.isConnected) {
+				item.overlay.remove();
+				continue;
+			}
+			const rect = areaClientRect(item.anchor, item.area, layoutWidth);
+			positionAreaOverlay(doc, item.overlay, rect);
+			item.overlay.hidden = !this.toolbarState.annotationsVisible;
+		}
+		this.areaOverlays = this.areaOverlays.filter((item) => item.overlay.isConnected);
+	}
+
+	private clearAreaOverlays(): void {
+		for (const item of this.areaOverlays) item.overlay.remove();
+		this.areaOverlays = [];
+	}
+
 	private setHighlightMode(enabled: boolean): void {
 		this.toolbarState.highlightMode = enabled;
 		if (enabled) this.setSelectionToolbarVisible(false);
@@ -3193,6 +3500,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 			this.setSelectionToolbarVisible(false);
 		}
 		this.updateNoteMargin();
+		if (doc) this.refreshAreaOverlays(doc);
 		this.updateTopToolbarState();
 		this.refreshBacklinks();
 	}
@@ -3273,7 +3581,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 				return true;
 			}
 		}
-		if (key === "escape" && (this.toolbarState.selectedHighlight || this.selectionToolbarOpen)) {
+		if (key === "escape" && (this.toolbarState.selectedHighlight || this.selectedArea || this.selectionToolbarOpen)) {
 			event.preventDefault();
 			event.stopPropagation();
 			this.dismissAnnotationPopups();
@@ -3462,6 +3770,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 	}
 
 	private startNotePlacement(doc = this.frame?.contentDocument ?? undefined, movingNoteId?: string): void {
+		this.setAreaCaptureMode(false);
 		if (!doc?.body) {
 			new Notice("HTML++ could not access the snapshot for note placement.");
 			return;
@@ -3827,6 +4136,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 			new Notice("HTML++ could not inspect the SingleFile infobar: " + String(error));
 		}
 		this.installFrameDomHelpers(doc);
+		this.installAreaOverlays(doc);
 		this.bindFrameEvents(doc, win);
 		this.updateNoteStyles();
 		const unanchored = findUnanchoredNativeNotes(doc);
@@ -3926,6 +4236,8 @@ export class HtmlPlusPlusView extends EditableFileView {
 		style.textContent = [
 			"html { overflow: auto !important; }",
 			"body { overflow: visible !important; }",
+			"[data-hpp-area-selection] { position: absolute !important; display: block !important; box-sizing: border-box !important; z-index: 2147483645 !important; pointer-events: none !important; }",
+			"[data-hpp-area-overlay] { position: absolute !important; display: block !important; box-sizing: border-box !important; z-index: 2147483644 !important; pointer-events: none !important; border: 0 !important; background: transparent !important; overflow: visible !important; }",
 			"@property --hpp-navigation-flash-opacity { syntax: '<number>'; inherits: true; initial-value: 0.55; }",
 			".hpp-selected-highlight:focus { outline: none !important; }",
 			"html.hpp-highlight-mode-active body { cursor: text !important; }",
@@ -3977,12 +4289,18 @@ export class HtmlPlusPlusView extends EditableFileView {
 		const onResize = (): void => {
 			this.applySnapshotZoom(doc);
 			this.updateNoteMargin();
+			this.refreshAreaOverlays(doc);
 		};
 		win.addEventListener("resize", onResize);
 		this.frameCleanups.push(() => win.removeEventListener("resize", onResize));
 		let highlightDragStart: { pointerId: number; x: number; y: number } | null = null;
 		let highlightDragDetected = false;
 		const onKeydown = (event: KeyboardEvent): void => {
+			if (this.areaCaptureEnabled && event.key === "Escape" && !event.isComposing) {
+				event.preventDefault();
+				this.setAreaCaptureMode(false);
+				return;
+			}
 			if (this.handleCleanupKeydown(event, doc)) return;
 			if (this.handleNotePlacementKeydown(event, doc)) return;
 			if (this.handleHighlightShortcut(event)) return;
@@ -3991,6 +4309,12 @@ export class HtmlPlusPlusView extends EditableFileView {
 		};
 		let altSelection = false;
 		const onPointerDown = (event: PointerEvent): void => {
+			if (this.areaCaptureEnabled && event.button === 0) {
+				event.preventDefault();
+				event.stopPropagation();
+				this.beginAreaGesture(doc, event);
+				return;
+			}
 			highlightDragStart = null;
 			highlightDragDetected = false;
 			altSelection = !this.notePlacement && this.toolbarState.highlightMode && event.altKey && event.button === 0;
@@ -4016,6 +4340,10 @@ export class HtmlPlusPlusView extends EditableFileView {
 			}, 0);
 		};
 		const onMouseUp = (event: MouseEvent): void => {
+			if (this.suppressAreaMouseUp) {
+				this.suppressAreaMouseUp = false;
+				return;
+			}
 			const applyHighlight = event.button === 0 && this.toolbarState.highlightMode && highlightDragDetected;
 			const showPopup = !altSelection && !(event.altKey && this.toolbarState.highlightMode);
 			highlightDragStart = null;
@@ -4023,10 +4351,18 @@ export class HtmlPlusPlusView extends EditableFileView {
 			altSelection = false;
 			updateSelection(applyHighlight, showPopup);
 		};
+		const onPointerUp = (event: PointerEvent): void => {
+			if (this.areaGesture?.doc === doc) void this.finishAreaGesture(doc, event);
+		};
 		const onKeyup = (event: KeyboardEvent): void => {
 			if (event.key !== "Escape" || event.isComposing) updateSelection();
 		};
 		const onPointerMove = (event: PointerEvent): void => {
+			if (this.areaGesture?.doc === doc && this.areaGesture.pointerId === event.pointerId && (event.buttons & 1)) {
+				this.areaGesture.current = { x: event.clientX, y: event.clientY };
+				this.drawAreaGesture();
+				return;
+			}
 			if (highlightDragStart?.pointerId === event.pointerId && (event.buttons & 1) &&
 				Math.hypot(event.clientX - highlightDragStart.x, event.clientY - highlightDragStart.y) >= 3) {
 				highlightDragDetected = true;
@@ -4048,6 +4384,10 @@ export class HtmlPlusPlusView extends EditableFileView {
 			if (!this.toolbarState.cleanupMode) this.handleHover(event);
 		};
 		const onPointerCancel = (event: PointerEvent): void => {
+			if (this.areaGesture?.pointerId === event.pointerId) {
+				this.cancelAreaGesture();
+				return;
+			}
 			if (highlightDragStart?.pointerId !== event.pointerId) return;
 			highlightDragStart = null;
 			highlightDragDetected = false;
@@ -4108,6 +4448,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 				return;
 			}
 			const clickedTarget = event.target;
+			if (this.selectedArea) this.dismissAnnotationPopups();
 			const selected = this.toolbarState.selectedHighlight;
 			if (selected?.element.ownerDocument === doc &&
 				(!(clickedTarget instanceof doc.defaultView!.Element) ||
@@ -4171,6 +4512,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 			if (this.cleanupTargeting?.doc === doc) this.updateCleanupTarget(null, false);
 		};
 		const onCleanupScroll = (): void => {
+			this.refreshAreaOverlays(doc);
 			const cleanup = this.cleanupTargeting;
 			if (cleanup?.doc === doc && cleanup.region.length > 1) this.updateCleanupTarget(cleanup.target, false);
 		};
@@ -4179,6 +4521,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 		doc.addEventListener("mouseup", onMouseUp);
 		doc.addEventListener("keyup", onKeyup);
 		doc.addEventListener("pointermove", onPointerMove);
+		doc.addEventListener("pointerup", onPointerUp);
 		doc.addEventListener("pointercancel", onPointerCancel);
 		doc.addEventListener("dblclick", onDoubleClick);
 		doc.addEventListener("click", onClick);
@@ -4197,6 +4540,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 			() => doc.removeEventListener("mouseup", onMouseUp),
 			() => doc.removeEventListener("keyup", onKeyup),
 			() => doc.removeEventListener("pointermove", onPointerMove),
+			() => doc.removeEventListener("pointerup", onPointerUp),
 			() => doc.removeEventListener("pointercancel", onPointerCancel),
 			() => doc.removeEventListener("dblclick", onDoubleClick),
 			() => doc.removeEventListener("click", onClick),
@@ -4265,14 +4609,17 @@ export class HtmlPlusPlusView extends EditableFileView {
 
 	private async copyAnnotationLink(
 		subpath: string, text: string, color: HighlightColorName, id: string, preset?: LinkTemplatePreset,
+		embed = false, localOnly = false,
 	): Promise<boolean> {
 		const win = ownerWindow(this.contentEl);
 		if (!win) throw new Error("The snapshot's containing window is unavailable.");
-		return writeClipboardIn(win, this.renderAnnotationLink(subpath, text, color, id, preset));
+		const payload = this.renderAnnotationLink(subpath, text, color, id, preset, localOnly);
+		return writeClipboardIn(win, `${embed ? "!" : ""}${payload}`);
 	}
 
 	private renderAnnotationLink(
 		subpath: string, text: string, color: HighlightColorName, id: string, preset?: LinkTemplatePreset,
+		localOnly = false,
 	): string {
 		const file = this.file;
 		if (!file) throw new Error("No snapshot is open.");
@@ -4284,7 +4631,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 			path: file.path,
 			basename: file.basename,
 			subpath,
-			externalUrl: externalAnnotationUrl(this.app, file, subpath),
+			externalUrl: localOnly ? null : externalAnnotationUrl(this.app, file, subpath),
 			text,
 			color,
 			colorLabel: getHighlightSlotLabel(settings, color),
@@ -4308,6 +4655,23 @@ export class HtmlPlusPlusView extends EditableFileView {
 		if (!this.frameReady || !this.pendingSubpath || !this.textIndex) return;
 		const annotation = parseAnnotationSubpath(this.pendingSubpath);
 		if (!annotation) return;
+		if (annotation.type === "area") {
+			const doc = this.frame?.contentDocument;
+			const resolved = doc?.body ? resolveAreaMarker(doc.body, annotation) : null;
+			if (!resolved) {
+				new Notice("HTML++ could not find this saved area or its crop metadata in the snapshot.");
+				return;
+			}
+			resolved.anchor.scrollIntoView({ block: "center", inline: "center" });
+			this.refreshAreaOverlays(doc!);
+			const overlay = this.areaOverlays.find((item) => item.area.id === annotation.id)?.overlay;
+			if (!overlay) {
+				new Notice("HTML++ resolved the area anchor but could not paint its crop region.");
+				return;
+			}
+			overlay.animate([{ outline: "3px solid currentColor" }, { outline: "none" }], { duration: FLASH_DURATION });
+			return;
+		}
 		const target = resolveSubpathRange(
 			this.textIndex,
 			this.pendingSubpath,
@@ -4646,6 +5010,8 @@ export class HtmlPlusPlusView extends EditableFileView {
 	}
 
 	private clearFrame(): void {
+		this.setAreaCaptureMode(false);
+		this.clearAreaOverlays();
 		this.hoveredNotePin = null;
 		this.linkedNoteFlash = null;
 		this.linkedHighlightFlash = null;

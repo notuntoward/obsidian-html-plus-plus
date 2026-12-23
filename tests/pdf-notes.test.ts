@@ -3,7 +3,8 @@ import { App } from "obsidian";
 import { HIGHLIGHT_PALETTE } from "commons/color";
 import { MockNotice } from "commons/testing/obsidian-mock";
 import {
-	defaultPdfNotePopupRect, pdfAnnotationColor, pdfColorName, pdfNoteHideCss, pdfNoteIconPoint, PdfNotesController,
+	defaultPdfNotePopupRect, pdfAnnotationColor, pdfColorName, pdfNoteIconPoint, PdfNotesController, syncPdfNoteVisibility,
+	type PdfNotesDocument,
 } from "../src/view/pdf-notes";
 
 const LETTER = [0, 0, 612, 792];
@@ -23,21 +24,33 @@ describe("PDF note geometry", () => {
 	});
 });
 
-describe("PDF.js note chrome hiding", () => {
-	it("hides PDF.js's popup for every managed note and its icon only for unlinked notes", () => {
-		const css = pdfNoteHideCss("[data-x]", [
-			{ id: "12R", linked: false, popupId: "13R" },
-			{ id: "20R", linked: true },
-		]);
-		expect(css).toContain('[data-x] .popupWrapper[data-annotation-id="12R"] { display: none !important; }');
-		expect(css).toContain('[data-x] section.popupAnnotation[data-annotation-id="13R"] { display: none !important; }');
-		expect(css).toContain('[data-x] section.textAnnotation[data-annotation-id="12R"] { visibility: hidden');
-		expect(css).toContain('[data-x] section.popupAnnotation[aria-controls~="pdfjs_internal_id_20R"]');
-		expect(css).not.toContain('textAnnotation[data-annotation-id="20R"]');
-	});
-
-	it("escapes annotation ids inside attribute selectors", () => {
-		expect(pdfNoteHideCss("s", [{ id: 'a"b', linked: true }])).toContain('[data-annotation-id="a\\"b"]');
+describe("PDF.js managed annotation visibility", () => {
+	it("hides only managed popups and unlinked icons, including after PDF.js rerenders", () => {
+		const root = document.createElement("div");
+		root.innerHTML = '<section class="popupAnnotation" aria-controls="pdfjs_internal_id_12R"></section>' +
+			'<section class="popupAnnotation" data-annotation-id="13R"></section>' +
+			'<div class="popupWrapper" data-annotation-id="12R"></div>' +
+			'<section class="textAnnotation" data-annotation-id="12R"></section>' +
+			'<section class="textAnnotation" data-annotation-id="20R"></section>' +
+			'<div class="popupWrapper" data-annotation-id="unmanaged"></div>';
+		const notes = [{ id: "12R", linked: false, popupId: "13R" }, { id: "20R", linked: true }];
+		syncPdfNoteVisibility(root, notes);
+		expect(root.querySelectorAll(".hpp-pdf-hidden-popup")).toHaveLength(3);
+		expect(root.querySelectorAll(".hpp-pdf-hidden-icon")).toHaveLength(1);
+		expect(root.querySelector('[data-annotation-id="20R"]')?.classList.contains("hpp-pdf-hidden-icon")).toBe(false);
+		const late = root.appendChild(document.createElement("div"));
+		late.className = "popupWrapper";
+		late.dataset.annotationId = "20R";
+		syncPdfNoteVisibility(root, notes);
+		expect(late.classList.contains("hpp-pdf-hidden-popup")).toBe(true);
+		const unusual = root.appendChild(document.createElement("div"));
+		unusual.className = "popupWrapper";
+		unusual.dataset.annotationId = 'a"b\\c';
+		syncPdfNoteVisibility(root, [{ id: 'a"b\\c', linked: false }]);
+		expect(unusual.classList.contains("hpp-pdf-hidden-popup")).toBe(true);
+		expect(late.classList.contains("hpp-pdf-hidden-popup")).toBe(false);
+		syncPdfNoteVisibility(root, []);
+		expect(root.querySelectorAll(".hpp-pdf-hidden-popup, .hpp-pdf-hidden-icon")).toHaveLength(0);
 	});
 });
 
@@ -60,15 +73,19 @@ describe("PDF figure clipboard", () => {
 		vi.unstubAllGlobals();
 	});
 
-	function fixture(width: number, height: number, annotationCanvas = false) {
-		vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+	function fixture(width: number, height: number, annotationCanvas = false, pdfDocument?: PdfNotesDocument) {
+		let triggerResize = (): void => undefined;
+		vi.stubGlobal("ResizeObserver", class {
+			constructor(callback: ResizeObserverCallback) { triggerResize = () => callback([], this); }
+			observe() {} unobserve() {} disconnect() {}
+		});
 		vi.stubGlobal("ClipboardItem", class {
 			constructor(readonly data: Record<string, Blob | Promise<Blob>>) {}
 		});
 		const write = vi.fn().mockResolvedValue(undefined);
 		vi.stubGlobal("navigator", { clipboard: { write } });
 		const contentEl = document.createElement("div");
-		contentEl.innerHTML = `<div class="pdf-viewer-container"><div class="page">${annotationCanvas
+		contentEl.innerHTML = `<div class="pdf-viewer-container"><div class="page" data-page-number="1">${annotationCanvas
 			? '<canvas class="annotationContent"></canvas>' : ""}<div class="canvasWrapper"><canvas></canvas></div></div></div>`;
 		const page = contentEl.querySelector<HTMLElement>(".page")!;
 		vi.spyOn(page, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 400));
@@ -82,7 +99,7 @@ describe("PDF figure clipboard", () => {
 		const encode = vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) => done(new Blob(["png"])));
 		const controller = new PdfNotesController({
 			app: new App(), contentEl, filePath: () => "Figure.pdf", editable: () => true,
-			pdfDocument: () => null,
+			pdfDocument: () => pdfDocument ?? null,
 			viewer: () => ({ getPageView: () => ({
 				div: page, viewport: {
 					width: 800, height: 400,
@@ -97,8 +114,50 @@ describe("PDF figure clipboard", () => {
 			beforePlacement() {}, placementChanged() {},
 		});
 		MockNotice.notices.length = 0;
-		return { controller, canvas, drawImage, encode, write };
+		return { controller, page, canvas, drawImage, encode, write, triggerResize };
 	}
+
+	it("does not scan hidden PDF pages, but scans them when the viewer becomes visible", async () => {
+		const frames: FrameRequestCallback[] = [];
+		vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => { frames.push(callback); return frames.length; });
+		const getPage = vi.fn(async () => ({ getTextContent: async () => ({ items: [] }) }));
+		const { controller, page, triggerResize } = fixture(800, 400, false, { getPage });
+		Object.defineProperty(page, "instanceOf", { value: (type: typeof Element) => page instanceof type });
+		const scroller = page.closest<HTMLElement>(".pdf-viewer-container")!;
+		const bounds = vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(new DOMRect());
+		try {
+			frames.shift()?.(0);
+			await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+			expect(getPage, "hidden PDF pages should not be scanned").not.toHaveBeenCalled();
+			bounds.mockReturnValue(new DOMRect(0, 0, 800, 400));
+			triggerResize();
+			frames.shift()?.(0);
+			await vi.waitFor(() => expect(getPage).toHaveBeenCalledWith(1));
+		} finally { controller.dispose(); }
+	});
+
+	it("keeps the UI responsive while detecting a dense PDF figure", async () => {
+		vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
+		const count = 10_000;
+		const argsArray = Array.from({ length: count }, (_, index) => {
+			const x = (index % 120) * 0.25;
+			const y = Math.floor(index / 120) * 0.25;
+			return [22, [], [x, y, x + 5, y + 5]];
+		});
+		const pdfDocument: PdfNotesDocument = { getPage: async () => ({
+			getTextContent: async () => ({ items: [] }),
+			getOperatorList: async () => ({ fnArray: new Uint8Array(count).fill(91), argsArray }),
+		}) };
+		const { controller, page } = fixture(800, 400, false, pdfDocument);
+		Object.defineProperty(page, "instanceOf", { value: (type: typeof Element) => page instanceof type });
+		try {
+			expect(controller.imageBlocksPending(0, 0, page)).toBe(true);
+			const start = performance.now();
+			await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+			expect(performance.now() - start, "PDF figure detection blocked the UI timer").toBeLessThan(750);
+			await vi.waitFor(() => expect(controller.imageBlocksPending(0, 0, page)).toBe(false), { timeout: 10_000 });
+		} finally { controller.dispose(); }
+	}, 20_000);
 
 	it("ignores annotation canvases preceding the rendered page canvas", async () => {
 		const { controller, canvas, drawImage, write } = fixture(800, 400, true);

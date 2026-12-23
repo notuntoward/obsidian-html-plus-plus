@@ -14,11 +14,11 @@ import {
 	type WorkspaceLeaf,
 } from "obsidian";
 import { forEachWindow, onEachDocument, ownerWindow, readClipboardIn, setTimeoutIn, writeClipboardIn } from "commons/windows";
-import { buildPdfNoteSubpath, buildPdfPageSubpath, buildPdfSelectionSubpath, buildPdfViewSubpath, capturePdfAnnotationGeometry, capturePdfRectSubpath, capturePdfTextSelection, capturePdfViewPosition, flashPdfTarget, installPdfBacklinkHighlights, pdfNativeHighlightsAtPoint, installPdfRectEmbeds, isPdfView, installPdfSubpathNavigation, installReadingPdfPreview, isPdfPlusLoaded, parsePdfSubpath, PDF_NOTE_OPEN_EVENT, readPdfAnnotationText, readPdfOutlineLinkForElement, registerPdfFeatureOwner, registerPdfSharedFeature, resolvePdfViewerForView, revealPdfOutlinePage, setPdfSidebarView, type PdfBacklinkOccurrence, type PdfOutlineLink, type PdfTextSelection, type PdfViewerHandle } from "commons/pdf";
+import { buildPdfNoteSubpath, buildPdfPageSubpath, buildPdfRectSubpath, buildPdfSelectionSubpath, buildPdfViewSubpath, capturePdfAnnotationGeometry, capturePdfRectSubpath, capturePdfTextSelection, capturePdfViewPosition, flashPdfTarget, installPdfBacklinkHighlights, pdfNativeHighlightsAtPoint, installPdfRectEmbeds, isPdfView, installPdfSubpathNavigation, installReadingPdfPreview, isPdfPlusLoaded, parsePdfSubpath, PDF_NOTE_OPEN_EVENT, readPdfAnnotationText, readPdfOutlineLinkForElement, registerPdfFeatureOwner, registerPdfSharedFeature, resolvePdfViewerForView, revealPdfOutlinePage, setPdfSidebarView, type PdfBacklinkOccurrence, type PdfOutlineLink, type PdfTextSelection, type PdfViewerHandle } from "commons/pdf";
 import { HIGHLIGHT_PALETTE, getHighlightColor, type HighlightColorName } from "commons/color";
 import { focusLeafAndWindow, getActiveLeafInFocusedWindow, getRegisteredViewType, isLeafAttached, openFileInLeaf, registerHighlightLinkRouting, registerOpenLinkReuse } from "commons/workspace";
 import { registerHotkeyPolicy, trackModifierHold, type HotkeyPolicyRegistration } from "commons/keyboard";
-import { parseAnnotationSubpath, setLinkedMarksVisibility } from "commons/links";
+import { registerAreaEmbedResizing, setLinkedMarksVisibility } from "commons/links";
 import {
 	CaptureUrlModal,
 	createCaptureFolderPicker,
@@ -67,6 +67,7 @@ import {
 	HIGHLIGHT_SLOT_LABEL_KEYS,
 	HIGHLIGHT_SLOT_ORDER,
 	getHighlightSlotLabel,
+	styleAreaSelection,
 	mountHighlightPickerButtons,
 	type HighlightSlotAppearanceSettingKey,
 	type HighlightSlotLabelSettingKey,
@@ -76,9 +77,6 @@ const VIEW_TYPE = "html-plus-plus";
 type PdfLinkKind = "page" | "view" | "outline" | "rectangle" | "selection" | "annotation" | "note";
 const isPdfLinkOutputMode = (value: unknown): value is PdfLinkOutputMode => value === "clipboard" || value === "note";
 
-const PDF_RECTANGLE_COLORS: Record<HighlightColorName, [number, number, number]> = {
-	yellow: [1, 1, 0], pink: [1, 0.6, 0.8], blue: [0.4, 0.6, 1], green: [0.4, 0.8, 0.4],
-};
 
 export interface HtmlPlusPlusSettings
 	extends Record<HighlightSlotLabelSettingKey, string>, Record<HighlightSlotAppearanceSettingKey, string> {
@@ -538,7 +536,6 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		this.pdfHistoryControls.add(refreshHistory);
 		refreshHistory();
 		const editable = (): boolean => this.settings.pdfDirectEditing && !Platform.isMobile;
-		const currentPdf = () => leaf.view === view ? resolvePdfViewerForView(view) : null;
 		const notes = this.createPdfNotesController(leaf, view, {
 			editable,
 			noteColor: () => noteColor ?? this.pdfRectangleColor(),
@@ -648,7 +645,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				notes.showNoteMenu(id, event);
 				return;
 			}
-			if (isPdfPlusLoaded(this.app) || note.classList.contains("highlightAnnotation")) {
+			if (isPdfPlusLoaded(this.app) || note.classList.contains("highlightAnnotation") || note.classList.contains("squareAnnotation")) {
 				addSelectionItem();
 				return;
 			}
@@ -696,16 +693,13 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			event.stopPropagation();
 			const overlay = doc.body.createDiv({ cls: "hpp-pdf-rect-selection", attr: { "aria-hidden": "true", "data-hpp-ui": "" } });
 			const theme = doc.body.classList.contains("theme-dark") ? "dark" : "light";
-			const color = getHighlightColor(this.pdfRectangleColor(), theme);
 			Object.assign(overlay.style, {
 				position: "fixed",
 				zIndex: "2147483645",
 				pointerEvents: "none",
 				boxSizing: "border-box",
-				border: `2px solid ${color}`,
-				backgroundColor: color,
-				opacity: "0.35",
 			});
+			styleAreaSelection(overlay, this.pdfRectangleColor(), theme);
 			drag = { page, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, overlay };
 			updateOverlay(event.clientX, event.clientY);
 		};
@@ -878,11 +872,11 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 					page: pageNumber,
 					rect: geometry.rect,
 					contents: "HTML++ PDF rectangle",
-					color: PDF_RECTANGLE_COLORS[this.pdfRectangleColor()],
+					color: pdfAnnotationColor(this.pdfRectangleColor()),
 				},
 			});
 			if (!saved?.id) return;
-			coloredSubpath = `#page=${pageNumber}&annotation=${encodeURIComponent(saved.id)}&color=${this.pdfRectangleColor()}`;
+			coloredSubpath = `${subpath}&annotation=${encodeURIComponent(saved.id)}&color=${this.pdfRectangleColor()}`;
 		}
 		let payload: string;
 		try {
@@ -1230,6 +1224,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		if (!page) return false;
 		const id = parsed.annotation ?? "";
 		const color = HIGHLIGHT_PALETTE.find((entry) => entry.name === parsed.color)?.name;
+		let areaSubpath = parsed.rect ? target.subpath : "";
 		const readText = async (): Promise<string> => {
 			const text = id ? await readPdfAnnotationText(view, page, id)
 				: parsed.selection ? readPdfBacklinkSelectionText(view, target.subpath) : "";
@@ -1238,6 +1233,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		};
 		const unsupported = (action: string) => new Notice(`${action} is not implemented for PDF highlights.`);
 		const actions: HighlightActions = {
+			kind: parsed.rect || target.anchor.classList.contains("squareAnnotation") ? "area" : undefined,
 			color,
 			label: (slot) => getHighlightSlotLabel(this.settings, slot),
 			recolor: (color) => {
@@ -1249,7 +1245,8 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			note: () => {
 				if (!id) { unsupported("Editing this highlight"); return; }
 				this.dismissPdfHighlightActions?.();
-				void this.openPdfHighlightNote(leaf, page, id, false, actions.color);
+				if (actions.kind === "area") void this.editPdfAnnotationContents(leaf, page, id);
+				else void this.openPdfHighlightNote(leaf, page, id, false, actions.color);
 			},
 			remove: () => {
 				if (!id) {
@@ -1257,7 +1254,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 					return;
 				}
 				if (!this.settings.pdfDirectEditing || Platform.isMobile) {
-					unsupported("Deleting a PDF highlight");
+					new Notice("Enable Direct PDF editing on desktop to delete PDF highlights.");
 					return;
 				}
 				void this.deletePdfAnnotation(leaf, page, id);
@@ -1267,6 +1264,20 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				open: () => openMarkdownReferenceSource(this.app, match, doc.defaultView),
 			})),
 			copy: (preset) => {
+				if (actions.kind === "area") {
+					if (!areaSubpath) { new Notice("HTML++ could not read the PDF area bounds."); return; }
+					if (preset) {
+						void this.copyPdfHighlightLink(doc, file, areaSubpath, "", preset)
+							.catch((error: unknown) => new Notice("HTML++ could not copy the PDF area link: " + String(error), 0));
+						return;
+					}
+					try {
+						const link = this.app.fileManager.generateMarkdownLink(file, this.recentMarkdownTarget()?.path ?? "", areaSubpath);
+						void this.outputPdfLink(doc, link.startsWith("!") ? link : `!${link}`, "rectangle")
+							.catch((error: unknown) => new Notice("HTML++ could not copy the PDF area link: " + String(error), 0));
+					} catch (error) { new Notice("HTML++ could not format the PDF area link: " + String(error), 0); }
+					return;
+				}
 				void (async () => {
 					const text = await readText();
 					await this.copyPdfHighlightLink(doc, file, target.subpath, text, preset);
@@ -1293,7 +1304,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			if (!id) return null;
 			for (const pageElement of host.querySelectorAll<HTMLElement>(".page[data-page-number]")) {
 				if (Number(pageElement.dataset.pageNumber) !== page) continue;
-				for (const candidate of pageElement.querySelectorAll<HTMLElement>("section.highlightAnnotation[data-annotation-id]")) {
+				for (const candidate of pageElement.querySelectorAll<HTMLElement>("section.highlightAnnotation[data-annotation-id], section.squareAnnotation[data-annotation-id]")) {
 					if (candidate.dataset.annotationId === id) return anchor = candidate;
 				}
 			}
@@ -1369,7 +1380,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		};
 		this.dismissPdfHighlightActions = close;
 		this.pdfHighlightActionsLeaf = leaf;
-		this.pdfHighlightActionsNote = actions.note;
+		this.pdfHighlightActionsNote = () => actions.note();
 		doc.addEventListener("pointerdown", outside, true);
 		const observer = win && scroller ? new win.MutationObserver(schedulePosition) : undefined;
 		if (scroller) observer?.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ["style"] });
@@ -1396,7 +1407,13 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			}
 			void readPdfHighlightAppearance(pdf as Parameters<typeof readPdfHighlightAppearance>[0], page, id).then((appearance) => {
 				actions.color = this.pdfHighlightColor(appearance.color) ?? actions.color;
-				if (appearance.contents.trim()) {
+				if (appearance.subtype === "Square") {
+					actions.kind = "area";
+					actions.noteLabel = "Edit area note";
+					const rect = appearance.rect && buildPdfRectSubpath(page, appearance.rect);
+					if (rect) areaSubpath = `${rect}&annotation=${encodeURIComponent(id)}${actions.color ? `&color=${actions.color}` : ""}`;
+				}
+				if (appearance.subtype === "Highlight" && appearance.contents.trim()) {
 					actions.noteLabel = "Open attached note";
 					actions.copyNote = () => {
 						void (async () => {
@@ -1545,7 +1562,9 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		await this.loadSettings();
 		// Obsidian's PDF viewer builds its selection menu itself and fires no workspace menu event,
 		// so HTML++ appends its items when that menu is shown for a contextmenu event it recorded.
-		const nativeShowAtMouseEvent = Menu.prototype.showAtMouseEvent;
+		const nativeShow: unknown = Reflect.get(Menu.prototype, "showAtMouseEvent");
+		if (typeof nativeShow !== "function") throw new Error("Obsidian menu mouse positioning is unavailable.");
+		const nativeShowAtMouseEvent = nativeShow as (this: Menu, event: MouseEvent) => Menu;
 		const additions = this.pdfMenuAdditions;
 		Menu.prototype.showAtMouseEvent = function (this: Menu, event: MouseEvent) {
 			const add = additions.get(event);
@@ -1553,7 +1572,8 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				additions.delete(event);
 				add(this);
 			}
-			return nativeShowAtMouseEvent.call(this, event);
+			const show = nativeShowAtMouseEvent.bind(this) as (event: MouseEvent) => Menu;
+			return show(event);
 		};
 		this.register(() => { Menu.prototype.showAtMouseEvent = nativeShowAtMouseEvent; });
 		this.register(() => {
@@ -1631,6 +1651,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			this.schedulePdfSelectionPalette(doc);
 		}, true);
 		registerAnnotationEmbeds(this);
+		registerAreaEmbedResizing(this, ".internal-embed.hpp-area-embed");
 		for (const action of ["edit", "delete"] as const) {
 			this.addCommand({
 				id: action === "edit" ? "edit-selected-pdf-annotation" : "delete-selected-pdf-annotation",

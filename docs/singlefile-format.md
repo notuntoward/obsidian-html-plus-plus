@@ -73,6 +73,10 @@ The pinned removal path does not unwrap the element or remove unknown attributes
 
 An in-memory probe ran the pinned highlight and reset functions for all four colors, then serialized and parsed each result. In each case the native highlight markers disappeared while an added `data-hpp-probe` and its text remained. This is source-level behavior, not a complete stock-editor save.
 
+## HTML++ areas
+
+HTML++ stores area metadata separately from SingleFile highlights: the area marker uses `data-hpp-area-id`, not `data-singlefile-highlight-id`. In a synthetic round trip through the SingleFile MV3 1.48.0 editor, adding a note or a highlight and saving preserved the generated marker and its anchor; both saved outputs resolved through HTML++'s area resolver at two widths. A stock highlight and an area may have the same ID value without sharing an attribute namespace. This does not claim that SingleFile can create or edit an HTML++ area, or that every editor version and page layout has been tested.
+
 ## Notes
 
 The host is `<single-file-note data-note-id="...">`. Its editable content is in an open shadow root serialized in a `<template shadowrootmode="open">`. Within the shadow content, the panel is a `div.note` with a color class (`note-yellow`, `note-pink`, `note-blue`, or `note-green`) and matching `data-color`; its textarea is inside a blockquote. The note stylesheet and its UI controls are inside the shadow root.

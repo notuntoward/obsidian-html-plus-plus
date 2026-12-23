@@ -110,11 +110,14 @@ async function readPdfAnnotation(
 
 export async function readPdfHighlightAppearance(
 	pdfDocument: Pick<PdfAnnotationDocument, "getPage">, page: number, id: string,
-): Promise<{ color: number[] | undefined; contents: string }> {
+): Promise<{ color: number[] | undefined; contents: string; subtype: "Highlight" | "Square"; rect?: [number, number, number, number] }> {
 	const annotations = await (await pdfDocument.getPage(page)).getAnnotations();
-	const annotation = annotations.find((item): item is { id: string; subtype?: unknown; color?: unknown; contentsObj?: unknown } =>
+	const annotation = annotations.find((item): item is { id: string; subtype?: unknown; color?: unknown; contentsObj?: unknown; rect?: unknown } =>
 		!!item && typeof item === "object" && "id" in item && item.id === id);
-	if (!annotation || annotation.subtype !== "Highlight") throw new Error("The PDF highlight no longer exists on this page.");
+	if (!annotation || (annotation.subtype !== "Highlight" && annotation.subtype !== "Square")) throw new Error("The PDF highlight no longer exists on this page.");
+	const rawRect = annotation.rect;
+	const rect = Array.isArray(rawRect) && rawRect.length === 4 && rawRect.every((value): value is number => typeof value === "number" && Number.isFinite(value))
+		? [rawRect[0], rawRect[1], rawRect[2], rawRect[3]] as [number, number, number, number] : undefined;
 	const contents = annotation.contentsObj;
 	if (contents !== undefined && (!contents || typeof contents !== "object" || !("str" in contents) || typeof contents.str !== "string")) {
 		throw new Error("The PDF annotation contents could not be read safely.");
@@ -122,7 +125,8 @@ export async function readPdfHighlightAppearance(
 	const rawColor = annotation.color;
 	const color = Array.isArray(rawColor) || rawColor instanceof Uint8Array || rawColor instanceof Uint8ClampedArray
 		? Array.from(rawColor) : undefined;
-	return { color, contents: contents && typeof contents === "object" && "str" in contents && typeof contents.str === "string" ? contents.str : "" };
+	return { color, subtype: annotation.subtype, rect,
+		contents: contents && typeof contents === "object" && "str" in contents && typeof contents.str === "string" ? contents.str : "" };
 }
 
 export async function readPdfAnnotationForDelete(

@@ -17,7 +17,7 @@ vi.mock("commons/workspace", async (importOriginal) => ({
 	focusLeafAndWindow: vi.fn(),
 }));
 
-function fixture(doc: Document = document) {
+function fixture(doc: Document = document, subtype = "Highlight") {
 	const app = new App();
 	const plugin = new HtmlPlusPlusPlugin(app, { id: "html-plus-plus", name: "HTML++" } as never);
 	plugin.settings = { ...DEFAULT_SETTINGS, pdfDirectEditing: true };
@@ -26,7 +26,7 @@ function fixture(doc: Document = document) {
 	Object.defineProperties(view, {
 		containerEl: { value: container }, contentEl: { value: container },
 		file: { value: { path: "test.pdf" }, writable: true },
-		pdfViewer: { value: { currentScale: 1, pdfDocument: { numPages: 1, getPage: async () => ({ getAnnotations: async () => [{ id: "40R1", subtype: "Highlight", color: Uint8Array.from([255, 255, 124]) }] }) } } },
+		pdfViewer: { value: { currentScale: 1, pdfDocument: { numPages: 1, getPage: async () => ({ getAnnotations: async () => [{ id: "40R1", subtype, rect: [10, 20, 30, 40], color: Uint8Array.from([255, 255, 124]) }] }) } } },
 	});
 	const leaf = { view } as unknown as WorkspaceLeaf;
 	return { plugin, container, view, leaf };
@@ -41,7 +41,7 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("existing PDF annotation actions", () => {
-	it.each(["textAnnotation", "squareAnnotation"])("opens a %s context menu with edit and delete", (className) => {
+	it.each(["textAnnotation"])("opens a %s context menu with edit and delete", (className) => {
 		const { plugin, container, leaf, view } = fixture();
 		container.innerHTML = `<div class="page" data-page-number="2"><section class="${className}" data-annotation-id="40R1"><span></span></section></div>`;
 		const edit = vi.spyOn(plugin as unknown as { editPdfAnnotationContents: (...args: unknown[]) => Promise<void> }, "editPdfAnnotationContents").mockResolvedValue(undefined);
@@ -52,6 +52,40 @@ describe("existing PDF annotation actions", () => {
 			expect(edit).toHaveBeenCalledWith(leaf, 2, "40R1");
 			expect((MockMenu.last as { items: Array<{ title: string }> } | null)?.items.some((item) => item.title === "Delete PDF annotation")).toBe(true);
 		} finally { dispose?.(); }
+	});
+	it("copies an existing square as a PDF++ crop using the current annotation bounds", async () => {
+		const { plugin, container, leaf } = fixture(document, "Square");
+		const generate = vi.fn((_file: unknown, _source: string, subpath: string) => `[[test.pdf${subpath}]]`);
+		Reflect.set(plugin.app, "fileManager", { generateMarkdownLink: generate });
+		const output = vi.spyOn(plugin as unknown as { outputPdfLink: (...args: unknown[]) => Promise<boolean> }, "outputPdfLink").mockResolvedValue(true);
+		const anchor = container.createEl("section", { cls: "squareAnnotation" });
+		try {
+			plugin["showPdfHighlightActions"](leaf, { anchor, subpath: "#page=2&annotation=40R1", backlinks: [] },
+				new MouseEvent("contextmenu", { bubbles: true }));
+			await vi.waitFor(() => expect(MockMenu.last, JSON.stringify(MockNotice.notices)).not.toBeNull(), { timeout: 500 });
+			const items = (MockMenu.last as unknown as { items: Array<{ title: string; click: () => void }> }).items;
+			const copy = items.find((item) => item.title === "Copy area link");
+			expect(copy).toBeDefined();
+			expect(items.some((item) => item.title === "Copy text")).toBe(false);
+			copy!.click();
+			expect(generate).toHaveBeenCalledWith((leaf.view as FileView).file, "", "#page=2&rect=10,20,30,40&annotation=40R1&color=yellow");
+			expect(output).toHaveBeenCalledWith(document, "![[test.pdf#page=2&rect=10,20,30,40&annotation=40R1&color=yellow]]", "rectangle");
+		} finally { plugin["dismissPdfHighlightActions"]?.(); }
+	});
+	it("opens the square annotation action menu and deletes through the guarded action", async () => {
+		const { plugin, container, leaf } = fixture(document, "Square");
+		const anchor = container.createEl("section", { cls: "squareAnnotation" });
+		const remove = vi.spyOn(plugin as unknown as { deletePdfAnnotation: (...args: unknown[]) => Promise<void> }, "deletePdfAnnotation").mockResolvedValue(undefined);
+		try {
+			expect(plugin["showPdfHighlightActions"](leaf, { anchor, subpath: "#page=2&annotation=40R1", backlinks: [] },
+				new MouseEvent("contextmenu", { bubbles: true }))).toBe(true);
+			await vi.waitFor(() => expect(MockMenu.last, JSON.stringify(MockNotice.notices)).not.toBeNull(), { timeout: 500 });
+			const items = (MockMenu.last as unknown as { items: Array<{ title: string; click: () => void }> }).items;
+			const deletion = items.find((item) => item.title === "Delete area");
+			expect(deletion).toBeDefined();
+			deletion!.click();
+			expect(remove).toHaveBeenCalledWith(leaf, 2, "40R1");
+		} finally { plugin["dismissPdfHighlightActions"]?.(); }
 	});
 	it("routes highlight annotation editing through the saved-highlight menu", async () => {
 		const { plugin, container, leaf } = fixture();

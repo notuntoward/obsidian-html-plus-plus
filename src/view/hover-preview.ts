@@ -358,6 +358,7 @@ export async function renderHtmlHoverPreview(
 		const controller = createHtmlPreviewController(doc, target.range, {
 			autoReadable,
 			highlightElements: target.highlightElements,
+			...(target.note ? { targetElements: [target.note.panel ?? target.note.host] } : {}),
 			minReadablePx: minReadablePreviewPx(popover.hoverEl.ownerDocument, popover.hoverEl),
 			noteXHeightRatio: noteXHeightRatio(popover.hoverEl.ownerDocument, popover.hoverEl),
 		});

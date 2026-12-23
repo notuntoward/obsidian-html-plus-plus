@@ -9,6 +9,7 @@ async function openReviewPdf(pdf = samplePdf().pdf) {
 			async ({ bytes, id }) => {
 				const app = (window as any).app;
 				app.plugins.plugins[id].settings.linkTemplatePreset = "compactQuote";
+				app.plugins.plugins[id].settings.openHighlightsInLeftGroup = false;
 				await app.vault.createBinary("review.pdf", Uint8Array.from(bytes).buffer);
 				const leaf = app.workspace.getLeaf("tab");
 				await leaf.openFile(app.vault.getFileByPath("review.pdf"));
@@ -163,20 +164,16 @@ test("review: copying an existing PDF annotation obeys the toolbar format", asyn
 			.toMatch(/^\[\[review\.pdf#page=2&annotation=[^|]+\|HIGHLIGHTED/);
 		await annotation.click({ button: "right", force: true });
 		await menu.getByText("Delete highlight", { exact: true }).click();
-		await expect(page.getByText("Deleting a highlight is not implemented for PDF highlights.")).toBeVisible();
+		await expect(page.getByText("Enable Direct PDF editing on desktop to delete PDF highlights.")).toBeVisible();
 		await expect(annotation).toBeAttached();
 
 		const note = page.locator('.hpp-pdf-toolbar [data-action="pdf-note"]');
 		await note.click();
-		await expect(note).toHaveAttribute("aria-pressed", "true");
-		await expect(page.locator('.hpp-pdf-toolbar [data-highlight-color="pink"]')).toHaveAttribute("aria-pressed", "false");
-		await annotation.click({ force: true });
-		await expect(actions).toBeHidden();
-		await expect(page.getByText("Adding a PDF note is not implemented. The PDF was not changed.")).toBeVisible();
-		await page.keyboard.press("Escape");
 		await expect(note).toHaveAttribute("aria-pressed", "false");
-		await annotation.click({ force: true });
-		await expect(actions).toBeVisible();
+		await expect(page.getByText("Enable Direct PDF editing on desktop to add a PDF note.")).toBeVisible();
+		await expect(annotation).toBeAttached();
+		await page.keyboard.press("Escape");
+		await expect(actions).toBeHidden();
 	} finally {
 		await run.close();
 	}
@@ -198,7 +195,7 @@ test("review: PDF rectangle embeds honor native image width syntax", async () =>
 			await leaf.openFile(note, { state: { mode: "preview" } });
 			app.workspace.setActiveLeaf(leaf, { focus: true });
 		}, Array.from(samplePdf().pdf));
-		const crop = page.locator(".commons-pdf-rect-canvas");
+		const crop = page.locator(".markdown-preview-view .commons-pdf-rect-canvas");
 		await expect(crop).toBeVisible({ timeout: 15000 });
 		await expect(crop).toHaveCSS("width", "240px");
 		await expect(crop).toHaveCSS("height", "120px");

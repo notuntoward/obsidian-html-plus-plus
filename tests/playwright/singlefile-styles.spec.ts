@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { buildSync } from "esbuild";
+import path from "node:path";
 
 const bundle = buildSync({
 	stdin: {
@@ -10,6 +11,7 @@ const bundle = buildSync({
 		`,
 		resolveDir: process.cwd(),
 	},
+	alias: { obsidian: path.resolve("tests/playwright/obsidian-editor-mock.ts") },
 	bundle: true,
 	format: "iife",
 	write: false,

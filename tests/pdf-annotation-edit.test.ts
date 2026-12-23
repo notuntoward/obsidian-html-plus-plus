@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { FileSystemAdapter, type App, type TFile } from "obsidian";
 import * as crypto from "node:crypto";
-import { readPdfAnnotationForDelete, readPdfAnnotationForEdit, stagedSavePdfDirectEdit } from "../src/pdf-direct-edit";
+import { readPdfAnnotationForDelete, readPdfAnnotationForEdit, readPdfHighlightAppearance, stagedSavePdfDirectEdit } from "../src/pdf-direct-edit";
 
 function fixture(disk: Uint8Array, loaded = disk) {
 	const fs = { readFile: vi.fn().mockResolvedValue(disk) };
@@ -14,13 +14,20 @@ function fixture(disk: Uint8Array, loaded = disk) {
 		{ id: "2R", subtype: "Text", contentsObj: { str: "Original note" } },
 		{ id: "40R1", subtype: "Text", contentsObj: { str: "Generation one" } },
 		{ id: "3R", subtype: "Highlight", contentsObj: { str: "Original highlight" } },
-		{ id: "4R", subtype: "Square", contentsObj: { str: "Rectangle note" } },
+		{ id: "4R", subtype: "Square", rect: [10, 20, 30, 40], color: [1, 2, 3], contentsObj: { str: "Rectangle note" } },
 		{ id: "6R", subtype: "Ink", contentsObj: { str: "Unsupported" } },
 	] }) };
 	return { app, win, file, document, fs };
 }
 
 describe("editing existing PDF annotation contents", () => {
+	it("reads square annotation appearance and geometry for area actions", async () => {
+		const { document } = fixture(Uint8Array.from([1, 2, 3]));
+		await expect(readPdfHighlightAppearance(document, 1, "4R")).resolves.toMatchObject({
+			color: [1, 2, 3], contents: "Rectangle note", subtype: "Square", rect: [10, 20, 30, 40],
+		});
+	});
+
 	it.each([["2R", "Original note"], ["3R", "Original highlight"], ["4R", "Rectangle note"], ["40R1", "Generation one"]])("reads actual contents for %s", async (id, contents) => {
 		const { app, win, file, document } = fixture(Uint8Array.from([1, 2, 3]));
 		expect(await readPdfAnnotationForEdit(app, win, file, document, 1, id)).toEqual({ contents, expectedHash: crypto.createHash("sha256").update(Uint8Array.from([1, 2, 3])).digest("hex") });

@@ -253,6 +253,28 @@
 	padding: var(--size-4-2);
 }
 
+.file-embed.hpp-area-embed {
+	padding: 0;
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+}
+.hpp-area-embed-crop {
+	position: relative;
+	overflow: hidden;
+	border: 0;
+	max-width: 100%;
+}
+.internal-embed.hpp-area-embed iframe.hpp-area-embed-frame {
+	position: absolute;
+	left: 0;
+	top: 0;
+	border: 0;
+	pointer-events: none;
+	max-width: none;
+	transform-origin: 0 0;
+}
+
 .hpp-annotation-embed blockquote {
 	border-inline-start: 4px solid var(--hpp-embed-color-light, var(--interactive-accent));
 	margin: 0 0 var(--size-4-2);
@@ -999,6 +1021,63 @@
 
 .hpp-top-toolbar .hpp-top-overflow {
 	flex: 0 0 auto;
+}
+
+[data-hpp-pdf-notes] .hpp-pdf-hidden-popup {
+	display: none !important;
+}
+
+[data-hpp-pdf-notes] .hpp-pdf-hidden-icon {
+	visibility: hidden !important;
+	pointer-events: none !important;
+}
+
+[data-hpp-pdf-notes] .hpp-note-pin-focus-target {
+	outline: 3px solid var(--hpp-note-pin-focus-color) !important;
+	outline-offset: 2px !important;
+}
+
+[data-hpp-pdf-notes] .hpp-pdf-note-anchor-tinted {
+	background-color: color-mix(in srgb, var(--hpp-note-anchor-tint) 8%, transparent);
+}
+
+[data-hpp-pdf-notes] .pdf-viewer-container.hpp-note-placement-active,
+[data-hpp-pdf-notes] .pdf-viewer-container.hpp-note-placement-active * {
+	cursor: not-allowed !important;
+}
+
+[data-hpp-pdf-notes] .pdf-viewer-container.hpp-note-placement-active .hpp-note-anchor-candidate {
+	cursor: pointer !important;
+	outline: 1px dashed color-mix(in srgb, var(--hpp-note-placement-edge) 55%, transparent) !important;
+	outline-offset: 2px !important;
+	background-color: color-mix(in srgb, var(--hpp-note-placement-fill) 8%, transparent) !important;
+}
+
+[data-hpp-pdf-notes] .pdf-viewer-container.hpp-note-placement-active .hpp-note-anchor-active {
+	cursor: copy !important;
+	outline: 2px solid var(--hpp-note-placement-edge) !important;
+	outline-offset: 2px !important;
+	background-color: color-mix(in srgb, var(--hpp-note-placement-fill) 30%, transparent) !important;
+}
+
+[data-hpp-pdf-notes] [data-hpp-note-target-label] {
+	display: none !important;
+	position: fixed !important;
+	z-index: 2147483647 !important;
+	pointer-events: none !important;
+	padding: 3px 7px !important;
+	border-radius: 4px !important;
+	background: var(--hpp-note-placement-fill) !important;
+	color: var(--hpp-note-placement-text) !important;
+	border: 1px solid var(--hpp-note-placement-edge) !important;
+	font: 12px sans-serif !important;
+	white-space: nowrap !important;
+	left: var(--hpp-note-label-left, 0) !important;
+	top: var(--hpp-note-label-top, 0) !important;
+}
+
+[data-hpp-pdf-notes] [data-hpp-note-target-label].hpp-note-target-label-visible {
+	display: block !important;
 }
 
 .hpp-note-placement-status {

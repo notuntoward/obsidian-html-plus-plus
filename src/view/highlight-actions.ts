@@ -7,6 +7,7 @@ type Point = { x: number; y: number };
 type ShowMenu = (menu: Menu, position: Point) => void;
 
 export interface HighlightActions {
+	kind?: "area";
 	color?: HighlightColorName;
 	label: (color: HighlightColorName) => string;
 	recolor: (color: HighlightColorName) => void;
@@ -57,12 +58,12 @@ export function showHighlightMenu(doc: Document, settings: CopyPresetSettings, a
 		menu.addItem((item) => item.setTitle(note.label).setIcon("file-symlink").onClick(() => note.open()));
 	}
 	menu.addSeparator();
-	menu.addItem((item) => item.setTitle("Copy highlight link").setIcon("link").onClick(() => actions.copy()));
+	menu.addItem((item) => item.setTitle(actions.kind === "area" ? "Copy area link" : "Copy highlight link").setIcon("link").onClick(() => actions.copy()));
 	menu.addItem((item) => item.setTitle("Copy link as…").setIcon("copy").onClick(() => showHighlightCopyMenu(settings, actions, show, position)));
-	menu.addItem((item) => item.setTitle("Copy text").setIcon("clipboard-copy").onClick(() => actions.copyText()));
+	if (actions.kind !== "area") menu.addItem((item) => item.setTitle("Copy text").setIcon("clipboard-copy").onClick(() => actions.copyText()));
 	menu.addSeparator();
 	actions.addSelectionActions?.(menu);
-	menu.addItem((item) => item.setTitle("Delete highlight").setIcon("trash-2").setWarning(true).onClick(() => actions.remove()));
+	menu.addItem((item) => item.setTitle(actions.kind === "area" ? "Delete area" : "Delete highlight").setIcon("trash-2").setWarning(true).onClick(() => actions.remove()));
 	show(menu, position);
 }
 
@@ -71,7 +72,7 @@ export function showHighlightToolbar(toolbar: HTMLElement, host: HTMLElement, vi
 	toolbar.empty();
 	toolbar.addClass("hpp-saved-highlight-actions");
 	toolbar.setAttribute("role", "toolbar");
-	toolbar.setAttribute("aria-label", "Highlight actions");
+	toolbar.setAttribute("aria-label", actions.kind === "area" ? "Area actions" : "Highlight actions");
 	const theme = toolbar.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
 	const colors = toolbar.createDiv({ cls: "hpp-annotation-action-group hpp-annotation-colors" });
 	for (const [index, color] of HIGHLIGHT_SLOT_ORDER.entries()) {
@@ -100,14 +101,14 @@ export function showHighlightToolbar(toolbar: HTMLElement, host: HTMLElement, vi
 	};
 	separator();
 	const split = toolbar.createDiv({ cls: "hpp-popup-split" });
-	button(split, "Copy highlight link", "link", () => actions.copy(), "", true);
+	button(split, actions.kind === "area" ? "Copy area link" : "Copy highlight link", "link", () => actions.copy(), "", true);
 	button(split, "Copy link as", "chevron-down", (el) => {
 		const rect = el.getBoundingClientRect();
 		showHighlightCopyMenu(settings, actions, show, { x: rect.left, y: rect.bottom });
 	}, "hpp-popup-chevron").setAttribute("aria-haspopup", "menu");
 	button(toolbar, actions.noteLabel, "sticky-note", () => actions.note(), "", true);
 	separator();
-	button(toolbar, "Delete highlight", "trash-2", () => actions.remove(), "hpp-annotation-delete");
+	button(toolbar, actions.kind === "area" ? "Delete area" : "Delete highlight", "trash-2", () => actions.remove(), "hpp-annotation-delete");
 	toolbar.show();
 	positionHighlightToolbar(toolbar, host, viewport, target);
 }

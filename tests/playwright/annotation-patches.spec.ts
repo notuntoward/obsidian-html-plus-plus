@@ -24,6 +24,7 @@ const bundle = buildSync({
 		contents: 'import * as patches from "./src/view/annotation-patches"; globalThis.htmlPatchTest = patches;',
 		resolveDir: process.cwd(),
 	},
+	alias: { obsidian: path.resolve("tests/playwright/obsidian-editor-mock.ts") },
 	bundle: true,
 	format: "iife",
 	write: false,

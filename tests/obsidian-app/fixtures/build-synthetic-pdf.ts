@@ -15,6 +15,8 @@ interface PageLine {
 interface PageRect {
 	rect: [number, number, number, number];
 	color?: [number, number, number];
+	/** An opaque appearance stream makes annotation paint detectable in raster crops. */
+	appearance?: boolean;
 	/** QuadPoints for a /Highlight annotation; omit for a /Square annotation. */
 	quad?: [number, number, number, number, number, number, number, number];
 }
@@ -84,11 +86,18 @@ export function buildSyntheticPdf(pages: PageLine[][], annotations: Partial<Reco
 		const contents = add(`<< /Length ${Buffer.byteLength(content, "latin1")} >>\nstream\n${content}\nendstream`);
 		const rects = annotations[index + 1] ?? [];
 		const annots = rects.length
-			? " /Annots [" + rects.map(({ rect, color = [1, 1, 0], quad }) =>
-				add(quad
-					? `<< /Type /Annot /Subtype /Highlight /Rect [${rect.join(" ")}] /QuadPoints [${quad.join(" ")}] /C [${color.join(" ")}] /CA 0.5 /F 4 >>`
-					: `<< /Type /Annot /Subtype /Square /Rect [${rect.join(" ")}] /C [${color.join(" ")}] /CA 0.5 /F 4 >>`) + " 0 R",
-			).join(" ") + "]"
+			? " /Annots [" + rects.map(({ rect, color = [1, 1, 0], quad, appearance }) => {
+				let ap = "";
+				if (appearance) {
+					const width = rect[2] - rect[0], height = rect[3] - rect[1];
+					const paint = `q ${color.join(" ")} rg 0 0 ${width} ${height} re f Q`;
+					const form = add(`<< /Type /XObject /Subtype /Form /BBox [0 0 ${width} ${height}] /Resources <<>> /Length ${Buffer.byteLength(paint, "latin1")} >>\nstream\n${paint}\nendstream`);
+					ap = ` /AP << /N ${form} 0 R >>`;
+				}
+				return add(quad
+					? `<< /Type /Annot /Subtype /Highlight /Rect [${rect.join(" ")}] /QuadPoints [${quad.join(" ")}] /C [${color.join(" ")}] /CA 0.5 /F 4${ap} >>`
+					: `<< /Type /Annot /Subtype /Square /Rect [${rect.join(" ")}] /C [${color.join(" ")}] /CA 0.5 /F 4${ap} >>`) + " 0 R";
+			}).join(" ") + "]"
 			: "";
 		const geometry = options.pageGeometry?.[index + 1] ?? {};
 		const cropBox = geometry.cropBox;

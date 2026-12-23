@@ -62,6 +62,8 @@ export interface HtmlPreviewOptions {
 	/** Note font x-height ratio; perceived-size matching falls back to CSS px when absent. */
 	noteXHeightRatio?: number | null;
 	highlightElements?: readonly HTMLElement[];
+	/** Explicit elements to measure and outline instead of range lines, such as a shadow note panel. */
+	targetElements?: readonly HTMLElement[];
 }
 
 function textParents(range: Range): HTMLElement[] {
@@ -155,6 +157,11 @@ export function createHtmlPreviewController(
 			return mergeLineBoxes(boxes.filter((box) => box.right - box.left > 1 && box.bottom - box.top > 1))
 				.sort((a, b) => a.top - b.top || a.left - b.left);
 		}
+		if (options.targetElements?.length) {
+			const boxes = options.targetElements.flatMap((element) => Array.from(element.getClientRects(), previewLineOf));
+			return mergeLineBoxes(boxes.filter((box) => box.right - box.left > 1 && box.bottom - box.top > 1))
+				.sort((a, b) => a.top - b.top || a.left - b.left);
+		}
 		return lines().filter((line) => !(line.bottom - line.top > 0 && line.right - line.left >= (doc.documentElement.clientWidth || 1) - 4));
 	}
 
@@ -190,7 +197,7 @@ export function createHtmlPreviewController(
 	 * short preview cannot center a target, and a static SingleFile page can
 	 * report a viewport-height body, so measure against the iframe itself.
 	 */
-	function keepTargetInView(): void {
+	function keepTargetInView(force = false): void {
 		const boxes = targetLines();
 		const first = boxes[0];
 		if (!first) return;
@@ -199,31 +206,37 @@ export function createHtmlPreviewController(
 		if (!scroller || !win) return;
 		const top = first.top;
 		const bottom = boxes[boxes.length - 1]?.bottom ?? first.bottom;
-		if (top < 8 || bottom > win.innerHeight - 8) {
+		if (force || top < 8 || bottom > win.innerHeight - 8) {
+			const left = Math.min(...boxes.map((box) => box.left));
+			const right = Math.max(...boxes.map((box) => box.right));
 			try {
-				centerScrollRect(scroller, { left: first.left, top, right: first.right, bottom });
+				centerScrollRect(scroller, { left, top, right, bottom });
 			} catch {
 				// The preview may have been dismissed while scrolling.
 			}
 		}
 	}
 
-	function render(recenter: boolean): void {
+	function render(recenter: boolean, forceCenter = false): void {
 		if (destroyed) return;
 		installSpotlightStyles(doc);
 		applySpotlight();
 		if (frame) doc.defaultView?.cancelAnimationFrame(frame);
-		if (recenter) keepTargetInView();
+		if (recenter) keepTargetInView(forceCenter);
 		focus?.paint([]);
 		paintFocus();
 		if (frame) doc.defaultView?.cancelAnimationFrame(frame);
 		frame = 0;
 	}
 
-	function apply(next: number, recenter: boolean): void {
+	function apply(next: number, recenter: boolean, forceCenter = false): void {
 		percent = clampSnapshotZoom(next);
 		applySnapshotZoomLayout(doc, percent, layout);
-		render(recenter);
+		const win = doc.defaultView;
+		const scale = percent / 100;
+		const leftover = win ? win.innerWidth - layout.width * scale : 0;
+		doc.documentElement.style.transform = percent < 100 && leftover > 0 ? `translateX(${leftover / (2 * scale)}px)` : "";
+		render(recenter, forceCenter);
 	}
 
 	function autoScale(): void {
@@ -268,7 +281,7 @@ export function createHtmlPreviewController(
 			const next = action === "reset"
 				? basePercent
 				: percent * (action === "in" ? 1.15 : 1 / 1.15);
-			apply(next, true);
+			apply(next, true, true);
 			return { percent: Math.round(clampSnapshotZoom(next)) };
 		},
 		destroy() {

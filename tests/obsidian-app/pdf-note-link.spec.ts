@@ -8,8 +8,16 @@ const PDF_PLUS: PinnedRelease = {
 	version: "0.40.31",
 };
 
-for (const pdfPlus of [false, true]) {
-	test(`copied PDF note links open the current note with PDF++ ${pdfPlus ? "enabled" : "disabled"}`, async () => {
+const STEADY_LINKS_REPO = "C:\\Users\\scott\\repos\\obsidian-steady-links";
+const scenarios: Array<{ name: string; options: Parameters<typeof launchObsidian>[0]; loadOrder?: "steady-links-first" | "html-plus-plus-first" }> = [
+	{ name: "PDF++ disabled", options: {} },
+	{ name: "PDF++ enabled", options: { pdfPlus: { release: PDF_PLUS, hoverPDFLinkToOpen: false } } },
+	{ name: "updated Steady Links loaded first", options: { steadyLinksRepo: STEADY_LINKS_REPO }, loadOrder: "steady-links-first" },
+	{ name: "HTML++ loaded before updated Steady Links", options: { steadyLinksRepo: STEADY_LINKS_REPO }, loadOrder: "html-plus-plus-first" },
+];
+
+for (const scenario of scenarios) {
+	test(`copied PDF note links open the current note with ${scenario.name}`, async () => {
 		const { id: annotationId, bytes } = await createPdfHighlight(buildSyntheticPdf([
 			[{ text: "Unrelated first page", x: 72, y: 700, size: 14 }],
 			[{ text: "PDF note attachment", x: 72, y: 700, size: 14 }],
@@ -17,11 +25,17 @@ for (const pdfPlus of [false, true]) {
 			page: 2, rect: [72, 698, 210, 716], quads: [72, 716, 210, 716, 72, 698, 210, 698],
 			selectedText: "PDF note attachment", contents: "Original attached note contents", color: [1, 0.73, 0.71],
 		});
-		const run = await launchObsidian(pdfPlus ? { pdfPlus: { release: PDF_PLUS, hoverPDFLinkToOpen: false } } : {});
+		const run = await launchObsidian(scenario.options);
 		const { page } = run;
 		try {
-			await page.evaluate(async ({ data, id }) => {
+			await page.evaluate(async ({ data, id, loadOrder }) => {
 				const app = (window as any).app;
+				if (loadOrder) {
+					await app.plugins.disablePlugin("html-plus-plus");
+					await app.plugins.disablePlugin("steady-links");
+					const order = loadOrder === "steady-links-first" ? ["steady-links", "html-plus-plus"] : ["html-plus-plus", "steady-links"];
+					for (const plugin of order) await app.plugins.enablePluginAndSave(plugin);
+				}
 				app.plugins.plugins[id].settings.pdfDirectEditing = true;
 				// PDF++ 0.40.31's debounced View Sync page callback reads `child.file.path`
 				// without a null check; any in-place reload (including Obsidian's own
@@ -42,7 +56,7 @@ for (const pdfPlus of [false, true]) {
 				Object.defineProperty(clipboard, "writeText", { ...descriptor,
 					value: async (text: string) => { Reflect.set(window, "attachedNoteLink", text); },
 				});
-			}, { data: Array.from(bytes), id: PLUGIN_ID });
+			}, { data: Array.from(bytes), id: PLUGIN_ID, loadOrder: scenario.loadOrder });
 			const highlight = page.locator(`.workspace-leaf.mod-active section.highlightAnnotation[data-annotation-id="${annotationId}"]`);
 			const selectMenu = async () => {
 				await highlight.scrollIntoViewIfNeeded();

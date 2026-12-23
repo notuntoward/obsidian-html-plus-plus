@@ -1,4 +1,3 @@
-import { setIcon } from "obsidian";
 import { getHighlightColor, HIGHLIGHT_PALETTE } from "commons/color";
 
 export function nativeNoteCite(id: string): string {

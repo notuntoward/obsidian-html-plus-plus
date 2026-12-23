@@ -71,11 +71,13 @@ test("PDF++ keeps native selection, copy, and navigation alongside HTML++ direct
 		}
 		const pdfPage = page.locator('.pdf-viewer-container .page[data-page-number="1"]');
 		await toolbar.locator('[data-action="pdf-note"]').click();
-		await pdfPage.click({ position: { x: 80, y: 80 } });
+		const candidate = page.locator(".hpp-pdf-note-candidate.hpp-note-anchor-active");
+		await expect(candidate).toBeVisible();
+		await candidate.click();
 		const input = page.getByRole("textbox", { name: "PDF note" });
 		await expect(input).toBeVisible();
 		await input.fill("PDF++ coexistence note");
-		await page.getByRole("button", { name: "Save note" }).click();
+		await input.press("Escape");
 		const undo = toolbar.getByRole("button", { name: "Undo PDF edit" });
 		const redo = toolbar.getByRole("button", { name: "Redo PDF edit" });
 		await expect(undo).toBeEnabled({ timeout: 15000 });
@@ -95,33 +97,28 @@ test("PDF++ keeps native selection, copy, and navigation alongside HTML++ direct
 		});
 		await expect.poll(noteContents).toBe("PDF++ coexistence note");
 		await undo.click();
+		await expect.poll(noteContents).toBe("");
+		await undo.click();
 		await expect.poll(read).toEqual(Array.from(pdf));
 		await expect.poll(noteContents).toBeNull();
 		await expect(redo).toBeEnabled();
 		await redo.click();
+		await expect.poll(noteContents).toBe("");
+		await redo.click();
 		await expect.poll(read).toEqual(edited);
 		await expect.poll(noteContents).toBe("PDF++ coexistence note");
-		const note = page.locator("section.textAnnotation[data-annotation-id]").first();
-		await expect(note).toBeVisible({ timeout: 15000 });
-		await note.click({ button: "right" });
-		await page.keyboard.press("Escape");
-		await page.keyboard.press("Control+P");
-		await page.locator(".prompt-input").fill("Edit selected PDF annotation contents");
-		await expect(page.locator(".suggestion-item.is-selected")).toContainText("Edit selected PDF annotation contents");
-		await page.locator(".prompt-input").press("Enter");
+		const pin = page.locator(".hpp-pdf-note-margin .hpp-note-pin");
+		await expect(pin).toBeVisible({ timeout: 15000 });
+		await pin.click();
 		await expect(input).toHaveValue("PDF++ coexistence note");
 		await input.fill("PDF++ revised note");
-		await page.getByRole("button", { name: "Save note" }).click();
+		await input.press("Escape");
 
 		await expect.poll(noteContents).toBe("PDF++ revised note");
-		await expect(note).toBeVisible({ timeout: 15000 });
-		await note.click({ button: "right" });
-		await page.keyboard.press("Escape");
-		await page.keyboard.press("Control+P");
-		await page.locator(".prompt-input").fill("Delete selected PDF annotation");
-		await expect(page.locator(".suggestion-item.is-selected")).toContainText("Delete selected PDF annotation");
-		await page.locator(".prompt-input").press("Enter");
-		await page.getByRole("button", { name: "Delete annotation", exact: true }).click({ timeout: 5000 });
+		await expect(undo).toBeEnabled();
+		await expect(page.locator("section.textAnnotation[data-annotation-id]")).toHaveCount(1, { timeout: 15000 });
+		await pin.click();
+		await page.getByRole("button", { name: "Delete note" }).click();
 
 		await expect.poll(noteContents).toBeNull();
 		await expect(undo).toBeEnabled();
@@ -173,7 +170,7 @@ test("PDF++ keeps native selection, copy, and navigation alongside HTML++ direct
 			await page.locator(".menu:visible").getByText("Add note", { exact: true }).click();
 			await expect(input).toHaveValue("");
 			await input.fill("PDF++ revised highlight");
-			await page.getByRole("button", { name: "Save note" }).click();
+			await input.press("Escape");
 			await expect.poll(() => page.evaluate(async () => {
 				const app = (window as any).app;
 				const view = app.workspace.getLeavesOfType("pdf").find((leaf: any) => leaf.view.file?.path === "coexistence.pdf")?.view;

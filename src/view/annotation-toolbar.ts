@@ -15,6 +15,15 @@ import {
 
 export const HIGHLIGHT_SLOT_ORDER = ["pink", "yellow", "blue", "green"] as const satisfies readonly HighlightColorName[];
 
+export function styleAreaSelection(element: HTMLElement, name: HighlightColorName, theme: HighlightTheme): void {
+	const color = getHighlightColor(name, theme);
+	for (const [property, value] of Object.entries({
+		border: `2px solid ${color}`,
+		"background-color": color,
+		opacity: "0.35",
+	})) element.style.setProperty(property, value, "important");
+}
+
 export interface SelectedHighlight {
 	element: HTMLElement;
 	id: string;

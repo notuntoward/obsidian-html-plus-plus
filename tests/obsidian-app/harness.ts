@@ -25,7 +25,8 @@ const REPO = path.resolve(__dirname, "..", "..");
 const VAULT_ID = "a1b2c3d4e5f60718";
 // Obsidian's own ResizeObserver warning, and Chromium reporting that the snapshot
 // frame's scripts were blocked, which HTML++ does on purpose (sandboxed iframe).
-const IGNORED_CONSOLE_ERRORS = /ResizeObserver loop|Blocked script execution in 'about:srcdoc'/;
+// PDF.js's injectLinkAnnotations can race its own page render in Obsidian 1.15.
+const IGNORED_CONSOLE_ERRORS = /ResizeObserver loop|Blocked script execution in 'about:srcdoc'|#injectLinkAnnotations: Error: `render` method must be called before `injectLinkAnnotations`\./;
 
 export interface PinnedRelease {
 	repo: string;

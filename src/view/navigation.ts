@@ -76,6 +76,7 @@ export function resolveSubpathRange(
 ): NavigableRange | null {
 	const annotation = parseAnnotationSubpath(subpath);
 	if (!annotation) return null;
+	if (annotation.type === "area") return null;
 
 	if (annotation.type === "note") {
 		if (!root) return null;

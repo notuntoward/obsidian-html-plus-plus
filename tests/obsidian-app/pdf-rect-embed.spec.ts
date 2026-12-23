@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { launchObsidian } from "./harness";
-import { samplePdf } from "./fixtures/build-synthetic-pdf";
+import { buildSyntheticPdf, samplePdf } from "./fixtures/build-synthetic-pdf";
 
 const STEADY_LINKS_REPO = "C:/Users/scott/repos/obsidian-steady-links";
 const REAL_PDF = "C:/Users/scott/repos/pdf-link-smoke/Reliability Review 2026.pdf";
@@ -59,6 +59,7 @@ function geometry(page: Page) {
 		const crop = embed.querySelector<HTMLCanvasElement>(".commons-pdf-rect-canvas");
 		return {
 			embedH: Math.round(embed.getBoundingClientRect().height),
+			parentW: embed.parentElement?.clientWidth ?? 0,
 			toolbarVisible: toolbar ? getComputedStyle(toolbar).display !== "none" : false,
 			crop: crop ? { cssW: Math.round(parseFloat(crop.style.width)), cssH: Math.round(parseFloat(crop.style.height)) } : null,
 		};
@@ -120,11 +121,11 @@ test("HTML++ alone renders the synthetic PDF rectangle crop", async () => {
 		await openNote(page, "SynthRect.md", true);
 		const state = await geometry(page);
 		expect(state.toolbarVisible, "HTML++ crop hides the full-page toolbar").toBe(false);
-		expect(state.embedH, "HTML++ crop does not retain full-page height").toBeLessThanOrEqual(270);
 		const crop = state.crop;
 		expect(crop).not.toBeNull();
-		expect(Math.abs(crop!.cssW - 480)).toBeLessThanOrEqual(6);
-		expect(Math.abs(crop!.cssH - 240)).toBeLessThanOrEqual(6);
+		expect(state.embedH, "HTML++ crop does not retain full-page height").toBeLessThanOrEqual(crop!.cssH + 2);
+		expect(Math.abs(crop!.cssW - state.parentW)).toBeLessThanOrEqual(2);
+		expect(Math.abs(crop!.cssH - crop!.cssW / 2)).toBeLessThanOrEqual(1);
 		const pixel = await page.evaluate(() => {
 			const canvas = document.querySelector<HTMLCanvasElement>(".markdown-preview-view .commons-pdf-rect-canvas")!;
 			return Array.from(canvas.getContext("2d")!.getImageData(Math.floor(canvas.width / 2), Math.floor(canvas.height / 2), 1, 1).data);
@@ -137,6 +138,58 @@ test("HTML++ alone renders the synthetic PDF rectangle crop", async () => {
 	} finally {
 		await run.close();
 	}
+});
+
+test("HTML++ renders a Square area embed as a crop without PDF++", async () => {
+	const run = await launchObsidian();
+	const page = run.page;
+	try {
+		const pdf = buildSyntheticPdf([[]], { 1: [{ rect: [100, 150, 300, 250] }] }, [1, 1, 1], 842, {
+			paths: { 1: [[110, 160, 180, 80], [400, 400, 100, 100]] },
+		});
+		await page.evaluate(async (bytes) => {
+			const app = (window as any).app;
+			if (!app.plugins.plugins["html-plus-plus"] || app.plugins.plugins["pdf-plus"]) throw new Error("Expected HTML++ without PDF++");
+			await app.vault.createBinary("area.pdf", Uint8Array.from(bytes).buffer);
+			const leaf = app.workspace.getLeaf("tab");
+			await leaf.openFile(app.vault.getFileByPath("area.pdf"));
+			app.workspace.setActiveLeaf(leaf, { focus: true });
+		}, Array.from(pdf));
+		let annotation = "";
+		await expect.poll(async () => {
+			annotation = await page.evaluate(async () => {
+				const app = (window as any).app;
+				const view = app.workspace.getLeavesOfType("pdf").find((leaf: any) => leaf.view.file?.path === "area.pdf")?.view;
+				const document = view?.viewer?.child?.pdfViewer?.pdfDocument;
+				if (!document) return "";
+				const annotations = await (await document.getPage(1)).getAnnotations();
+				return annotations.find((item: any) => item.subtype === "Square")?.id ?? "";
+			});
+			return annotation;
+		}, { timeout: 15000 }).toMatch(/^\d+R$/);
+		await page.evaluate(async (id) => {
+			const app = (window as any).app;
+			await app.vault.create("Area.md", `![[area.pdf#page=1&rect=100,150,300,250&annotation=${id}&color=blue]]\n`);
+		}, annotation);
+		await openNote(page, "Area.md", true);
+		const state = await geometry(page);
+		expect(state.toolbarVisible, "the full PDF toolbar is hidden").toBe(false);
+		expect(state.crop).not.toBeNull();
+		expect(state.embedH, "area embed must not retain full-page height").toBeLessThanOrEqual(state.crop!.cssH + 2);
+		expect(Math.abs(state.crop!.cssH - state.crop!.cssW / 2), "the crop is 200 by 100 PDF points").toBeLessThanOrEqual(1);
+		const pixels = await page.locator(".markdown-preview-view .commons-pdf-rect-canvas[data-rendered]").evaluate((canvas: HTMLCanvasElement) => {
+			const context = canvas.getContext("2d");
+			if (!context || !canvas.width || !canvas.height) throw new Error("Area crop canvas is empty");
+			const pixel = (x: number, y: number) => Array.from(context.getImageData(Math.floor(canvas.width * x), Math.floor(canvas.height * y), 1, 1).data);
+			return { center: pixel(.5, .5), corner: pixel(.02, .02) };
+		});
+		expect(pixels.center[0]).toBeLessThan(80);
+		expect(pixels.center[1]).toBeGreaterThan(90);
+		expect(pixels.center[2]).toBeGreaterThan(150);
+		expect(pixels.center[3]).toBe(255);
+		expect(pixels.corner).toEqual([255, 255, 255, 255]);
+		expect(run.errors).toEqual([]);
+	} finally { await run.close(); }
 });
 
 test("an existing PDF crop survives plugin ownership changes", async () => {
@@ -179,10 +232,10 @@ test("stock Obsidian renders rect embeds as a crop and honors width", async () =
 		await openNote(page, "RealChart.md", true);
 		const chart = await geometry(page);
 		expect(chart.crop).not.toBeNull();
-		// The chart region is 500 x 238 pt.
-		expect(Math.abs(chart.crop!.cssW - 500)).toBeLessThanOrEqual(6);
-		expect(Math.abs(chart.crop!.cssH - 238)).toBeLessThanOrEqual(6);
-		expect(chart.embedH).toBeLessThanOrEqual(270);
+		// PDF++ fills the available width while preserving the 500 x 238 pt aspect ratio.
+		expect(Math.abs(chart.crop!.cssW - chart.parentW)).toBeLessThanOrEqual(6);
+		expect(Math.abs(chart.crop!.cssH - chart.crop!.cssW * 238 / 500)).toBeLessThanOrEqual(6);
+		expect(chart.embedH).toBeLessThanOrEqual(chart.crop!.cssH + 32);
 		expect(chart.toolbarVisible).toBe(false);
 		const content = await cropContent(page);
 		expect(content).not.toBeNull();

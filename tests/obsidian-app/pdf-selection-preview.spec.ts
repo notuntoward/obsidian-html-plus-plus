@@ -187,12 +187,15 @@ for (const pdfPlus of [false, true]) {
 						const animations = el.getAnimations();
 						if (animations.length !== 1) throw new Error("Missing target flash animation");
 						const animation = animations[0];
+						const duration = Number(animation.effect?.getTiming().duration ?? 2000);
+						const peakTime = duration * 0.5;
+						const fadeTime = duration * 0.95;
 						animation.pause();
-						animation.currentTime = 100;
+						animation.currentTime = peakTime;
 						const peak = Number(getComputedStyle(el).opacity);
-						animation.currentTime = 1000;
+						animation.currentTime = fadeTime;
 						const faded = Number(getComputedStyle(el).opacity);
-						animation.currentTime = 100;
+						animation.currentTime = peakTime;
 						const outline = el.querySelector("path.commons-target-outline")!.getBoundingClientRect();
 						const page = el.closest(".page")!;
 						const nodes = Array.from(page.querySelectorAll<HTMLElement>(".textLayer > span"));
@@ -223,13 +226,13 @@ for (const pdfPlus of [false, true]) {
 								visible: rect.top >= viewport.top && rect.bottom <= viewport.bottom && rect.left >= viewport.left && rect.right <= viewport.right,
 							};
 						});
-						return { peak, faded, targets, outline: { left: outline.left, top: outline.top, right: outline.right, bottom: outline.bottom } };
+						return { peak, faded, fadeTime, targets, outline: { left: outline.left, top: outline.top, right: outline.right, bottom: outline.bottom } };
 					}, item);
 					expect(result.peak - result.faded, "target flash must visibly fade").toBeGreaterThan(0.5);
 					expect(result.targets).toEqual(item.words.map(() => ({ enclosed: true, visible: true })));
 					const bright = await page.screenshot({ path: testInfo.outputPath(`${item.name}-flash.png`) });
 					const brightPixels = await paintedOutlinePixels(page, bright, result.outline);
-					await flash.evaluate((el) => { el.getAnimations()[0].currentTime = 1000; });
+					await flash.evaluate((el, time) => { el.getAnimations()[0].currentTime = time; }, result.fadeTime);
 					const faded = await page.screenshot();
 					const fadedPixels = await paintedOutlinePixels(page, faded, result.outline);
 					expect(brightPixels, "arrival flash must paint a visible outline").toBeGreaterThan(10);

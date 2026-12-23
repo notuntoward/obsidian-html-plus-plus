@@ -33,6 +33,13 @@ function prepareEmbed(src: string, doc: Document = document): HTMLElement {
 	return element;
 }
 
+function createContext(sourcePath: string): MarkdownPostProcessorContext {
+	return {
+		sourcePath, docId: "test", frontmatter: null,
+		addChild: vi.fn(), getSectionInfo: () => null,
+	};
+}
+
 afterEach(() => {
 	vi.restoreAllMocks();
 	document.body.replaceChildren();
@@ -57,7 +64,7 @@ describe("annotation embeds", () => {
 		const other = prepareEmbed("page.html#heading");
 		root.append(embed, other);
 		document.body.append(root);
-		processor(root, { sourcePath: "notes/source.md" } as MarkdownPostProcessorContext);
+		processor(root, createContext("notes/source.md"));
 		await vi.waitFor(() => expect(embed.querySelector("blockquote")?.textContent).toBe("quoted text"));
 		expect(embed.style.getPropertyValue("--hpp-embed-color-light")).toBe("#95d0ff");
 		expect(embed.querySelector("button")?.textContent).toBe("Open annotation in page");
@@ -71,7 +78,7 @@ describe("annotation embeds", () => {
 		const register = vi.spyOn(plugin, "registerMarkdownPostProcessor");
 		registerAnnotationEmbeds(plugin);
 		const embed = prepareEmbed("missing.html#hl=1");
-		register.mock.calls[0][0](embed, { sourcePath: "source.md" } as MarkdownPostProcessorContext);
+		register.mock.calls[0][0](embed, createContext("source.md"));
 		await vi.waitFor(() => expect(embed.textContent).toContain("Snapshot not found."));
 	});
 
@@ -91,7 +98,7 @@ describe("annotation embeds", () => {
 		const register = vi.spyOn(plugin, "registerMarkdownPostProcessor");
 		registerAnnotationEmbeds(plugin);
 		const embed = prepareEmbed("page.html#hl=1");
-		const context = { sourcePath: "source.md" } as MarkdownPostProcessorContext;
+		const context = createContext("source.md");
 		register.mock.calls[0][0](embed, context);
 		embed.setAttribute("src", "page.html#hl=2");
 		register.mock.calls[0][0](embed, context);
@@ -118,7 +125,7 @@ describe("annotation embeds", () => {
 		const register = vi.spyOn(plugin, "registerMarkdownPostProcessor");
 		registerAnnotationEmbeds(plugin);
 		const embed = prepareEmbed("page.html#q=quoted+text&p=&s=", doc);
-		register.mock.calls[0][0](embed, { sourcePath: "source.md" } as MarkdownPostProcessorContext);
+		register.mock.calls[0][0](embed, createContext("source.md"));
 		await vi.waitFor(() => expect(embed.querySelector("blockquote")?.textContent).toBe("quoted text"));
 		embed.querySelector("button")?.click();
 		expect(open).toHaveBeenCalledWith(app, file, "#q=quoted+text&p=&s=", frame.contentWindow);

@@ -5,6 +5,7 @@ The full feature specification is the user's read-only `Pasted text #1` attachme
 ## Decisions and amendments
 
 - **Distribution license: AGPL-3.0-or-later.** This supersedes section 3, rule R1's template instruction to match sibling MIT licenses and matches SingleFile's license policy.
+- **PDF / HTML / Markdown parity is a blocking requirement.** Follow the [paired visual and interaction acceptance matrix](./RECOVERY_PLAN.md#mandatory-pdf--html--markdown-parity-gate). Rectangular embeds contain only the original region in both Reading view and Live Preview; independent per-format tests cannot establish parity.
 - **SingleFile capture:** use upstream SingleFile functionality without copying or duplicating its implementation into plugin source. Capture must run in stock Obsidian from the community plugin alone, without a separate CLI or browser installation. The former bundled `single-file-cli` experiment launches a separate browser and has been replaced in Phase 7 by a desktop Electron-webview/core prototype; HTML++ being AGPL-3.0 does not remove obligations for upstream AGPL material.
 - **Release preparation:** the license, package metadata, and release assets include AGPL-3.0-or-later and SingleFile attribution. Before release, verify that the published assets and corresponding source satisfy the license.
 - **Format evidence:** use the pinned upstream source findings and compatibility limits in [singlefile-format.md](./singlefile-format.md). Keep the Stage 0 requirements and do not claim save/reopen compatibility until the specified round trips pass.

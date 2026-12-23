@@ -44,10 +44,15 @@ test("PDF highlight preview zooms to readable text, outlines the target, and own
 		const outline = pop?.querySelector<SVGPathElement>("path.commons-target-outline");
 		const container = pop?.querySelector<HTMLElement>(".pdf-viewer-container");
 		const section = pop?.querySelector<HTMLElement>(".annotationLayer section[data-annotation-id]");
+		const targetBox = span?.getBoundingClientRect();
+		const centerY = container && targetBox
+			? targetBox.top + targetBox.height / 2 - (container.getBoundingClientRect().top + container.clientTop + container.clientHeight / 2)
+			: null;
 		return {
 			scale: viewer?.currentScale as number | undefined,
 			font: span ? Number.parseFloat(getComputedStyle(span).fontSize) : null,
 			target: span?.getBoundingClientRect().toJSON() ?? null,
+			centerY,
 			outline: outline?.getBoundingClientRect().toJSON() ?? null,
 			outlineStyle: outline ? { dash: getComputedStyle(outline).strokeDasharray, stroke: getComputedStyle(outline).stroke } : null,
 			spotlight: !!pop?.querySelector(".page.commons-preview-spotlight-page"),
@@ -70,6 +75,8 @@ test("PDF highlight preview zooms to readable text, outlines the target, and own
 		expect(auto.target).not.toBeNull();
 		expect(Math.abs((auto.outline?.left ?? 0) - (auto.target?.left ?? 0))).toBeLessThan(4);
 		expect(Math.abs((auto.outline?.top ?? 0) - (auto.target?.top ?? 0))).toBeLessThan(4);
+		expect(auto.centerY, "initial target stays vertically centered").not.toBeNull();
+		expect(Math.abs(auto.centerY ?? Number.POSITIVE_INFINITY)).toBeLessThan(5);
 
 		await page.keyboard.press("Control+Enter");
 		await page.keyboard.up("Control");
@@ -82,6 +89,7 @@ test("PDF highlight preview zooms to readable text, outlines the target, and own
 		const zoomed = await read();
 		expect(zoomed.scale).toBeGreaterThan(auto.scale ?? 0);
 		expect(zoomed.pill).not.toBeNull();
+		expect(Math.abs(zoomed.centerY ?? Number.POSITIVE_INFINITY), "zoom keeps target centered").toBeLessThan(5);
 
 		const viewerBox = (await popover.locator(".pdf-viewer-container").boundingBox())!;
 		await page.mouse.move(viewerBox.x + viewerBox.width / 2, viewerBox.y + viewerBox.height / 2);
@@ -89,12 +97,15 @@ test("PDF highlight preview zooms to readable text, outlines the target, and own
 		await page.mouse.wheel(0, -120);
 		await page.keyboard.up("Control");
 		await page.waitForTimeout(400);
-		expect((await read()).scale).toBeGreaterThan(zoomed.scale ?? 0);
+		const wheeled = await read();
+		expect(wheeled.scale).toBeGreaterThan(zoomed.scale ?? 0);
+		expect(Math.abs(wheeled.centerY ?? Number.POSITIVE_INFINITY), "wheel zoom keeps target centered").toBeLessThan(5);
 
 		await page.keyboard.press("0");
 		await page.waitForTimeout(400);
 		const reset = await read();
 		expect(Math.abs((reset.scale ?? 0) - (auto.scale ?? 0))).toBeLessThan(0.02);
+		expect(Math.abs(reset.centerY ?? Number.POSITIVE_INFINITY), "reset keeps target centered").toBeLessThan(5);
 
 		const before = reset.scrollLeft ?? 0;
 		await page.keyboard.press("ArrowRight");
@@ -117,9 +128,11 @@ test("HTML highlight preview zooms to readable text, outlines the target, and ow
 		const win = frame?.contentWindow;
 		const span = doc?.querySelector<HTMLElement>(".single-file-highlight, mark, [data-singlefile-highlight-id]");
 		const outline = doc?.querySelector<SVGPathElement>("path.commons-target-outline");
+		const targetBox = span?.getBoundingClientRect();
 		return {
 			zoom: Number(doc?.documentElement.dataset.hppZoom ?? 100),
 			target: span?.getBoundingClientRect().toJSON() ?? null,
+			centerY: win && targetBox ? targetBox.top + targetBox.height / 2 - win.innerHeight / 2 : null,
 			outline: outline?.getBoundingClientRect().toJSON() ?? null,
 			scrollX: win?.scrollX ?? null,
 			pill: pop?.querySelector(".commons-peek-zoom")?.textContent ?? null,
@@ -172,6 +185,7 @@ test("HTML highlight preview zooms to readable text, outlines the target, and ow
 		expect(auto.outline).not.toBeNull();
 		expect(Math.abs((auto.outline?.left ?? 0) - (auto.target?.left ?? 0))).toBeLessThan(4);
 		expect(Math.abs((auto.outline?.top ?? 0) - (auto.target?.top ?? 0))).toBeLessThan(4);
+		expect(auto.centerY, "HTML auto preview exposes a measured center").not.toBeNull();
 
 		await page.keyboard.press("Control+Enter");
 		await page.keyboard.up("Control");
@@ -182,9 +196,12 @@ test("HTML highlight preview zooms to readable text, outlines the target, and ow
 		await page.waitForTimeout(300);
 		const zoomed = await read();
 		expect(zoomed.zoom).toBeGreaterThan(auto.zoom);
+		expect(Math.abs((zoomed.centerY ?? Number.POSITIVE_INFINITY) - (auto.centerY ?? 0)), "HTML zoom keeps target centered like Markdown zoom").toBeLessThan(4);
 		await page.keyboard.press("0");
 		await page.waitForTimeout(300);
-		expect(Math.abs((await read()).zoom - auto.zoom)).toBeLessThan(2);
+		const reset = await read();
+		expect(Math.abs(reset.zoom - auto.zoom)).toBeLessThan(2);
+		expect(Math.abs((reset.centerY ?? Number.POSITIVE_INFINITY) - (auto.centerY ?? 0)), "HTML reset keeps target centered").toBeLessThan(4);
 		const before = (await read()).scrollX ?? 0;
 		await page.keyboard.press("ArrowRight");
 		await page.waitForTimeout(200);

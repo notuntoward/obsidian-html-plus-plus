@@ -1,12 +1,13 @@
-import { editorInfoField, parseLinktext, TFile, type Plugin } from "obsidian";
+import { editorInfoField, MarkdownRenderChild, parseLinktext, TFile, type Plugin } from "obsidian";
 import { ViewPlugin, type EditorView } from "@codemirror/view";
 import { parse, serialize, type DefaultTreeAdapterMap } from "parse5";
 import { HIGHLIGHT_PALETTE } from "commons/color";
-import { parseAnnotationSubpath } from "commons/links";
+import { observeAreaEmbedSize, parseAnnotationSubpath, type AreaAnnotationSubpath } from "commons/links";
 import { createDocumentTextIndex } from "./document-text";
 import { openPreviewTarget } from "./hover-preview";
+import { areaClientRect, resolveAreaMarker } from "./area-annotations";
 import { resolveSubpathRange } from "./navigation";
-
+import { createSandboxedDocumentHtml } from "./sandbox";
 interface EmbedWindow extends Window {
 	DOMParser: typeof DOMParser;
 	MutationObserver: typeof MutationObserver;
@@ -37,9 +38,88 @@ function textProjection(source: string): string {
 	return serialize(document);
 }
 
+function renderAreaCrop(
+	plugin: Plugin,
+	element: HTMLElement,
+	file: TFile,
+	subpath: string,
+	source: string,
+	area: AreaAnnotationSubpath,
+	win: EmbedWindow,
+): () => void {
+	const html = createSandboxedDocumentHtml(source, file.path, win.DOMParser, (path) => {
+		const resource = plugin.app.vault.getAbstractFileByPath(path);
+		return resource instanceof TFile ? plugin.app.vault.getResourcePath(resource) : null;
+	}, undefined, { snapshotPreview: true });
+	if (html === null) throw new Error("This snapshot format cannot be rendered as an area crop.");
+	const crop = element.createDiv({ cls: "hpp-area-embed-crop" });
+	element.addClass("hpp-area-embed");
+	const frame = crop.createEl("iframe", {
+		cls: "hpp-area-embed-frame",
+		attr: { title: `Area crop from ${file.basename}`, sandbox: "allow-same-origin" },
+	});
+	frame.style.width = `${area.layoutWidth}px`;
+	let cleanup = (): void => {};
+	let disposed = false;
+	frame.addEventListener("load", () => {
+		if (disposed || !frame.isConnected || !element.isConnected) return;
+		const doc = frame.contentDocument;
+		const resolved = doc?.body ? resolveAreaMarker(doc.body, area) : null;
+		if (!doc || !resolved) {
+			crop.empty();
+			crop.createDiv({ cls: "hpp-annotation-embed-error", text: "Area unavailable: saved marker or crop metadata does not match this snapshot." });
+			return;
+		}
+		const clean = doc.createElement("style");
+		clean.textContent = "body .single-file-highlight { background-color: transparent !important; color: inherit !important; } single-file-note { visibility: hidden !important; }";
+		doc.head.append(clean);
+		const currentWidth = doc.documentElement.clientWidth || doc.documentElement.scrollWidth;
+		const bounds = areaClientRect(resolved.anchor, resolved.area, currentWidth);
+		if (!(bounds.width > 0 && bounds.height > 0) || !Number.isFinite(bounds.left + bounds.top)) {
+			crop.empty();
+			crop.createDiv({ cls: "hpp-annotation-embed-error", text: "Area unavailable: the saved crop geometry is invalid." });
+			return;
+		}
+		const documentHeight = Math.max(doc.documentElement.scrollHeight, doc.body.scrollHeight, bounds.bottom);
+		frame.style.height = `${documentHeight}px`;
+		cleanup();
+		cleanup = observeAreaEmbedSize(element, bounds.width / bounds.height, (width, height) => {
+			const scale = width / bounds.width;
+			crop.style.width = `${width}px`;
+			crop.style.height = `${height}px`;
+			element.style.width = `${width}px`;
+			element.style.height = `${height}px`;
+			frame.style.transform = `scale(${scale})`;
+			frame.style.left = `${-bounds.left * scale}px`;
+			frame.style.top = `${-bounds.top * scale}px`;
+		}, null, bounds.width);
+	});
+	frame.srcdoc = html;
+	crop.addEventListener("dblclick", (event) => {
+		event.stopPropagation();
+		void openPreviewTarget(plugin.app, file, subpath, win).catch((error: unknown) => {
+			crop.createDiv({ cls: "hpp-annotation-embed-error", text: "HTML++ could not open area: " + String(error) });
+		});
+	});
+	return () => { disposed = true; cleanup(); };
+}
+
 export function registerAnnotationEmbeds(plugin: Plugin): void {
 	const pending = new WeakMap<HTMLElement, string>();
 	const completed = new WeakMap<HTMLElement, string>();
+	const areaDisposers = new Map<HTMLElement, () => void>();
+	const disposeAreas = (root: HTMLElement | null): void => {
+		for (const [element, dispose] of areaDisposers) {
+			if (!element.isConnected || root?.contains(element)) {
+				dispose();
+				areaDisposers.delete(element);
+			}
+		}
+	};
+	plugin.register(() => {
+		for (const dispose of areaDisposers.values()) dispose();
+		areaDisposers.clear();
+	});
 
 	const render = async (element: HTMLElement, sourcePath: string): Promise<void> => {
 		const link = element.getAttribute("src");
@@ -47,6 +127,13 @@ export function registerAnnotationEmbeds(plugin: Plugin): void {
 		const parsed = parseLinktext(link);
 		if (!/\.html?$/i.test(parsed.path) || !parseAnnotationSubpath(parsed.subpath)) return;
 		pending.set(element, link);
+		if (areaDisposers.has(element)) {
+			areaDisposers.get(element)?.();
+			areaDisposers.delete(element);
+			element.removeClass("hpp-area-embed");
+			element.style.removeProperty("width");
+			element.style.removeProperty("height");
+		}
 		try {
 			const file = plugin.app.metadataCache.getFirstLinkpathDest(parsed.path, sourcePath);
 			if (!(file instanceof TFile)) throw new Error("Snapshot not found.");
@@ -54,6 +141,17 @@ export function registerAnnotationEmbeds(plugin: Plugin): void {
 			if (!element.isConnected || element.getAttribute("src") !== link) return;
 			const win = element.ownerDocument.defaultView as EmbedWindow | null;
 			if (!win?.DOMParser) throw new Error("The document parser is unavailable.");
+			const annotation = parseAnnotationSubpath(parsed.subpath);
+			const area = annotation?.type === "area" ? annotation : null;
+			if (area) {
+				completed.set(element, link);
+				element.empty();
+				element.removeClass("mod-generic");
+				element.addClass("hpp-annotation-embed");
+				const dispose = renderAreaCrop(plugin, element, file, parsed.subpath, source, area, win);
+				areaDisposers.set(element, dispose);
+				return;
+			}
 			const parsedDocument = new win.DOMParser().parseFromString(textProjection(source), "text/html");
 			const body = element.ownerDocument.importNode(parsedDocument.body, true);
 			const target = resolveSubpathRange(createDocumentTextIndex(body), parsed.subpath, body);
@@ -102,13 +200,19 @@ export function registerAnnotationEmbeds(plugin: Plugin): void {
 		});
 	};
 
-	plugin.registerMarkdownPostProcessor((element, context) => scan(element, context.sourcePath));
+	plugin.registerMarkdownPostProcessor((element, context) => {
+		const child = new MarkdownRenderChild(element);
+		child.register(() => disposeAreas(element));
+		context.addChild(child);
+		scan(element, context.sourcePath);
+	});
 	plugin.registerEditorExtension(ViewPlugin.fromClass(class {
 		private observer: MutationObserver | null = null;
 		constructor(private view: EditorView) {
 			const win = view.dom.ownerDocument.defaultView as EmbedWindow | null;
 			if (!win?.MutationObserver) return;
 			this.observer = new win.MutationObserver((mutations) => {
+				disposeAreas(null);
 				const file = this.view.state.field(editorInfoField, false)?.file;
 				if (!file) return;
 				for (const mutation of mutations) {
@@ -129,6 +233,7 @@ export function registerAnnotationEmbeds(plugin: Plugin): void {
 		}
 		destroy(): void {
 			this.observer?.disconnect();
+			disposeAreas(this.view.dom);
 		}
 	}));
 }
