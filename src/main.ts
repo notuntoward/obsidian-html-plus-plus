@@ -14,7 +14,8 @@ import {
 	type WorkspaceLeaf,
 } from "obsidian";
 import { forEachWindow, onEachDocument, ownerWindow, readClipboardIn, setTimeoutIn, writeClipboardIn } from "commons/windows";
-import { buildPdfNoteSubpath, buildPdfPageSubpath, buildPdfRectSubpath, buildPdfSelectionSubpath, buildPdfViewSubpath, capturePdfAnnotationGeometry, capturePdfRectSubpath, capturePdfTextSelection, capturePdfViewPosition, flashPdfTarget, installPdfBacklinkHighlights, pdfNativeHighlightsAtPoint, installPdfRectEmbeds, isPdfView, installPdfSubpathNavigation, installReadingPdfPreview, isPdfPlusLoaded, parsePdfSubpath, PDF_NOTE_OPEN_EVENT, readPdfAnnotationText, readPdfOutlineLinkForElement, registerPdfFeatureOwner, registerPdfSharedFeature, resolvePdfViewerForView, revealPdfOutlinePage, setPdfSidebarView, type PdfBacklinkOccurrence, type PdfOutlineLink, type PdfTextSelection, type PdfViewerHandle } from "commons/pdf";
+import { buildPdfNoteSubpath, buildPdfPageSubpath, buildPdfOutline, buildPdfRectSubpath, buildPdfSelectionSubpath, buildPdfViewSubpath, capturePdfAnnotationGeometry, capturePdfRectSubpath, capturePdfTextSelection, capturePdfViewPosition, flashPdfTarget, installPdfBacklinkHighlights, pdfNativeHighlightsAtPoint, installPdfRectEmbeds, isPdfView, installPdfSubpathNavigation, installReadingPdfPreview, isPdfPlusLoaded, parsePdfSubpath, PDF_NOTE_OPEN_EVENT, readPdfAnnotationText, readPdfOutlineLinkForElement, registerPdfFeatureOwner, registerPdfSharedFeature, resolvePdfViewerForView, revealPdfOutlinePage, scrollToPdfViewPosition, setPdfSidebarView, type PdfBacklinkOccurrence, type PdfOutlineBuildResult, type PdfOutlineLink, type PdfOutlineTarget, type PdfTextSelection, type PdfViewerHandle } from "commons/pdf";
+import { createOutlineActiveTracker, createOutlinePanel, createOutlineSidebarController, type OutlineActiveTracker, type OutlineNode, type OutlinePanel } from "commons/outline";
 import { HIGHLIGHT_PALETTE, getHighlightColor, type HighlightColorName } from "commons/color";
 import { focusLeafAndWindow, getActiveLeafInFocusedWindow, getRegisteredViewType, isLeafAttached, openFileInLeaf, registerHighlightLinkRouting, registerOpenLinkReuse } from "commons/workspace";
 import { registerHotkeyPolicy, trackModifierHold, type HotkeyPolicyRegistration } from "commons/keyboard";
@@ -36,6 +37,7 @@ import { HtmlPlusPlusView } from "./view/html-view";
 import { mountPdfToolbar, type PdfLinkOutputMode } from "./view/pdf-toolbar";
 import { confirmPdfAnnotationDeletion, requestPdfNote } from "./view/pdf-note-modal";
 import { PdfNotesController, pdfAnnotationColor, pdfColorName, type PdfNotesDocument, type PdfNotesHost, type PdfNotesViewer } from "./view/pdf-notes";
+import { createPdfAnnotationPane, type PdfAnnotationPane } from "./view/pdf-annotation-pane";
 import { BACKLINK_PREVIEW_SOURCE, markdownReferenceLabel, openMarkdownReferenceSource, openOrChooseMarkdownReference, previewMarkdownBacklink } from "./view/hover-preview";
 import { positionHighlightToolbar, showHighlightMenu, showHighlightToolbar, type HighlightActions } from "./view/highlight-actions";
 import { clearSelectedHighlightRegion, drawSelectedHighlightRegion } from "./view/highlight-region";
@@ -53,6 +55,7 @@ import {
 	type LinkTemplatePreset,
 } from "./view/copy-presets";
 import { openExternalAnnotation } from "./view/external-link";
+import { currentPdfOutlineNode, selectPdfOutlineNodeAtPosition } from "./view/outline";
 import { registerHtmlHoverPreviews } from "./view/hover-preview";
 import { registerKeyboardPreview } from "./view/keyboard-preview";
 import { AnnotationSuggest } from "./view/annotation-suggest";
@@ -205,6 +208,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 	private readonly pdfNotes = new Map<WorkspaceLeaf, PdfNotesController>();
 	private readonly pdfReadOnlyNotes = new Map<WorkspaceLeaf, { view: FileView; notes: PdfNotesController }>();
 	private pdfRectangleActions = new Map<WorkspaceLeaf, { view: FileView; pdfPlusLoaded: boolean; dispose: () => void }>();
+	private pdfAnnotationPanes = new Map<WorkspaceLeaf, PdfAnnotationPane>();
 	private pdfHistoryControls = new Set<() => void>();
 	private selectedPdfAnnotations = new WeakMap<WorkspaceLeaf, { file: TFile; page: number; id: string }>();
 	private dismissPdfHighlightActions?: () => void;
@@ -212,7 +216,6 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 	private pdfHighlightActionsNote?: () => void;
 	/** Items added to Obsidian's native PDF context menu, keyed by the contextmenu event that opens it. */
 	private pdfMenuAdditions = new WeakMap<MouseEvent, (menu: Menu) => void>();
-	private pdfLinkOutputModeControls = new Set<(mode: PdfLinkOutputMode) => void>();
 	private pdfLinkFormatControls = new Set<(label: string) => void>();
 	private pdfLinkedMarksControls = new Set<(shown: boolean) => void>();
 	private activePdfRectangleModes = new WeakMap<Document, () => void>();
@@ -421,6 +424,192 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		if (!win || !doc.body) return null;
 
 		const container = view.containerEl;
+		let disposed = false;
+		let outlinePanel: OutlinePanel<PdfOutlineTarget> | null = null;
+		let outlineActiveTracker: OutlineActiveTracker<PdfOutlineTarget> | null = null;
+		let outlineUpdateGeneration = 0;
+		const ensureOutlinePanel = (): OutlinePanel<PdfOutlineTarget> => {
+			if (!outlinePanel) {
+				outlinePanel = createOutlinePanel(view.contentEl, {
+					label: "Table of contents",
+					onSelect: (node) => { goToOutlineNode(node); },
+					onContextMenu: (node, event) => { showOutlineContextMenu(node, event); },
+					emptyText: "No table of contents found.",
+				});
+				outlinePanel.element.classList.add("hpp-pdf-outline-panel");
+				outlineActiveTracker = createOutlineActiveTracker(outlinePanel);
+			}
+			return outlinePanel;
+		};
+		let outlineResult: PdfOutlineBuildResult | null = null;
+		let outlineKey = "";
+		let outlinePromise: Promise<PdfOutlineBuildResult> | null = null;
+		let outlineWaiters: Array<() => void> = [];
+		const pageHeightCache = new Map<number, number>();
+		const pageHeightLoads = new Map<number, Promise<number>>();
+		const outlineFileKey = (): string => {
+			const file = view.file;
+			return file ? `${file.path}:${file.stat?.mtime ?? ""}:${file.stat?.size ?? ""}` : "";
+		};
+		const currentPdfPage = (): number => {
+			const resolved = resolvePdfViewerForView(view);
+			const page = Number((resolved?.pdfViewer as { currentPageNumber?: unknown } | undefined)?.currentPageNumber);
+			return Number.isInteger(page) && page > 0 ? page : 1;
+		};
+		const pdfPageHeight = (pageNumber: number): Promise<number> => {
+			const cached = pageHeightCache.get(pageNumber);
+			if (cached) return Promise.resolve(cached);
+			const loading = pageHeightLoads.get(pageNumber);
+			if (loading) return loading;
+			const resolved = resolvePdfViewerForView(view);
+			const pdfDocument = resolved?.pdfDocument as {
+				getPage?: (page: number) => Promise<{ getViewport?: (options: { scale: number }) => { height?: unknown } }>;
+			} | undefined;
+			if (typeof pdfDocument?.getPage !== "function") return Promise.resolve(842);
+			const promise = pdfDocument.getPage(pageNumber).then((page) => {
+				const height = Number(page.getViewport?.({ scale: 1 })?.height);
+				const safe = Number.isFinite(height) && height > 0 ? height : 842;
+				pageHeightCache.set(pageNumber, safe);
+				return safe;
+			}).catch(() => 842).finally(() => {
+				pageHeightLoads.delete(pageNumber);
+			});
+			pageHeightLoads.set(pageNumber, promise);
+			return promise;
+		};
+		const currentScrollPosition = (): { page: number; renderedHeight: number; localCss: number } | null => {
+			const scroller = view.contentEl.querySelector<HTMLElement>(".pdf-viewer-container");
+			if (!scroller) return null;
+			const scrollerRect = scroller.getBoundingClientRect();
+			if (scrollerRect.height <= 0) return null;
+			const referenceY = scrollerRect.top + Math.min(16, scrollerRect.height * 0.04);
+			const pageElements = Array.from(view.contentEl.querySelectorAll<HTMLElement>(".page[data-page-number]"));
+			if (!pageElements.length) return null;
+			let pageElement: HTMLElement | null = null;
+			let bestTop = -Infinity;
+			for (const candidate of pageElements) {
+				const rect = candidate.getBoundingClientRect();
+				if (rect.height <= 0) continue;
+				if (referenceY >= rect.top && referenceY < rect.bottom) {
+					pageElement = candidate;
+					break;
+				}
+				if (rect.top <= referenceY && rect.top > bestTop) {
+					bestTop = rect.top;
+					pageElement = candidate;
+				}
+			}
+			pageElement ??= pageElements[0];
+			const page = Number(pageElement.dataset.pageNumber);
+			if (!Number.isInteger(page) || page < 1) return null;
+			const rect = pageElement.getBoundingClientRect();
+			const renderedHeight = pageElement.clientHeight || rect.height;
+			if (renderedHeight <= 0) return null;
+			return { page, renderedHeight, localCss: Math.max(0, referenceY - rect.top) };
+		};
+		const resolveOutlineActiveNode = async (): Promise<OutlineNode<PdfOutlineTarget> | null> => {
+			if (!outlineResult) return null;
+			const position = currentScrollPosition();
+			if (!position) return currentPdfOutlineNode(outlineResult.nodes, currentPdfPage());
+			const pageHeight = await pdfPageHeight(position.page);
+			const scale = position.renderedHeight / pageHeight;
+			const currentFromTop = Math.max(0, Math.min(pageHeight, scale > 0 ? position.localCss / scale : 0));
+			return selectPdfOutlineNodeAtPosition(outlineResult.nodes, {
+				page: position.page,
+				pageHeight,
+				currentFromTop,
+			});
+		};
+		const updateOutlineActive = (): void => {
+			if (!outlinePanel?.visible || !outlineResult) return;
+			const generation = ++outlineUpdateGeneration;
+			void resolveOutlineActiveNode().then((node) => {
+				if (disposed || generation !== outlineUpdateGeneration || !outlinePanel?.visible) return;
+				outlineActiveTracker?.sync(node);
+			}).catch(() => undefined);
+		};
+		const showOutlineResult = (result: PdfOutlineBuildResult): OutlinePanel<PdfOutlineTarget> => {
+			const panel = ensureOutlinePanel();
+			panel.setNodes(result.nodes, {
+				sourceLabel: result.sourceLabel,
+				emptyText: "No table of contents found.",
+			});
+			outlineActiveTracker?.reset();
+			return panel;
+		};
+		const loadOutline = (): Promise<PdfOutlineBuildResult> => {
+			const key = outlineFileKey();
+			if (outlineResult && outlineKey === key) return Promise.resolve(outlineResult);
+			if (outlinePromise && outlineKey === key) return outlinePromise;
+			outlineKey = key;
+			outlineResult = null;
+			outlinePanel?.setMessage("Reading PDF outline…");
+			const resolved = resolvePdfViewerForView(view);
+			if (!resolved) {
+				const empty: PdfOutlineBuildResult = { nodes: [], repaired: false, source: "empty", sourceLabel: "" };
+				outlineResult = empty;
+				outlinePanel?.setNodes([], { emptyText: "No table of contents found." });
+				return Promise.resolve(empty);
+			}
+			let promise: Promise<PdfOutlineBuildResult>;
+			promise = buildPdfOutline(resolved).then((result) => {
+				if (disposed || outlineFileKey() !== key) return result;
+				outlineResult = result;
+				outlinePanel?.setNodes(result.nodes, {
+					sourceLabel: result.sourceLabel,
+					emptyText: "No table of contents found.",
+				});
+				outlineActiveTracker?.reset();
+				updateOutlineActive();
+				return result;
+			}).finally(() => {
+				if (outlinePromise === promise) outlinePromise = null;
+				for (const notify of outlineWaiters.splice(0)) notify();
+			});
+			outlinePromise = promise;
+			return promise;
+		};
+		const goToOutlineNode = (node: OutlineNode<PdfOutlineTarget>): void => {
+			const target = node.target;
+			if (!target || disposed) return;
+			const resolved = resolvePdfViewerForView(view);
+			const viewer = resolved?.pdfViewer as PdfViewerHandle["pdfViewer"] | undefined;
+			if (!viewer) {
+				new Notice("HTML++ could not access the current PDF viewer.");
+				return;
+			}
+			try { viewer.currentPageNumber = target.page; } catch { /* empty */ }
+			if (target.offset) {
+				const scroller = view.contentEl.querySelector<HTMLElement>(".pdf-viewer-container");
+				if (scroller && scrollToPdfViewPosition({ pdfViewer: viewer, scrollContainer: scroller }, {
+					page: target.page, left: target.offset.left, top: target.offset.top,
+					zoom: target.offset.zoom ?? viewer.currentScale ?? 1,
+				})) {
+					outlinePanel?.setActive(node);
+					return;
+				}
+			}
+			const pageElement = view.contentEl.querySelector<HTMLElement>(`.page[data-page-number="${target.page}"]`);
+			if (pageElement) pageElement.scrollIntoView?.({ block: "start" });
+			outlinePanel?.setActive(node);
+		};
+		const showOutlineContextMenu = (node: OutlineNode<PdfOutlineTarget>, event: MouseEvent): void => {
+			const target = node.target;
+			const file = view.file;
+			if (!target || !file) return;
+			event.preventDefault();
+			const menu = new Menu();
+			menu.addItem((item) => item.setTitle("Output link to " + node.label).setIcon("link").onClick(() => {
+				if (view.file !== file) {
+					new Notice("The PDF changed before the outline link could be output.");
+					return;
+				}
+				void this.copyPdfOutlineLink(leaf, view, {
+					title: node.label, page: target.page, depth: node.depth, ...(target.offset ? { offset: target.offset } : {}),
+				});
+			}));
+			menu.showAtMouseEvent(event);
+		};
 		const outlineContextMenu = (event: MouseEvent): void => {
 			const target = event.target;
 			if (!(target instanceof win.Element)) return;
@@ -452,6 +641,76 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		let activate = (): void => {};
 		// Like the HTML toolbar, the note color follows the last chosen pen color.
 		let noteColor: HighlightColorName | null = null;
+		const placeOutlinePanel = (): void => {
+			if (!outlinePanel) return;
+			outlinePanel.element.style.top = `${toolbar.element.getBoundingClientRect().height}px`;
+		};
+		const activeNativePdfSidebar = (): number =>
+			Number(view.contentEl.querySelector<HTMLElement>(".pdf-sidebar-container")?.dataset.view);
+		const openPdfToc = async (): Promise<void> => {
+			const result = await loadOutline();
+			if (disposed || leaf.view !== view) return;
+			if (!result.repaired && result.nodes.length) {
+				if (!setPdfSidebarView(view, 2)) {
+					new Notice("HTML++ could not open the native PDF sidebar.");
+					return;
+				}
+				const entry = await revealPdfOutlinePage(view);
+				if (!entry) new Notice("This PDF has no navigable table of contents entry.");
+				return;
+			}
+			if (activeNativePdfSidebar() !== 0) setPdfSidebarView(view, 0);
+			const panel = showOutlineResult(result);
+			panel.show();
+			placeOutlinePanel();
+			updateOutlineActive();
+			if (!result.nodes.length) new Notice("This PDF has no navigable table of contents entry.");
+		};
+		const outlineSidebar = createOutlineSidebarController({
+			thumbnailsVisible: () => activeNativePdfSidebar() === 1,
+			tocVisible: () => activeNativePdfSidebar() === 2 || !!outlinePanel?.visible,
+			showThumbnails: () => {
+				if (!setPdfSidebarView(view, 1)) new Notice("HTML++ could not open the native PDF sidebar.");
+			},
+			hideThumbnails: () => {
+				if (activeNativePdfSidebar() === 1) setPdfSidebarView(view, 0);
+			},
+			showToc: openPdfToc,
+			hideToc: () => {
+				if (outlinePanel?.visible) outlinePanel.hide();
+				if (activeNativePdfSidebar() === 2) setPdfSidebarView(view, 0);
+			},
+		});
+		const setPdfScale = (value: string): void => {
+			const viewer = resolvePdfViewerForView(view)?.pdfViewer as { currentScaleValue?: string } | undefined;
+			if (!viewer) return;
+			try { viewer.currentScaleValue = value; } catch { void 0; }
+		};
+		const annotationPane = createPdfAnnotationPane({
+			app: this.app,
+			leaf,
+			view,
+			container: view.contentEl,
+			file: () => view.file,
+			onError: (error) => new Notice("HTML++ could not show the PDF annotations: " + String(error)),
+		});
+		this.pdfAnnotationPanes.set(leaf, annotationPane);
+		const refreshAnnotations = (): void => {
+			if (annotationPane.visible) void annotationPane.refresh();
+		};
+		const metadataCache = this.app.metadataCache as unknown as {
+			on?: (name: string, callback: () => void) => unknown;
+			offref?: (ref: unknown) => void;
+		};
+		const vault = this.app.vault as unknown as {
+			on?: (name: string, callback: (file: TFile) => void) => unknown;
+			offref?: (ref: unknown) => void;
+		};
+		const metadataChangedRef = metadataCache.on?.("changed", refreshAnnotations);
+		const metadataResolvedRef = metadataCache.on?.("resolved", refreshAnnotations);
+		const pdfModifiedRef = vault.on?.("modify", (file) => {
+			if (file === view.file) refreshAnnotations();
+		});
 		const toolbar = mountPdfToolbar(view.contentEl, {
 			undo: () => { void this.restorePdfHistory(view, "undo"); },
 			redo: () => { void this.restorePdfHistory(view, "redo"); },
@@ -477,23 +736,13 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				if (selection) void this.copyPdfSelectionLink(doc, selection, color);
 			},
 			colorLabel: (color) => getHighlightSlotLabel(this.settings, color),
-			showSidebar: (anchor) => {
-				const menu = new Menu();
-				const active = Number(view.contentEl.querySelector<HTMLElement>(".pdf-sidebar-container")?.dataset.view);
-				for (const [mode, title, icon] of [[1, "Thumbnails", "layout-grid"], [2, "Table of contents", "list"]] as const) {
-					menu.addItem((item) => item.setTitle(title).setIcon(icon).setChecked(active === mode).onClick(() => {
-						if (!setPdfSidebarView(view, active === mode ? 0 : mode)) new Notice("HTML++ could not open the native PDF sidebar.");
-					}));
-				}
-				menu.addSeparator();
-				menu.addItem((item) => item.setTitle("Reveal page in table of contents").setIcon("list-start").onClick(() => {
-					void revealPdfOutlinePage(view).then((entry) => {
-						new Notice(entry ? `Revealed ${entry.title} (page ${entry.page}) in the table of contents.` : "This PDF has no navigable table of contents entry.");
-					});
-				}));
-				const rect = anchor.getBoundingClientRect();
-				menu.showAtPosition({ x: rect.left, y: rect.bottom }, doc);
-			},
+			toggleSidebar: () => { void outlineSidebar.toggleSidebar(); },
+			fitWidth: () => setPdfScale("page-width"),
+			fitPage: () => setPdfScale("page-fit"),
+			actualSize: () => setPdfScale("page-actual"),
+			toggleAnnotationSidebar: () => annotationPane.toggle(),
+			annotationSidebarVisible: () => annotationPane.visible,
+			showSidebar: (anchor) => outlineSidebar.openMenu(doc, anchor),
 			toggleNote: () => notes.toggleSelectedPlacement(),
 			showFormat: (anchor) => {
 				const menu = buildLinkFormatMenu(doc, this.settings, {
@@ -520,8 +769,6 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				const rect = anchor.getBoundingClientRect();
 				menu.showAtPosition({ x: rect.left, y: rect.bottom }, doc);
 			},
-			outputMode: this.settings.pdfLinkOutputMode,
-			changeOutputMode: (mode) => { void this.setPdfLinkOutputMode(mode); },
 			toggleRectangle: () => {
 				if (selecting) deactivate();
 				else activate();
@@ -535,6 +782,12 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		};
 		this.pdfHistoryControls.add(refreshHistory);
 		refreshHistory();
+		const onOutlineScroll = (event: Event): void => {
+			const target = event.target;
+			if (target instanceof win.Element && target.closest(".hpp-pdf-outline-panel")) return;
+			updateOutlineActive();
+		};
+		container.addEventListener("scroll", onOutlineScroll, true);
 		const editable = (): boolean => this.settings.pdfDirectEditing && !Platform.isMobile;
 		const notes = this.createPdfNotesController(leaf, view, {
 			editable,
@@ -552,7 +805,6 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		this.pdfNotes.set(leaf, notes);
 		const stopNotePlacement = (): void => notes.stopPlacement();
 
-		this.pdfLinkOutputModeControls.add(toolbar.setOutputMode);
 		this.pdfLinkFormatControls.add(toolbar.setFormatLabel);
 		toolbar.setFormatLabel(COPY_PRESETS[activePreset(this.settings)].label);
 		this.pdfLinkedMarksControls.add(toolbar.setLinkedMarksShown);
@@ -802,15 +1054,26 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		doc.addEventListener("keydown", onNoteKey, true);
 
 		return () => {
+			disposed = true;
+			outlineUpdateGeneration++;
+			outlineActiveTracker = null;
+			container.removeEventListener("scroll", onOutlineScroll, true);
+			for (const notify of outlineWaiters.splice(0)) notify();
+			outlinePanel?.destroy();
+			outlinePanel = null;
 			doc.removeEventListener("keydown", onNoteKey, true);
 			container.removeEventListener("contextmenu", outlineContextMenu, true);
 			container.removeEventListener("click", copyAnnotation, true);
 			container.removeEventListener("contextmenu", noteContextMenu, true);
 			this.pdfHistoryControls.delete(refreshHistory);
-			this.pdfLinkOutputModeControls.delete(toolbar.setOutputMode);
 			this.pdfLinkFormatControls.delete(toolbar.setFormatLabel);
 			this.pdfLinkedMarksControls.delete(toolbar.setLinkedMarksShown);
 			this.pdfArmedColors.delete(leaf);
+			annotationPane.destroy();
+			if (this.pdfAnnotationPanes.get(leaf) === annotationPane) this.pdfAnnotationPanes.delete(leaf);
+			if (metadataChangedRef !== undefined) metadataCache.offref?.(metadataChangedRef);
+			if (metadataResolvedRef !== undefined) metadataCache.offref?.(metadataResolvedRef);
+			if (pdfModifiedRef !== undefined) vault.offref?.(pdfModifiedRef);
 			notes.dispose();
 			if (this.pdfNotes.get(leaf) === notes) this.pdfNotes.delete(leaf);
 			if (this.pdfHighlightActionsLeaf === leaf) this.dismissPdfHighlightActions?.();
@@ -893,14 +1156,10 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		if (!isPdfLinkOutputMode(mode) || mode === this.settings.pdfLinkOutputMode) return;
 		const previousMode = this.settings.pdfLinkOutputMode;
 		this.settings.pdfLinkOutputMode = mode;
-		for (const setOutputMode of this.pdfLinkOutputModeControls) setOutputMode(mode);
 		try {
 			await this.saveSettings();
 		} catch (error) {
-			if (this.settings.pdfLinkOutputMode === mode) {
-				this.settings.pdfLinkOutputMode = previousMode;
-				for (const setOutputMode of this.pdfLinkOutputModeControls) setOutputMode(previousMode);
-			}
+			if (this.settings.pdfLinkOutputMode === mode) this.settings.pdfLinkOutputMode = previousMode;
 			new Notice("HTML++ could not save the PDF link output preference: " + String(error));
 		}
 	}
@@ -1752,6 +2011,12 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			id: "toggle-annotation-sidebar",
 			name: "Toggle annotations and backlinks",
 			checkCallback: (checking) => {
+				const leaf = getActiveLeafInFocusedWindow(this.app);
+				const pane = leaf ? this.pdfAnnotationPanes.get(leaf) : undefined;
+				if (pane) {
+					if (!checking) pane.toggle();
+					return true;
+				}
 				const view = this.app.workspace.getActiveViewOfType(HtmlPlusPlusView);
 				if (!view) return false;
 				if (!checking) view.annotationActions.sidebar();
@@ -2421,7 +2686,7 @@ export class HtmlPlusPlusSettingTab extends PluginSettingTab {
 					},
 					{
 						name: "PDF link output",
-						desc: "Applies to every PDF link output, including page, view, outline, rectangle, text selection, annotation Copy, and Copy note link. The PDF toolbar toggles and saves this preference. Note mode writes into the last Markdown note at its cursor and never also copies to the clipboard.",
+						desc: "Applies to every PDF link output, including page, view, outline, rectangle, text selection, annotation Copy, and Copy note link. Note mode writes into the last Markdown note at its cursor and never also copies to the clipboard.",
 						control: {
 							type: "dropdown",
 							key: "pdfLinkOutputMode",

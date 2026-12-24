@@ -2682,7 +2682,7 @@ test("filters and jumps to annotations, then opens a backlink on double-click", 
 	await run.page.evaluate(() => {
 		const view = (window as any).app.workspace.activeLeaf.view;
 		if (view.file?.path !== "Snapshot.html") throw new Error("The HTML++ snapshot view is not active.");
-		if (view.contentEl.querySelector(".hpp-annotation-sidebar")?.style.display === "none") {
+		if (view.contentEl.querySelector(".hpp-annotation-sidebar")?.classList.contains("hpp-annotation-sidebar-hidden")) {
 			view.toggleAnnotationSidebar();
 		}
 	});
@@ -2737,7 +2737,7 @@ test("drags an annotation link into another Markdown editor", async () => {
 	await run.page.evaluate(() => {
 		const view = (window as any).app.workspace.activeLeaf.view;
 		if (view.file?.path !== "Snapshot.html") throw new Error("The HTML++ snapshot view is not active.");
-		if (view.contentEl.querySelector(".hpp-annotation-sidebar")?.style.display === "none") {
+		if (view.contentEl.querySelector(".hpp-annotation-sidebar")?.classList.contains("hpp-annotation-sidebar-hidden")) {
 			view.toggleAnnotationSidebar();
 		}
 	});

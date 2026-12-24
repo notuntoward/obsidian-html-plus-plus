@@ -231,7 +231,7 @@ test("review: reveal current page selects the nearest native outline entry", asy
 		await run.page.locator('[aria-label="Sidebar options"]').click({ timeout: 5000 });
 		await run.page
 			.locator(".menu-item")
-			.filter({ hasText: /Reveal.*table of contents/ })
+			.filter({ hasText: /^Table of contents$/ })
 			.click({ timeout: 5000 });
 		await expect(run.page.locator(".pdf-outline-view .tree-item-self.mod-active")).toHaveText(
 			/Chapter Two/

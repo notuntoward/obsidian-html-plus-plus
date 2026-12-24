@@ -3,10 +3,11 @@ import { getHighlightColor, type HighlightColorName } from "commons/color";
 export interface AnnotationSidebarItem {
 	label: string;
 	detail: string;
-	color: HighlightColorName;
+	color?: HighlightColorName;
 	position?: number | null;
 	orphan?: boolean;
 	jump?: () => void;
+	jumpTitle?: string;
 	openSource?: () => void;
 	dismiss?: () => void;
 	dragLink?: () => string;
@@ -17,12 +18,22 @@ export interface AnnotationSidebar {
 	render(annotations: AnnotationSidebarItem[], backlinks: AnnotationSidebarItem[], error?: string): void;
 }
 
+const ANNOTATION_SIDEBAR_HIDDEN_CLASS = "hpp-annotation-sidebar-hidden";
+
+export function setAnnotationSidebarVisible(element: HTMLElement, visible: boolean): void {
+	element.classList.toggle(ANNOTATION_SIDEBAR_HIDDEN_CLASS, !visible);
+}
+
+export function isAnnotationSidebarVisible(element: HTMLElement): boolean {
+	return !element.classList.contains(ANNOTATION_SIDEBAR_HIDDEN_CLASS);
+}
+
 export function createAnnotationSidebar(container: HTMLElement, onError: (error: unknown) => void): AnnotationSidebar {
 	const element = container.createEl("aside", {
 		cls: "hpp-annotation-sidebar",
 		attr: { "aria-label": "Annotations and backlinks" },
 	});
-	element.hide();
+	setAnnotationSidebarVisible(element, false);
 	element.createEl("h2", { text: "Annotations and backlinks" });
 	const filter = element.createEl("input", {
 		cls: "hpp-annotation-filter",
@@ -38,7 +49,7 @@ export function createAnnotationSidebar(container: HTMLElement, onError: (error:
 		if (error) results.createEl("p", { cls: "hpp-annotation-status", text: error });
 		const query = filter.value.trim().toLocaleLowerCase();
 		const matches = (item: AnnotationSidebarItem): boolean =>
-			`${item.label} ${item.detail} ${item.color} ${item.orphan ? "orphan" : ""}`.toLocaleLowerCase().includes(query);
+			`${item.label} ${item.detail} ${item.color ?? ""} ${item.orphan ? "orphan" : ""}`.toLocaleLowerCase().includes(query);
 		let count = 0;
 		for (const [heading, items] of [["Annotations", annotations], ["Backlinks", backlinks]] as const) {
 			const filtered = items.filter(matches).sort((a, b) =>
@@ -49,16 +60,18 @@ export function createAnnotationSidebar(container: HTMLElement, onError: (error:
 			const section = results.createEl("section");
 			section.createEl("h3", { text: heading });
 			for (const item of filtered) {
-				const row = section.createDiv({ cls: "hpp-annotation-row" });
+				const row = section.createDiv({ cls: item.color ? "hpp-annotation-row" : "hpp-annotation-row hpp-annotation-row-plain" });
 				const theme = element.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
-				row.style.setProperty("--hpp-annotation-color", getHighlightColor(item.color, theme));
-				row.createSpan({
-					cls: "hpp-annotation-color",
-					attr: { role: "img", "aria-label": `${item.color} annotation` },
-				});
+				if (item.color) {
+					row.style.setProperty("--hpp-annotation-color", getHighlightColor(item.color, theme));
+					row.createSpan({
+						cls: "hpp-annotation-color",
+						attr: { role: "img", "aria-label": `${item.color} annotation` },
+					});
+				}
 				const button = row.createEl("button", {
 					cls: "hpp-annotation-jump",
-					attr: { type: "button", title: item.jump ? "Jump to annotation" : "No matching text found" },
+					attr: { type: "button", title: item.jump ? (item.jumpTitle ?? "Jump to annotation") : "No matching text found" },
 				});
 				button.disabled = !item.jump;
 				button.createSpan({ cls: "hpp-annotation-label", text: item.label });

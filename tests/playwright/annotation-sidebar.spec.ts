@@ -5,9 +5,9 @@ import path from "node:path";
 const bundle = buildSync({
 	stdin: {
 		contents: `
-			import { createAnnotationSidebar } from "./src/view/annotation-sidebar";
+			import { createAnnotationSidebar, setAnnotationSidebarVisible } from "./src/view/annotation-sidebar";
 			const sidebar = createAnnotationSidebar(document.querySelector(".hpp-document"), (error) => { throw error; });
-			sidebar.element.show();
+			setAnnotationSidebarVisible(sidebar.element, true);
 			sidebar.render([
 				{ label: "A later annotation", detail: "Highlight 1", color: "green", position: 100 },
 				{ label: "A missing annotation", detail: "Highlight 2", color: "yellow", orphan: true, position: 0, dismiss: () => { document.body.dataset.dismissed = "orphan"; sidebar.render([], []); } },

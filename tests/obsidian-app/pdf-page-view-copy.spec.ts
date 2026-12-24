@@ -66,7 +66,7 @@ test("copies the active PDF page and view links and reopens the view", async ({}
 		await expect(toolbar).toHaveCSS("height", "38px");
 		await toolbar.screenshot({ path: testInfo.outputPath("pdf-toolbar-normal.png") });
 		await expect(toolbar.locator(".hpp-highlight-slot")).toHaveCount(4);
-		await expect(toolbar.locator('[data-action="pdf-output-mode"]')).toHaveAttribute("aria-label", "PDF link output: copy to clipboard");
+		await expect(toolbar.locator('[data-action="pdf-output-mode"]')).toHaveCount(0);
 		const narrowLayout = await toolbar.evaluate(async (element) => {
 			element.style.width = "180px";
 			await new Promise((resolve) => setTimeout(resolve, 100));
@@ -134,11 +134,7 @@ test("copies the active PDF page and view links and reopens the view", async ({}
 		await page.evaluate((id) => {
 			(window as any).app.plugins.plugins[id].settings.autoFocusPasteTarget = false;
 		}, PLUGIN_ID);
-		const outputMode = toolbar.locator('[data-action="pdf-output-mode"]');
-		await expect(outputMode).toHaveAttribute("data-output-mode", "clipboard");
-		await outputMode.click();
-		await expect(outputMode).toHaveAttribute("data-output-mode", "note");
-		await expect(outputMode).toHaveAttribute("aria-label", "PDF link output: write to note");
+		await page.evaluate((id) => (window as any).app.plugins.plugins[id].setPdfLinkOutputMode("note"), PLUGIN_ID);
 		await expect.poll(() => page.evaluate((id) =>
 			(window as any).app.plugins.plugins[id].settings.pdfLinkOutputMode, PLUGIN_ID)).toBe("note");
 		await toolbar.locator('[data-action="pdf-format"]').click();
@@ -403,10 +399,9 @@ test("routes a rectangular PDF embed link to the clipboard or note without modif
 			.toBe(`![[rect-sample.pdf#page=2&rect=${expectedRect.join(",")}&color=yellow]]`);
 		expect(await page.evaluate(() => Reflect.get(window, "pdfRectClipboardWriteCount"))).toBe(1);
 
-		const outputMode = page.locator('[data-action="pdf-output-mode"]');
-		await expect(outputMode).toHaveAttribute("data-output-mode", "clipboard");
-		await outputMode.click();
-		await expect(outputMode).toHaveAttribute("data-output-mode", "note");
+		await page.evaluate((id) => (window as any).app.plugins.plugins[id].setPdfLinkOutputMode("note"), PLUGIN_ID);
+		await expect.poll(() => page.evaluate((id) =>
+			(window as any).app.plugins.plugins[id].settings.pdfLinkOutputMode, PLUGIN_ID)).toBe("note");
 		await expect(action).toHaveAttribute("aria-pressed", "false");
 		await action.click();
 		await page.mouse.move(start.x, start.y);

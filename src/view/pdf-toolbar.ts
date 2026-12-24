@@ -1,3 +1,4 @@
+import { Menu } from "obsidian";
 import { createHistoryControls, createHighlightSwatch, createLinkFormatButton, createToolbarButton, createToolbarRoot, HIGHLIGHT_SLOT_ORDER, updateLinkedMarksButton } from "./annotation-toolbar";
 import type { HighlightColorName } from "commons/color";
 
@@ -12,10 +13,14 @@ export interface PdfToolbarActions {
 	toggleNote(): void;
 	showFormat(anchor: HTMLElement): void;
 	showSidebar(anchor: HTMLElement): void;
+	toggleSidebar(): void;
+	fitWidth(): void;
+	fitPage(): void;
+	actualSize(): void;
 	toggleRectangle(): void;
 	toggleLinkedMarks(): void;
-	outputMode: PdfLinkOutputMode;
-	changeOutputMode(mode: PdfLinkOutputMode): void;
+	toggleAnnotationSidebar(): void;
+	annotationSidebarVisible(): boolean;
 }
 
 export interface PdfToolbarOptions {
@@ -65,27 +70,6 @@ export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions, o
 	});
 	rectangleButton.setAttribute("data-hpp-pdf-rect-select", "");
 	rectangleButton.setAttribute("aria-pressed", "false");
-	let outputMode = actions.outputMode;
-	const outputButton = createToolbarButton(group, {
-		label: "PDF link output: copy to clipboard", icon: "clipboard", className: "hpp-tool-cell", dataAction: "pdf-output-mode", tabIndex: 0,
-		action: () => {
-			const next = outputMode === "clipboard" ? "note" : "clipboard";
-			updateOutputMode(next);
-			actions.changeOutputMode(next);
-		},
-	});
-	const outputLabel = outputButton.createSpan({ cls: "hpp-pdf-output-mode-label" });
-	function updateOutputMode(mode: PdfLinkOutputMode): void {
-		outputMode = mode;
-		const label = mode === "note" ? "PDF link output: write to note" : "PDF link output: copy to clipboard";
-		outputButton.setAttribute("aria-label", label);
-		outputButton.title = label;
-		outputButton.setAttribute("aria-pressed", String(mode === "note"));
-		outputButton.dataset.outputMode = mode;
-		outputLabel.setText(mode === "note" ? "Note" : "Copy");
-	}
-	updateOutputMode(outputMode);
-	outputButton.hidden = pdfPlusCoexistence;
 	element.createSpan({ cls: "hpp-toolbar-spacer", attr: { "aria-hidden": "true" } });
 	const { button: formatButton, label: formatLabel } = createLinkFormatButton(element, "pdf-format", 0, () => actions.showFormat(formatButton));
 	formatButton.hidden = pdfPlusCoexistence;
@@ -94,7 +78,29 @@ export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions, o
 		dataAction: "pdf-linked-marks", tabIndex: 0, action: () => actions.toggleLinkedMarks(),
 	});
 	linkedMarks.hidden = pdfPlusCoexistence;
-	const zoom = element.createDiv({ cls: "hpp-pdf-native-zoom", attr: { role: "group", "aria-label": "PDF zoom controls" } });
+	const zoom = element.createDiv({ cls: "hpp-pdf-native-zoom hpp-zoom-controls", attr: { role: "group", "aria-label": "PDF zoom controls" } });
+	const fitWidthButton = createToolbarButton(zoom, {
+		label: "Fit width", icon: "move-horizontal", className: "hpp-toolbar-button",
+		dataAction: "pdf-fit-width", tabIndex: 0, action: () => actions.fitWidth(),
+	});
+	if (pdfPlusCoexistence) fitWidthButton.hidden = true;
+	const showMoreMenu = (anchor: HTMLElement): void => {
+		const menu = new Menu();
+		menu.addItem((item) => item.setTitle("Fit page").setIcon("maximize").onClick(() => actions.fitPage()));
+		menu.addItem((item) => item.setTitle("Actual size").setIcon("scale").onClick(() => actions.actualSize()));
+		menu.addItem((item) => item
+			.setTitle("Annotations and backlinks")
+			.setIcon("message-square-text")
+			.setChecked(actions.annotationSidebarVisible())
+			.onClick(() => actions.toggleAnnotationSidebar()));
+		const rect = anchor.getBoundingClientRect();
+		menu.showAtPosition({ x: rect.left, y: rect.bottom }, host.ownerDocument);
+	};
+	const moreButton = createToolbarButton(element, {
+		label: "More", icon: "ellipsis", className: "hpp-toolbar-button hpp-pdf-overflow",
+		dataAction: "pdf-more", tabIndex: 0, action: () => showMoreMenu(moreButton),
+	});
+	if (pdfPlusCoexistence) moreButton.hidden = true;
 	let restoreNative: (() => void) | null = null;
 	function integrateNative(): void {
 		if (restoreNative) return;
@@ -108,22 +114,32 @@ export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions, o
 		const count = left.querySelector(".pdf-page-numbers");
 		const options = left.querySelector('[aria-label="Display options"]');
 		const sidebarOptions = left.querySelector<HTMLElement>('[aria-label="Sidebar options"]');
+		const sidebarToggle = left.querySelector<HTMLElement>('[aria-label="Toggle sidebar"]');
 		const showSidebar = (event: Event): void => {
 			event.preventDefault();
 			event.stopImmediatePropagation();
 			if (sidebarOptions) actions.showSidebar(sidebarOptions);
 		};
+		const toggleSidebar = (event: Event): void => {
+			event.preventDefault();
+			event.stopImmediatePropagation();
+			actions.toggleSidebar();
+		};
 		sidebarOptions?.addEventListener("click", showSidebar, true);
-		for (const control of [left.querySelector('[aria-label="Zoom out"]'), left.querySelector('[aria-label="Zoom in"]'), options]) {
-			if (control) zoom.appendChild(control);
-		}
+		sidebarToggle?.addEventListener("click", toggleSidebar, true);
+		const zoomOut = left.querySelector<HTMLElement>('[aria-label="Zoom out"]');
+		const zoomIn = left.querySelector<HTMLElement>('[aria-label="Zoom in"]');
+		if (zoomOut) zoom.insertBefore(zoomOut, fitWidthButton);
+		if (zoomIn) zoom.appendChild(zoomIn);
+		options?.remove();
 		for (const spacer of left.querySelectorAll(".pdf-toolbar-spacer, .pdf-toolbar-divider")) spacer.remove();
 		if (input && count) left.append(input, count);
 		left.setAttribute("role", "group");
 		left.setAttribute("aria-label", "PDF pages and table of contents");
-		element.insertBefore(native, formatButton);
+		element.insertBefore(native, element.firstChild);
 		restoreNative = () => {
 			sidebarOptions?.removeEventListener("click", showSidebar, true);
+			sidebarToggle?.removeEventListener("click", toggleSidebar, true);
 			left.append(...children);
 			left.removeAttribute("role");
 			left.removeAttribute("aria-label");
@@ -140,7 +156,6 @@ export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions, o
 	return {
 		element,
 		note,
-		setOutputMode: updateOutputMode,
 		setHistoryState: (undo: boolean, redo: boolean): void => {
 			history.undo.disabled = !undo;
 			history.redo.disabled = !redo;

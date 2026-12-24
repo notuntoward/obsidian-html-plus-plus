@@ -21,9 +21,17 @@ interface PageRect {
 	quad?: [number, number, number, number, number, number, number, number];
 }
 
+interface OutlineSpec {
+	title: string;
+	page: number;
+	offset?: { left: number; top: number; zoom?: number };
+	items?: OutlineSpec[];
+}
+
 interface SyntheticPdfOptions {
 	pageGeometry?: Partial<Record<number, { cropBox?: [number, number, number, number]; rotation?: number }>>;
 	outline?: { title: string; page: number; offset?: { left: number; top: number; zoom?: number }; child?: { title: string; page: number } };
+	outlines?: OutlineSpec[];
 	/** Grey image XObjects drawn as [x, y, width, height] boxes, per page. */
 	images?: Partial<Record<number, [number, number, number, number][]>>;
 	/** Filled vector rectangles drawn as [x, y, width, height] boxes, per page. */
@@ -132,6 +140,35 @@ export function buildSyntheticPdf(pages: PageLine[][], annotations: Partial<Reco
 			const escapedChild = child.title.split("\\").join("\\\\").split("(").join("\\(").split(")").join("\\)");
 			objects[childItem - 1] = `<< /Title (${escapedChild}) /Parent ${outlineItem} 0 R /Dest [${pageIds[child.page - 1]} 0 R /Fit] >>`;
 		}
+	}
+	if (!outlineRoot && options.outlines?.length) {
+		outlineRoot = reserve();
+		const escapeTitle = (title: string): string => title.split("\\").join("\\\\").split("(").join("\\(").split(")").join("\\)");
+		const destinationFor = (item: OutlineSpec): string => {
+			if (!item.title.trim() || !Number.isInteger(item.page) || item.page < 1 || item.page > pageIds.length) {
+				throw new Error("Invalid synthetic PDF outline destination");
+			}
+			const destination = item.offset ? `/XYZ ${item.offset.left} ${item.offset.top} ${item.offset.zoom ?? 0}` : "/Fit";
+			return `[${pageIds[item.page - 1]} 0 R ${destination}]`;
+		};
+		const buildSiblings = (items: OutlineSpec[], parentId: number): { first: number; last: number; count: number } => {
+			const ids = items.map(() => reserve());
+			let count = items.length;
+			for (let index = 0; index < items.length; index++) {
+				const item = items[index];
+				const nested = item.items?.length ? buildSiblings(item.items, ids[index]) : null;
+				if (nested) count += nested.count;
+				const links = [
+					...((index > 0) ? [`/Prev ${ids[index - 1]} 0 R`] : []),
+					...((index < items.length - 1) ? [`/Next ${ids[index + 1]} 0 R`] : []),
+					...(nested ? [`/First ${nested.first} 0 R /Last ${nested.last} 0 R /Count ${nested.count}`] : []),
+				];
+				objects[ids[index] - 1] = `<< /Title (${escapeTitle(item.title)}) /Parent ${parentId} 0 R /Dest ${destinationFor(item)} ${links.join(" ")} >>`;
+			}
+			return { first: ids[0], last: ids[ids.length - 1], count };
+		};
+		const root = buildSiblings(options.outlines, outlineRoot);
+		objects[outlineRoot - 1] = `<< /Type /Outlines /First ${root.first} 0 R /Last ${root.last} 0 R /Count ${root.count} >>`;
 	}
 	objects[catalog - 1] = `<< /Type /Catalog /Pages ${pagesObj} 0 R${outlineRoot ? ` /Outlines ${outlineRoot} 0 R /PageMode /UseOutlines` : ''} >>`;
 	objects[pagesObj - 1] = `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pageIds.length} >>`;

@@ -157,6 +157,10 @@
 	padding: var(--size-4-2);
 }
 
+.hpp-annotation-sidebar.hpp-annotation-sidebar-hidden {
+	display: none;
+}
+
 .hpp-annotation-sidebar h2,
 .hpp-annotation-sidebar h3 {
 	font-size: var(--font-ui-small);
@@ -175,6 +179,14 @@
 	grid-template-columns: 0.6rem minmax(0, 1fr);
 	margin-block: var(--size-4-2);
 	min-width: 0;
+}
+
+.hpp-annotation-row-plain {
+	grid-template-columns: minmax(0, 1fr);
+}
+
+.hpp-annotation-row-plain .hpp-annotation-jump {
+	grid-column: 1;
 }
 
 .hpp-annotation-sidebar .hpp-annotation-color {
@@ -991,7 +1003,8 @@
 .hpp-top-toolbar.hpp-fit-note-label .hpp-note-label,
 .hpp-top-toolbar.hpp-fit-cleanup:not(.hpp-cleanup-active) .hpp-cleanup,
 .hpp-top-toolbar.hpp-fit-history .hpp-top-history,
-.hpp-top-toolbar.hpp-fit-zoom .hpp-top-zoom {
+.hpp-top-toolbar.hpp-fit-zoom .hpp-top-zoom,
+.hpp-top-toolbar.hpp-fit-sidebar .hpp-sidebar-toolbar-group {
 	display: none;
 }
 
@@ -1158,4 +1171,130 @@
 	color: var(--text-muted);
 	font-size: var(--font-smallest);
 	box-shadow: var(--shadow-s);
+}
+
+.hpp-pdf-toolbar-host {
+	position: relative;
+}
+
+.hpp-pdf-outline-panel {
+	position: absolute;
+	inset: 34px auto 0 0;
+	z-index: 6;
+	box-shadow: 2px 0 10px rgba(0, 0, 0, 0.14);
+}
+
+.hpp-pdf-toolbar-host.hpp-pdf-annotations-open {
+	display: grid !important;
+	grid-template-columns: minmax(0, 1fr) min(20rem, 45%) !important;
+	grid-template-rows: auto minmax(0, 1fr) !important;
+}
+
+.hpp-pdf-toolbar-host.hpp-pdf-annotations-open > .hpp-pdf-toolbar {
+	grid-column: 1 / -1;
+	grid-row: 1;
+}
+
+.hpp-pdf-toolbar-host.hpp-pdf-annotations-open > .pdf-container {
+	grid-column: 1;
+	grid-row: 2;
+	min-width: 0;
+}
+
+.hpp-pdf-toolbar-host.hpp-pdf-annotations-open > .hpp-annotation-sidebar {
+	grid-column: 2;
+	grid-row: 2;
+	min-height: 0;
+}
+
+.hpp-view,
+.hpp-pdf-toolbar-host {
+	--hpp-sidebar-width: 140px;
+	--hpp-thumbnail-width: 114px;
+	--hpp-current-indicator-bg: color-mix(in srgb, var(--interactive-accent) 15%, transparent);
+	--hpp-selection-indicator-bg: color-mix(in srgb, var(--text-normal) 18%, transparent);
+}
+
+.hpp-pdf-toolbar-host .pdf-thumbnail-view .thumbnail.selected {
+	background: var(--hpp-selection-indicator-bg) !important;
+	background-clip: border-box !important;
+	border-color: transparent !important;
+	box-shadow: none !important;
+	outline: none !important;
+}
+
+.hpp-sidebar-toolbar-group {
+	align-items: center;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-s);
+	display: flex;
+	flex: none;
+	gap: 2px;
+	padding: 0 3px;
+}
+
+.hpp-sidebar-toolbar-group .clickable-icon {
+	align-items: center;
+	display: inline-flex;
+	height: 24px;
+	justify-content: center;
+	width: 24px;
+}
+
+.hpp-html-thumbnails {
+	background: var(--background-secondary, #f4f4f4);
+	border-right: 1px solid var(--background-modifier-border, #d5d5d5);
+	box-sizing: border-box;
+	display: flex;
+	flex: 0 0 var(--hpp-sidebar-width, 140px);
+	flex-direction: column;
+	max-width: var(--hpp-sidebar-width, 140px);
+	min-height: 0;
+	overflow: hidden;
+	width: var(--hpp-sidebar-width, 140px);
+}
+
+.hpp-html-thumbnails[hidden] { display: none !important; }
+
+.hpp-html-thumbnail-scroll {
+	flex: 1 1 auto;
+	min-height: 0;
+	overscroll-behavior: contain;
+	overflow: auto;
+	padding: 8px 0 12px;
+}
+
+.hpp-html-thumbnail-stage {
+	background: #fff;
+	border: 1px solid var(--background-modifier-border, #d5d5d5);
+	box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+	box-sizing: border-box;
+	margin: 0 auto;
+	overflow: hidden;
+	position: relative;
+	width: var(--hpp-thumbnail-width, 114px);
+}
+
+.hpp-html-thumbnail-stage.is-empty { height: 0 !important; }
+
+.hpp-html-thumbnail-clone {
+	background: #fff;
+	border: 0;
+	left: 0;
+	pointer-events: none;
+	position: absolute;
+	top: 0;
+	transform-origin: 0 0;
+}
+
+.hpp-html-thumbnail-viewport {
+	background: var(--hpp-current-indicator-bg, color-mix(in srgb, var(--interactive-accent, #7c5cff) 15%, transparent));
+	border: 0;
+	box-sizing: border-box;
+	cursor: grab;
+	left: 0;
+	outline: none;
+	position: absolute;
+	right: 0;
+	z-index: 2;
 }

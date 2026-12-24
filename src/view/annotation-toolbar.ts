@@ -37,6 +37,8 @@ export interface AnnotationToolbarState {
 	selectedHighlight: SelectedHighlight | null;
 	cleanupMode: "remove" | "keep" | null;
 	sidebarVisible?: boolean;
+	thumbnailsVisible?: boolean;
+	outlinePanelVisible?: boolean;
 	linkedMarksShown?: boolean;
 	infobarEditable: boolean;
 }
@@ -71,6 +73,10 @@ export type AnnotationActions = Record<ToolbarActionId, () => void> & {
 	deleteHighlight(target: SelectedHighlight): void;
 	copyHighlightLink(): void;
 	editInfobar(): void;
+	showOutlineMenu?(anchor: HTMLElement): void;
+	toggleSidebar?(): void;
+	toggleThumbnails?(): void;
+	toggleOutline?(): void;
 };
 
 export interface ToolbarSettings extends Partial<Record<HighlightSlotLabelSettingKey, string>> {
@@ -206,6 +212,27 @@ export function mountAnnotationToolbar(
 			dataAction: id,
 		});
 	};
+	if (actions.showOutlineMenu) {
+		const group = element.createDiv({
+			cls: "hpp-sidebar-toolbar-group",
+			attr: { role: "group", "aria-label": "Snapshot pages and table of contents" },
+		});
+		const sidebarToggle = group.createEl("button", {
+			cls: "clickable-icon hpp-sidebar-toggle",
+			attr: { type: "button", "aria-label": "Toggle sidebar", "data-action": "sidebarToggle", tabindex: "-1" },
+		});
+		setIcon(sidebarToggle, "layout-list");
+		sidebarToggle.addEventListener("click", () => actions.toggleSidebar?.());
+		const sidebarOptions = group.createEl("button", {
+			cls: "clickable-icon hpp-sidebar-options",
+			attr: {
+				type: "button", "aria-label": "Sidebar options", "aria-haspopup": "menu",
+				"data-action": "outlineMenu", tabindex: "-1",
+			},
+		});
+		setIcon(sidebarOptions, "chevron-down");
+		sidebarOptions.addEventListener("click", () => actions.showOutlineMenu?.(sidebarOptions));
+	}
 	const history = createHistoryControls(element, "snapshot", actions).group;
 	const tools = element.createDiv({
 		cls: "hpp-tool-group",
@@ -337,7 +364,7 @@ export function mountAnnotationToolbar(
 	const fitLevels = [
 		"hpp-fit-linked-marks",
 		"hpp-fit-format-label", "hpp-fit-note-label", "hpp-fit-cleanup",
-		"hpp-fit-history", "hpp-fit-zoom",
+		"hpp-fit-history", "hpp-fit-zoom", "hpp-fit-sidebar",
 	];
 	const fit = (): void => {
 		if (!element.isConnected || !element.clientWidth) return;

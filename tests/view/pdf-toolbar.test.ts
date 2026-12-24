@@ -11,11 +11,15 @@ function actions(): PdfToolbarActions {
 		toggleNote: vi.fn(),
 		showFormat: vi.fn(),
 		showSidebar: vi.fn(),
+		toggleSidebar: vi.fn(),
+		fitWidth: vi.fn(),
+		fitPage: vi.fn(),
+		actualSize: vi.fn(),
 		toggleRectangle: vi.fn(),
-		toggleLinkedMarks: vi.fn(),
-		outputMode: "clipboard",
-		changeOutputMode: vi.fn(),
-	};
+        toggleLinkedMarks: vi.fn(),
+        toggleAnnotationSidebar: vi.fn(),
+        annotationSidebarVisible: () => false,
+    };
 }
 
 describe("PDF toolbar coexistence", () => {
@@ -29,7 +33,7 @@ describe("PDF toolbar coexistence", () => {
 
 		expect(toolbar.element.getAttribute("aria-label")).toBe("PDF direct editing toolbar");
 		expect(toolbar.element.querySelector<HTMLButtonElement>('[data-action="pdf-pointer"]')).toHaveProperty("hidden", true);
-		expect(toolbar.element.querySelector<HTMLButtonElement>('[data-action="pdf-output-mode"]')).toHaveProperty("hidden", true);
+		expect(toolbar.element.querySelector('[data-action="pdf-output-mode"]')).toBeNull();
 		expect(toolbar.element.querySelector<HTMLButtonElement>('[data-action="pdf-format"]')).toHaveProperty("hidden", true);
 		expect(toolbar.element.querySelector<HTMLButtonElement>('[data-action="pdf-linked-marks"]')).toHaveProperty("hidden", true);
 		expect(toolbar.element.querySelector<HTMLButtonElement>('[data-action="pdf-note"]')).toHaveProperty("hidden", false);
@@ -72,7 +76,7 @@ describe("PDF toolbar coexistence", () => {
 
 		expect(toolbar.element.getAttribute("aria-label")).toBe("PDF editor toolbar");
 		expect(toolbar.element.querySelector<HTMLButtonElement>('[data-action="pdf-pointer"]')?.hidden).toBe(false);
-		expect(toolbar.element.querySelector<HTMLButtonElement>('[data-action="pdf-output-mode"]')?.hidden).toBe(false);
+		expect(toolbar.element.querySelector('[data-action="pdf-output-mode"]')).toBeNull();
 		expect(toolbar.element.querySelector<HTMLButtonElement>('[data-action="pdf-format"]')?.hidden).toBe(false);
 		expect(toolbar.element.querySelector<HTMLButtonElement>('[data-action="pdf-linked-marks"]')?.hidden).toBe(false);
 		expect(toolbar.element.contains(native)).toBe(true);

@@ -24,7 +24,7 @@ test("PDF++ keeps native selection, copy, and navigation alongside HTML++ direct
 		}, { bytes: Array.from(pdf), id: PLUGIN_ID });
 
 		const toolbar = page.locator(".hpp-pdf-toolbar");
-		for (const selector of ['[data-action="pdf-pointer"]', '[data-action="pdf-output-mode"]', '[data-action="pdf-format"]', '[data-action="pdf-linked-marks"]']) {
+		for (const selector of ['[data-action="pdf-pointer"]', '[data-action="pdf-format"]', '[data-action="pdf-linked-marks"]']) {
 			await expect(toolbar.locator(selector)).toBeHidden();
 		}
 		for (const selector of ['[data-action="pdf-note"]', '[data-action="pdf-rectangle"]', '[data-action="pdf-undo"]', '[data-action="pdf-redo"]', '[data-highlight-color="yellow"]']) {

@@ -24,12 +24,13 @@ import {
 	resolveLinkedHighlightInteraction,
 } from "commons/links";
 import { relativeDirection, type Direction } from "commons/geometry";
+import { createOutlineActiveTracker, createOutlinePanel, createOutlineSidebarController, type OutlineActiveTracker, type OutlineNode, type OutlinePanel, type OutlineSidebarController } from "commons/outline";
 import { createTextQuoteSelector, resolveTextQuoteSelector } from "commons/text-anchor";
 import { ownerWindow, readClipboardIn, setTimeoutIn, writeClipboardIn, writeClipboardItemsIn } from "commons/windows";
 import { focusLeafAndWindow, isLeafAttached } from "commons/workspace";
 import { extractInfobarData } from "single-file-core/core/infobar.js";
 import { dismissAnnotationOrphan, reconcileAnnotationSelectors, type AnnotationSelectorRecord } from "./annotation-selector-recovery";
-import { createAnnotationSidebar, type AnnotationSidebar, type AnnotationSidebarItem } from "./annotation-sidebar";
+import { createAnnotationSidebar, isAnnotationSidebarVisible, setAnnotationSidebarVisible, type AnnotationSidebar, type AnnotationSidebarItem } from "./annotation-sidebar";
 import {
 	createToolbarButton,
 	getHighlightSlotLabel,
@@ -130,7 +131,11 @@ import {
 	notePlacementLabel, notePlacementLabelCss, notePreview, noteThemeOf, paintNotePin, placeGroupedNotePins,
 	revealNotePinInMargin, setNotePinIcon, updateNoteCategoryChip, type NoteClipboard, type NotePinLayoutItem,
 } from "./note-chrome";
+import { buildHtmlOutline, currentHtmlOutlineNode, navigateToHtmlOutlineNode } from "./outline";
+import { createHtmlThumbnails, type HtmlThumbnailsPanel } from "./html-thumbnails";
 import { createSandboxedDocumentHtml } from "./sandbox";
+import { applyResponsiveTitleRepair } from "./responsive-title";
+import { isWholeFileLink, linkingMarkdownFiles, toFileBacklink, type FileBacklink } from "./file-backlinks";
 import { applySnapshotZoomLayout } from "./snapshot-zoom";
 import {
 	installSnapshotGestures, MAX_SNAPSHOT_ZOOM, MIN_SNAPSHOT_ZOOM, type SnapshotZoomAnchor,
@@ -336,6 +341,11 @@ export class HtmlPlusPlusView extends EditableFileView {
 	readonly plugin: HtmlViewPlugin;
 	private frame: HTMLIFrameElement | null = null;
 	private toolbar: ReturnType<typeof mountAnnotationToolbar> | null = null;
+	private outlinePanel: OutlinePanel<HTMLElement> | null = null;
+	private outlineActiveTracker: OutlineActiveTracker<HTMLElement> | null = null;
+	private thumbnailsPanel: HtmlThumbnailsPanel | null = null;
+	private outlineNodes: OutlineNode<HTMLElement>[] = [];
+	private outlineSidebar: OutlineSidebarController | null = null;
 	private toolbarDragCleanup: (() => void) | null = null;
 	private nativeFindBar: NativeFindBar | null = null;
 	private snapshotFind: SnapshotFind | null = null;
@@ -376,6 +386,8 @@ export class HtmlPlusPlusView extends EditableFileView {
 		selectedHighlight: null,
 		cleanupMode: null,
 		sidebarVisible: false,
+		thumbnailsVisible: false,
+		outlinePanelVisible: false,
 		infobarEditable: false,
 	};
 	readonly annotationActions: AnnotationActions = {
@@ -437,6 +449,10 @@ export class HtmlPlusPlusView extends EditableFileView {
 		zoomIn: () => this.setSnapshotZoom(this.toolbarState.zoomPercent + 10),
 		visibility: () => this.setAnnotationsVisible(!this.toolbarState.annotationsVisible),
 		sidebar: () => this.toggleAnnotationSidebar(),
+		showOutlineMenu: (anchor) => this.outlineSidebar?.openMenu(this.contentEl.ownerDocument, anchor),
+		toggleSidebar: () => { void this.outlineSidebar?.toggleSidebar(); },
+		toggleThumbnails: () => { void this.outlineSidebar?.toggle("thumbnails"); },
+		toggleOutline: () => { void this.outlineSidebar?.toggle("toc"); },
 		recolor: ({ id }, color) => void this.changeNativeHighlight(id, color),
 		copyPreset: ({ element, id }) => void this.copyNativeHighlightLink(element, id),
 		copyDestination: ({ element, id }) => void this.copyNativeHighlightDestination(element, id),
@@ -461,6 +477,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 	private highlightDocuments = new WeakSet<Document>();
 	private navigationAnnotation: string | null = null;
 	private hoverHighlights: HoverHighlight[] = [];
+	private fileBacklinks: FileBacklink[] = [];
 	private sidebar: AnnotationSidebar | null = null;
 	private selectorRecords: AnnotationSelectorRecord[] = [];
 	private selectorError: string | undefined;
@@ -616,6 +633,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 		this.navigationAnnotation = null;
 		this.selectorError = undefined;
 		this.hoverHighlights = [];
+		this.fileBacklinks = [];
 		this.textIndex = null;
 		this.refreshAnnotationSidebar();
 		const generation = ++this.loadGeneration;
@@ -674,7 +692,39 @@ export class HtmlPlusPlusView extends EditableFileView {
 			attr: { role: "status", "aria-live": "polite", "aria-atomic": "true" },
 		});
 		const documentEl = this.contentEl.createDiv({ cls: "hpp-document" });
+		this.outlinePanel = createOutlinePanel(documentEl, {
+			label: "Table of contents",
+			onSelect: (node) => this.goToOutlineNode(node),
+			emptyText: "No headings found.",
+		});
+		this.outlinePanel.element.classList.add("hpp-outline-panel");
+		this.outlineActiveTracker = createOutlineActiveTracker(this.outlinePanel);
+		this.thumbnailsPanel = createHtmlThumbnails(documentEl, {
+			sourceFrame: () => this.frame,
+			onNavigate: () => this.updateSidebarPositions(),
+		});
+		this.thumbnailsPanel.element.classList.add("hpp-html-thumbnails");
 		this.frame = this.createSnapshotFrame(documentEl, "hpp-frame");
+		this.outlineSidebar = createOutlineSidebarController({
+			thumbnailsVisible: () => !!this.thumbnailsPanel?.visible,
+			tocVisible: () => !!this.outlinePanel?.visible,
+			showThumbnails: () => { this.thumbnailsPanel?.show(); },
+			hideThumbnails: () => { this.thumbnailsPanel?.hide(); },
+			showToc: () => {
+				const panel = this.outlinePanel;
+				if (!panel) return;
+				panel.show();
+				this.refreshOutline();
+				this.updateOutlineActive();
+				panel.revealActive();
+			},
+			hideToc: () => { this.outlinePanel?.hide(); },
+			onChange: () => {
+				this.toolbarState.thumbnailsVisible = !!this.thumbnailsPanel?.visible;
+				this.toolbarState.outlinePanelVisible = !!this.outlinePanel?.visible;
+				this.updateTopToolbarState();
+			},
+		});
 		this.installHostKeydown();
 		this.sidebar = createAnnotationSidebar(documentEl, (error) =>
 			new Notice("HTML++ could not prepare the dragged link: " + String(error)));
@@ -727,17 +777,55 @@ export class HtmlPlusPlusView extends EditableFileView {
 		this.annotationToolbar = null;
 		this.selectionToolbar?.remove();
 		this.selectionToolbar = null;
+		this.outlineSidebar = null;
+		this.outlineActiveTracker = null;
+		this.outlinePanel?.destroy();
+		this.outlinePanel = null;
+		this.thumbnailsPanel?.destroy();
+		this.thumbnailsPanel = null;
+		this.outlineNodes = [];
 		this.sidebar?.element.remove();
 		this.sidebar = null;
 		this.contentEl.removeClass("hpp-sidebar-open");
 		await super.onClose();
 	}
 
+	private refreshOutline(): void {
+		const doc = this.frameReady ? this.frame?.contentDocument : null;
+		this.outlineNodes = doc ? buildHtmlOutline(doc) : [];
+		this.outlinePanel?.setNodes(this.outlineNodes, {
+			sourceLabel: this.outlineNodes.length ? "Page headings" : "",
+			emptyText: "No headings found.",
+		});
+		this.outlineActiveTracker?.reset();
+		this.updateOutlineActive();
+	}
+
+	private updateOutlineActive(): void {
+		if (!this.outlinePanel?.visible) return;
+		const doc = this.frame?.contentDocument;
+		if (!doc || !this.outlineNodes.length) {
+			this.outlineActiveTracker?.sync(null);
+			return;
+		}
+		this.outlineActiveTracker?.sync(currentHtmlOutlineNode(this.outlineNodes, doc));
+	}
+
+	private updateSidebarPositions(): void {
+		this.updateOutlineActive();
+		if (this.thumbnailsPanel?.visible) this.thumbnailsPanel.updateIndicator();
+	}
+
+	private goToOutlineNode(node: OutlineNode<HTMLElement>): void {
+		const doc = this.frame?.contentDocument;
+		if (!doc || !navigateToHtmlOutlineNode(node, doc)) return;
+		this.outlinePanel?.setActive(node);
+	}
+
 	public toggleAnnotationSidebar(): void {
 		if (!this.sidebar) return;
-		const open = this.sidebar.element.style.display === "none";
-		if (open) this.sidebar.element.show();
-		else this.sidebar.element.hide();
+		const open = !isAnnotationSidebarVisible(this.sidebar.element);
+		setAnnotationSidebarVisible(this.sidebar.element, open);
 		this.toolbarState.sidebarVisible = open;
 		this.updateTopToolbarState();
 		this.contentEl.classList.toggle("hpp-sidebar-open", open);
@@ -3547,6 +3635,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 			this.reflowNativeNotes?.();
 			if (this.toolbarState.selectedHighlight?.element.ownerDocument === doc) this.drawSelectedHighlightRegion();
 		}
+		if (this.thumbnailsPanel?.visible) this.thumbnailsPanel.refresh();
 		this.updateTopToolbarState();
 	}
 
@@ -4129,6 +4218,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 			new Notice("HTML++ could not reconcile local annotation selectors: " + String(error), 0);
 		}
 		this.installFrameStyles(doc);
+		applyResponsiveTitleRepair(doc);
 		try {
 			this.toolbarState.infobarEditable = readInfobarContentFromDocument(doc) !== null;
 		} catch (error) {
@@ -4138,6 +4228,8 @@ export class HtmlPlusPlusView extends EditableFileView {
 		this.installFrameDomHelpers(doc);
 		this.installAreaOverlays(doc);
 		this.bindFrameEvents(doc, win);
+		this.refreshOutline();
+		if (this.thumbnailsPanel?.visible) this.thumbnailsPanel.refresh();
 		this.updateNoteStyles();
 		const unanchored = findUnanchoredNativeNotes(doc);
 		if (unanchored.length) {
@@ -4286,13 +4378,27 @@ export class HtmlPlusPlusView extends EditableFileView {
 			new Notice("HTML++ could not access the snapshot's containing window.");
 			return;
 		}
+		let cancelOutlineRefresh: (() => void) | null = null;
 		const onResize = (): void => {
 			this.applySnapshotZoom(doc);
+			applyResponsiveTitleRepair(doc);
 			this.updateNoteMargin();
 			this.refreshAreaOverlays(doc);
+			cancelOutlineRefresh?.();
+			cancelOutlineRefresh = setTimeoutIn(timerWindow, () => {
+				cancelOutlineRefresh = null;
+				if (this.frame?.contentDocument === doc) this.refreshOutline();
+			}, 120);
 		};
+		this.frameCleanups.push(() => {
+			cancelOutlineRefresh?.();
+			cancelOutlineRefresh = null;
+		});
 		win.addEventListener("resize", onResize);
 		this.frameCleanups.push(() => win.removeEventListener("resize", onResize));
+		const onScroll = (): void => this.updateSidebarPositions();
+		win.addEventListener("scroll", onScroll, { passive: true });
+		this.frameCleanups.push(() => win.removeEventListener("scroll", onScroll));
 		let highlightDragStart: { pointerId: number; x: number; y: number } | null = null;
 		let highlightDragDetected = false;
 		const onKeydown = (event: KeyboardEvent): void => {
@@ -4790,16 +4896,14 @@ export class HtmlPlusPlusView extends EditableFileView {
 		if (!file || !index || !this.frameReady) return;
 		const grouped = new Map<HighlightColorName, HoverHighlight[]>();
 		for (const entry of HIGHLIGHT_PALETTE) grouped.set(entry.name, []);
-		const resolvedLinks = this.app.metadataCache.resolvedLinks;
-		const sources: TFile[] = [];
-		for (const sourcePath of Object.keys(resolvedLinks)) {
-			if (!resolvedLinks[sourcePath]?.[file.path]) continue;
-			const source = this.app.vault.getAbstractFileByPath(sourcePath);
-			if (!(source instanceof TFile) || source.extension !== "md") continue;
-			sources.push(source);
-		}
+		const fileBacklinks: FileBacklink[] = [];
+		const sources = linkingMarkdownFiles(this.app, file);
 		for (const link of collectLinkOccurrences(this.app, sources)) {
 			if (link.destination?.path !== file.path) continue;
+			if (isWholeFileLink(link)) {
+				fileBacklinks.push(toFileBacklink(link));
+				continue;
+			}
 			const subpath = parseAnnotationSubpath(link.subpath);
 			if (!subpath) continue;
 			const target = resolveSubpathRange(
@@ -4817,6 +4921,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 		}
 
 		this.hoverHighlights = [];
+		this.fileBacklinks = fileBacklinks;
 		for (const [color, highlights] of grouped) {
 			this.setHighlight(
 				`hpp-backlink-${color}`,
@@ -4830,7 +4935,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 
 	private refreshAnnotationSidebar(): void {
 		const sidebar = this.sidebar;
-		if (!sidebar || sidebar.element.style.display === "none") return;
+		if (!sidebar || !isAnnotationSidebarVisible(sidebar.element)) return;
 		const index = this.textIndex;
 		const root = this.frame?.contentDocument?.body;
 		const file = this.file;
@@ -4890,19 +4995,29 @@ export class HtmlPlusPlusView extends EditableFileView {
 				} : {}),
 			};
 		});
-		const backlinks: AnnotationSidebarItem[] = this.hoverHighlights.map((highlight) => {
-			const label = highlight.note ? highlight.note.text.trim() || `Note ${highlight.note.id}` : highlight.range.toString();
-			const note = highlight.note;
-			return {
-				label,
-				detail: highlight.sourcePath,
-				color: highlight.color,
-				position: index.offsetAt(highlight.range.startContainer, highlight.range.startOffset),
-				jump: () => note ? this.revealNativeNote(note) : this.scrollAndFlash(highlight.range, highlight.color),
-				openSource: () => this.openBacklink(highlight),
-				dragLink: () => this.renderAnnotationLink(highlight.subpath, label, highlight.color, note?.id ?? ""),
-			};
-		});
+		const backlinks: AnnotationSidebarItem[] = [
+			...this.hoverHighlights.map((highlight) => {
+				const label = highlight.note ? highlight.note.text.trim() || `Note ${highlight.note.id}` : highlight.range.toString();
+				const note = highlight.note;
+				return {
+					label,
+					detail: highlight.sourcePath,
+					color: highlight.color,
+					position: index.offsetAt(highlight.range.startContainer, highlight.range.startOffset),
+					jump: () => note ? this.revealNativeNote(note) : this.scrollAndFlash(highlight.range, highlight.color),
+					openSource: () => this.openBacklink(highlight),
+					dragLink: () => this.renderAnnotationLink(highlight.subpath, label, highlight.color, note?.id ?? ""),
+				};
+			}),
+			...this.fileBacklinks.map((backlink) => ({
+				label: backlink.label,
+				detail: backlink.sourcePath,
+				position: null,
+				jump: () => this.scrollSnapshotToTop(),
+				jumpTitle: "Show the top of this snapshot",
+				openSource: () => this.openFileBacklink(backlink),
+			})),
+		];
 		sidebar.render(annotations, backlinks, this.selectorError);
 	}
 
@@ -4937,6 +5052,16 @@ export class HtmlPlusPlusView extends EditableFileView {
 
 	private openBacklink(highlight: HoverHighlight): void {
 		openMarkdownReferenceSource(this.app, highlight, ownerWindow(this.contentEl));
+	}
+
+	private openFileBacklink(backlink: FileBacklink): void {
+		openMarkdownReferenceSource(this.app, backlink, ownerWindow(this.contentEl));
+	}
+
+	private scrollSnapshotToTop(): void {
+		const win = this.frame?.contentWindow;
+		if (!win) return;
+		win.scrollTo({ top: 0, behavior: "smooth" });
 	}
 
 	private backlinksForHighlight(element: HTMLElement, id: string): HoverHighlight[] {
@@ -5034,8 +5159,12 @@ export class HtmlPlusPlusView extends EditableFileView {
 		this.setHighlightMode(false);
 		this.setSelectionToolbarVisible(false);
 		this.hoverHighlights = [];
+		this.fileBacklinks = [];
 		this.selectorRecords = [];
 		this.selectorError = undefined;
+		this.outlineNodes = [];
+		this.outlinePanel?.setNodes([], { emptyText: "No headings found." });
+		this.thumbnailsPanel?.refresh();
 		this.refreshAnnotationSidebar();
 		this.searchableContentRequested = false;
 		this.frame?.removeAttribute("data-commons-searchable");
