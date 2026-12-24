@@ -43,7 +43,7 @@ export interface AnnotationToolbarState {
 	infobarEditable: boolean;
 }
 
-const toolbarActions = {
+export const toolbarActions = {
 	removeElement: { label: "Remove elements", menuLabel: "Remove elements", icon: "scissors" },
 	keepContent: { label: "Keep only…", menuLabel: "Keep only…", icon: "crop" },
 	undo: { label: "Undo snapshot edit", menuLabel: "Undo", icon: "undo-2" },
@@ -122,6 +122,7 @@ export interface ToolbarButtonOptions {
 	action: () => void;
 	className?: string;
 	text?: string;
+	textClass?: string;
 	dataAction?: string;
 	tabIndex?: number;
 }
@@ -138,8 +139,138 @@ export function createToolbarRoot(host: HTMLElement, label: string, className = 
 	});
 }
 
+export function createToolbarScroll(element: HTMLElement): HTMLDivElement {
+	return element.createDiv({ cls: "hpp-toolbar-scroll" });
+}
+
+export function toolbarOverflowIcon(): IconName {
+	return typeof getIcon === "function" && getIcon("circle-ellipsis") ? "circle-ellipsis" : "menu";
+}
+
+export function createToolbarFit(
+	element: HTMLElement,
+	scroll: HTMLElement,
+	fitLevels: readonly string[],
+): { fit: () => void; destroy: () => void } {
+	const fit = (): void => {
+		if (!element.isConnected || !element.clientWidth) return;
+		element.classList.remove(...fitLevels);
+		for (const level of fitLevels) {
+			if (scroll.scrollWidth <= scroll.clientWidth + 1) break;
+			element.classList.add(level);
+		}
+	};
+	const win = element.ownerDocument.defaultView;
+	const observer = win?.ResizeObserver ? new win.ResizeObserver(fit) : null;
+	observer?.observe(element);
+	observer?.observe(scroll);
+	fit();
+	return { fit, destroy: () => observer?.disconnect() };
+}
+
+export const TOOLBAR_FIT_LEVELS = [
+	"hpp-fit-linked-marks",
+	"hpp-fit-format-label", "hpp-fit-note-label", "hpp-fit-cleanup",
+	"hpp-fit-history", "hpp-fit-zoom", "hpp-fit-sidebar",
+] as const;
+
+export interface ToolbarShellOptions {
+	label: string;
+	className?: string;
+	prepend?: boolean;
+	moreClass?: string;
+	moreDataAction?: string;
+	moreTabIndex?: number;
+}
+
+export interface ToolbarShell {
+	element: HTMLDivElement;
+	scroll: HTMLDivElement;
+	more: HTMLButtonElement;
+	fit: () => void;
+	setOverflowHandler(handler: (anchor: HTMLButtonElement) => void): void;
+	destroy(): void;
+}
+
+export function createToolbarShell(host: HTMLElement, options: ToolbarShellOptions): ToolbarShell {
+	const element = createToolbarRoot(host, options.label, options.className);
+	element.setAttribute("aria-label", options.label);
+	if (options.prepend) host.prepend(element);
+	const scroll = createToolbarScroll(element);
+	let overflowHandler: ((anchor: HTMLButtonElement) => void) | null = null;
+	const more = createToolbarButton(element, {
+		label: "More",
+		title: "More actions",
+		icon: toolbarOverflowIcon(),
+		className: ["hpp-toolbar-overflow", options.moreClass].filter(Boolean).join(" "),
+		dataAction: options.moreDataAction,
+		tabIndex: options.moreTabIndex ?? -1,
+		action: () => overflowHandler?.(more),
+	});
+	more.setAttribute("aria-haspopup", "menu");
+	const fitController = createToolbarFit(element, scroll, TOOLBAR_FIT_LEVELS);
+	return {
+		element,
+		scroll,
+		more,
+		fit: fitController.fit,
+		setOverflowHandler(handler) {
+			overflowHandler = handler;
+		},
+		destroy: () => fitController.destroy(),
+	};
+}
+
+export interface ToolbarDisplacements {
+	history: Element;
+	zoom: Element;
+	undo: () => void;
+	redo: () => void;
+	zoomOut?: () => void;
+	fitWidth: () => void;
+	zoomIn?: () => void;
+}
+
+export function isToolbarControlVisible(element: Element | null | undefined): boolean {
+	return !!element?.getClientRects().length;
+}
+
+export function addDisplacedOverflowItems(menu: Menu, controls: ToolbarDisplacements): boolean {
+	let added = false;
+	if (!isToolbarControlVisible(controls.history)) {
+		menu.addItem((item) => item.setTitle(toolbarActions.undo.menuLabel).setIcon(toolbarActions.undo.icon).onClick(controls.undo));
+		menu.addItem((item) => item.setTitle(toolbarActions.redo.menuLabel).setIcon(toolbarActions.redo.icon).onClick(controls.redo));
+		added = true;
+	}
+	if (!isToolbarControlVisible(controls.zoom)) {
+		if (controls.zoomOut) {
+			menu.addItem((item) => item.setTitle(toolbarActions.zoomOut.menuLabel).setIcon(toolbarActions.zoomOut.icon).onClick(controls.zoomOut!));
+		}
+		menu.addItem((item) => item.setTitle(toolbarActions.fit.menuLabel).setIcon(toolbarActions.fit.icon).onClick(controls.fitWidth));
+		if (controls.zoomIn) {
+			menu.addItem((item) => item.setTitle(toolbarActions.zoomIn.menuLabel).setIcon(toolbarActions.zoomIn.icon).onClick(controls.zoomIn!));
+		}
+		added = true;
+	}
+	return added;
+}
+
+export function addDisplacedLinkedMarksItem(
+	menu: Menu,
+	linkedMarks: Element,
+	shown: boolean,
+	toggle: (() => void) | undefined,
+): boolean {
+	if (isToolbarControlVisible(linkedMarks) || !toggle) return false;
+	menu.addItem((item) => item
+		.setTitle(shown ? "Hide linked highlight marks" : "Show linked highlight marks")
+		.setIcon(toolbarActions.linkedMarks.icon)
+		.onClick(toggle));
+	return true;
+}
+
 export function createToolbarButton(parent: HTMLElement, options: ToolbarButtonOptions): HTMLButtonElement {
-	const { label, title = label, icon, action, className = "", text, dataAction, tabIndex = -1 } = options;
+	const { label, title = label, icon, action, className = "", text, textClass, dataAction, tabIndex = -1 } = options;
 	const control = parent.createEl("button", {
 		cls: ["hpp-toolbar-button", className].filter(Boolean).join(" "),
 		attr: {
@@ -151,7 +282,7 @@ export function createToolbarButton(parent: HTMLElement, options: ToolbarButtonO
 		},
 	});
 	setIcon(control, icon);
-	if (text) control.createSpan({ text });
+	if (text) control.createSpan(textClass ? { cls: textClass, text } : { text });
 	control.addEventListener("click", action);
 	return control;
 }
@@ -199,7 +330,12 @@ export function mountAnnotationToolbar(
 	settings: ToolbarSettings,
 	showSnapshotMenu: (menu: Menu, position: { x: number; y: number }) => void,
 ) {
-	const element = createToolbarRoot(host, "HTML++ snapshot toolbar");
+	const shell = createToolbarShell(host, {
+		label: "HTML++ snapshot toolbar",
+		moreClass: "hpp-top-overflow",
+		moreTabIndex: -1,
+	});
+	const { element, scroll } = shell;
 	const button = (parent: HTMLElement, id: ToolbarActionId, cls = "", text?: string): HTMLButtonElement => {
 		const { label, menuLabel, icon } = toolbarActions[id];
 		return createToolbarButton(parent, {
@@ -213,7 +349,7 @@ export function mountAnnotationToolbar(
 		});
 	};
 	if (actions.showOutlineMenu) {
-		const group = element.createDiv({
+		const group = scroll.createDiv({
 			cls: "hpp-sidebar-toolbar-group",
 			attr: { role: "group", "aria-label": "Snapshot pages and table of contents" },
 		});
@@ -233,8 +369,8 @@ export function mountAnnotationToolbar(
 		setIcon(sidebarOptions, "chevron-down");
 		sidebarOptions.addEventListener("click", () => actions.showOutlineMenu?.(sidebarOptions));
 	}
-	const history = createHistoryControls(element, "snapshot", actions).group;
-	const tools = element.createDiv({
+	const history = createHistoryControls(scroll, "snapshot", actions).group;
+	const tools = scroll.createDiv({
 		cls: "hpp-tool-group",
 		attr: { role: "group", "aria-label": "Tools" },
 	});
@@ -257,7 +393,7 @@ export function mountAnnotationToolbar(
 		return swatch;
 	});
 	const note = button(tools, "note", "hpp-tool-cell");
-	const noteLabel = note.createSpan({ cls: "hpp-note-label", text: "Note" });
+	const noteLabel = note.createSpan({ cls: "hpp-note-label hpp-tool-label", text: "Note" });
 	note.setAttribute("aria-keyshortcuts", "N");
 	const clean = tools.createEl("button", {
 		cls: "hpp-toolbar-button hpp-tool-cell hpp-cleanup",
@@ -272,14 +408,14 @@ export function mountAnnotationToolbar(
 	const cleanChevron = clean.createSpan({ cls: "hpp-toolbar-chevron", attr: { "aria-hidden": "true" } });
 	setIcon(cleanIcon, "scissors");
 	setIcon(cleanChevron, "chevron-down");
-	const showAnnotations = button(element, "visibility", "hpp-show-annotations", "Show annotations");
+	const showAnnotations = button(scroll, "visibility", "hpp-show-annotations", "Show annotations");
 	showAnnotations.hidden = true;
 	showAnnotations.setAttribute("aria-keyshortcuts", "A");
-	element.createSpan({ cls: "hpp-toolbar-spacer", attr: { "aria-hidden": "true" } });
-	const { button: format, label: formatLabel } = createLinkFormatButton(element, "copyMenu", -1, () => actions.copyMenu());
+	scroll.createSpan({ cls: "hpp-toolbar-spacer", attr: { "aria-hidden": "true" } });
+	const { button: format, label: formatLabel } = createLinkFormatButton(scroll, "copyMenu", -1, () => actions.copyMenu());
 	format.setAttribute("aria-keyshortcuts", "L");
-	const linkedMarks = button(element, "linkedMarks", "hpp-linked-marks-toggle");
-	const zoom = element.createDiv({
+	const linkedMarks = button(scroll, "linkedMarks", "hpp-linked-marks-toggle");
+	const zoom = scroll.createDiv({
 		cls: "hpp-zoom-controls hpp-top-zoom",
 		attr: { role: "group", "aria-label": "Snapshot zoom controls" },
 	});
@@ -290,40 +426,37 @@ export function mountAnnotationToolbar(
 	for (const [id, shortcut] of [["zoomOut", "-"], ["zoomIn", "+"]] as const) {
 		zoom.querySelector<HTMLButtonElement>(`[data-action="${id}"]`)?.setAttribute("aria-keyshortcuts", shortcut);
 	}
-	const more = element.createEl("button", {
-		cls: "hpp-toolbar-button hpp-top-overflow",
-		attr: {
-			type: "button", "aria-label": "More", title: "More",
-			"aria-haspopup": "menu", tabindex: "-1",
-		},
-	});
-	setIcon(more, "ellipsis");
 	const showMenu = (anchor: HTMLElement, menu: Menu): void => {
 		const rect = anchor.getBoundingClientRect();
 		showSnapshotMenu(menu, { x: rect.left, y: rect.bottom });
 	};
-	const displacedActions = (): Array<"removeElement" | "keepContent" | "undo" | "redo" | "zoomOut" | "fit" | "zoomIn"> => {
-		const displaced: Array<"removeElement" | "keepContent" | "undo" | "redo" | "zoomOut" | "fit" | "zoomIn"> = [];
-		if (!state.cleanupMode && !clean.getClientRects().length) displaced.push("removeElement", "keepContent");
-		if (!history.getClientRects().length) displaced.push("undo", "redo");
-		if (!zoom.getClientRects().length) displaced.push("zoomOut", "fit", "zoomIn");
-		return displaced;
-	};
-	more.addEventListener("click", () => {
+	shell.setOverflowHandler((anchor) => {
 		const menu = new Menu();
-		for (const id of displacedActions()) {
-			const { menuLabel, icon } = toolbarActions[id];
-			menu.addItem((item) => item.setTitle(menuLabel).setIcon(icon).onClick(actions[id]));
+		let displaced = false;
+		if (!state.cleanupMode && !isToolbarControlVisible(clean)) {
+			for (const id of ["removeElement", "keepContent"] as const) {
+				const { menuLabel, icon } = toolbarActions[id];
+				menu.addItem((item) => item.setTitle(menuLabel).setIcon(icon).onClick(actions[id]));
+			}
+			displaced = true;
 		}
-		if (displacedActions().length) menu.addSeparator();
+		displaced = addDisplacedOverflowItems(menu, {
+			history,
+			zoom,
+			undo: () => actions.undo(),
+			redo: () => actions.redo(),
+			zoomOut: () => actions.zoomOut(),
+			fitWidth: () => actions.fit(),
+			zoomIn: () => actions.zoomIn(),
+		}) || displaced;
+		if (displaced) menu.addSeparator();
 		menu.addItem((item) => item
 			.setTitle(state.annotationsVisible ? "Hide annotations" : "Show annotations")
 			.setIcon(state.annotationsVisible ? "eye-off" : "eye")
-			.setChecked(!state.annotationsVisible)
 			.onClick(actions.visibility));
 		menu.addItem((item) => item
-			.setTitle("Annotations and backlinks")
-			.setIcon("message-square-text")
+			.setTitle(toolbarActions.sidebar.menuLabel)
+			.setIcon(toolbarActions.sidebar.icon)
 			.setChecked(!!state.sidebarVisible)
 			.onClick(actions.sidebar));
 		menu.addItem((item) => item
@@ -331,14 +464,8 @@ export function mountAnnotationToolbar(
 			.setIcon("info")
 			.setChecked(state.infobarEditable)
 			.onClick(() => actions.editInfobar()));
-		if (!linkedMarks.getClientRects().length) {
-			menu.addItem((item) => item
-				.setTitle(state.linkedMarksShown ? "Hide linked highlight marks" : "Show linked highlight marks")
-				.setIcon("bookmark")
-				.setChecked(!!state.linkedMarksShown)
-				.onClick(() => actions.linkedMarks()));
-		}
-		showMenu(more, menu);
+		addDisplacedLinkedMarksItem(menu, linkedMarks, !!state.linkedMarksShown, actions.linkedMarks);
+		showMenu(anchor, menu);
 	});
 	clean.addEventListener("click", () => {
 		if (state.cleanupMode === "remove") {
@@ -361,20 +488,7 @@ export function mountAnnotationToolbar(
 		showMenu(clean, menu);
 	});
 	// Least-used controls move to overflow first; the four pens and Link format icon remain visible.
-	const fitLevels = [
-		"hpp-fit-linked-marks",
-		"hpp-fit-format-label", "hpp-fit-note-label", "hpp-fit-cleanup",
-		"hpp-fit-history", "hpp-fit-zoom", "hpp-fit-sidebar",
-	];
-	const fit = (): void => {
-		if (!element.isConnected || !element.clientWidth) return;
-		element.classList.remove(...fitLevels);
-		more.hidden = false;
-		for (const level of fitLevels) {
-			if (element.scrollWidth <= element.clientWidth) break;
-			element.classList.add(level);
-		}
-	};
+	const fit = shell.fit;
 	const controls = (): HTMLButtonElement[] => Array.from(element.querySelectorAll<HTMLButtonElement>(
 		"button[data-action], .hpp-highlight-slot, .hpp-top-overflow",
 	));
@@ -414,9 +528,6 @@ export function mountAnnotationToolbar(
 			default: return pointer;
 		}
 	};
-	const ownerWin = host.ownerDocument.defaultView;
-	const resizeObserver = ownerWin ? new ownerWin.ResizeObserver(fit) : null;
-	resizeObserver?.observe(element);
 	const toolbar = {
 		element,
 		note,
@@ -425,7 +536,7 @@ export function mountAnnotationToolbar(
 			activeControl(activeTool(state, placingNote)).focus();
 		},
 		destroy(): void {
-			resizeObserver?.disconnect();
+			shell.destroy();
 			element.remove();
 		},
 		update(placingNote: boolean): void {

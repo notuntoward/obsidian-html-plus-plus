@@ -11,6 +11,8 @@ declare global {
 			sandbox(source: string): string;
 			initializeHighlightControls(): void;
 			menuTitles(): string[];
+			menuChecks(): Array<{ title: string; checked: boolean }>;
+			setLinkedMarksShown(shown: boolean): void;
 			menuHidden(): boolean;
 			clickMenuItem(title: string): void;
 			selectedText(): string;
@@ -112,6 +114,8 @@ const bundle = buildSync({
 					state.view.refreshCopyControls();
 				},
 				menuTitles() { return Menu.last.items.map(menuTitle); },
+				menuChecks() { return Menu.last.items.map((item) => ({ title: menuTitle(item), checked: !!item.checked })); },
+				setLinkedMarksShown(shown) { state.view.toolbarState.linkedMarksShown = shown; state.view.toolbar.update(false); },
 				menuHidden() { return Menu.last.hidden; },
 				clickMenuItem(title) {
 					const menu = Menu.last;
@@ -567,7 +571,8 @@ test("gesture zoom stays bounded and is installed once after snapshot reload", a
 
 async function startCleanup(page: Page, mode: "Remove element" | "Keep only this content"): Promise<void> {
 	const bar = page.locator(".hpp-top-toolbar");
-	await expect.poll(() => bar.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+	await expect.poll(() => bar.evaluate((element) =>
+		(element.querySelector<HTMLElement>(".hpp-toolbar-scroll")!.scrollWidth - element.querySelector<HTMLElement>(".hpp-toolbar-scroll")!.clientWidth))).toBeLessThanOrEqual(1);
 	const clean = page.locator('.hpp-top-toolbar [data-action="clean"]');
 	if (await clean.isVisible()) await clean.click();
 	else await page.locator(".hpp-top-toolbar .hpp-top-overflow").click();
@@ -660,7 +665,8 @@ test("toolbar keeps primary controls visible and exposes displaced actions in Mo
 	const bar = page.locator(".hpp-top-toolbar");
 	for (const width of [280, 348, 480, 560, 700, 900]) {
 		await page.locator(".hpp-view").evaluate((leaf, width) => { leaf.style.width = `${width}px`; }, width);
-		await expect.poll(() => bar.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+		await expect.poll(() => bar.evaluate((element) =>
+			element.querySelector<HTMLElement>(".hpp-toolbar-scroll")!.scrollWidth - element.querySelector<HTMLElement>(".hpp-toolbar-scroll")!.clientWidth)).toBe(0);
 		const layout = await bar.evaluate((element) => ({
 			height: element.getBoundingClientRect().height,
 			width: element.getBoundingClientRect().width,
@@ -691,6 +697,16 @@ test("toolbar keeps primary controls visible and exposes displaced actions in Mo
 	await bar.getByRole("button", { name: "More", exact: true }).click();
 	await page.evaluate(() => window.htmlEditorFlow.clickMenuItem("Zoom in"));
 	await expect(page.frameLocator("iframe").locator("html")).toHaveCSS("zoom", "1.1");
+	await page.evaluate(() => {
+		window.htmlEditorFlow.setAnnotationsVisible(false);
+		window.htmlEditorFlow.setLinkedMarksShown(true);
+	});
+	await bar.getByRole("button", { name: "More", exact: true }).click();
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.menuTitles()))
+		.toEqual(expect.arrayContaining(["Show annotations", "Hide linked highlight marks"]));
+	const checks = await page.evaluate(() => window.htmlEditorFlow.menuChecks());
+	expect(checks.find((item) => item.title === "Show annotations")?.checked).toBe(false);
+	expect(checks.find((item) => item.title === "Hide linked highlight marks")?.checked).toBe(false);
 });
 
 test("link format button omits automation icons while retaining its status", async ({ page }) => {

@@ -1,5 +1,5 @@
 import { Menu } from "obsidian";
-import { createHistoryControls, createHighlightSwatch, createLinkFormatButton, createToolbarButton, createToolbarRoot, HIGHLIGHT_SLOT_ORDER, updateLinkedMarksButton } from "./annotation-toolbar";
+import { addDisplacedLinkedMarksItem, addDisplacedOverflowItems, createHistoryControls, createHighlightSwatch, createLinkFormatButton, createToolbarButton, createToolbarShell, HIGHLIGHT_SLOT_ORDER, toolbarActions, updateLinkedMarksButton } from "./annotation-toolbar";
 import type { HighlightColorName } from "commons/color";
 
 export type PdfLinkOutputMode = "clipboard" | "note";
@@ -32,18 +32,24 @@ export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions, o
 	const win = host.ownerDocument.defaultView;
 	if (!win) throw new Error("The PDF toolbar requires its owner window.");
 	const label = pdfPlusCoexistence ? "PDF direct editing toolbar" : "PDF editor toolbar";
-	const element = createToolbarRoot(host, label, "hpp-pdf-toolbar");
-	element.setAttribute("aria-label", label);
+	const shell = createToolbarShell(host, {
+		label,
+		className: "hpp-pdf-toolbar",
+		prepend: true,
+		moreClass: "hpp-pdf-overflow",
+		moreDataAction: "pdf-more",
+		moreTabIndex: 0,
+	});
+	const { element, scroll } = shell;
 	if (pdfPlusCoexistence) element.classList.add("hpp-pdf-plus-coexistence");
-	host.prepend(element);
 	host.classList.add("hpp-pdf-toolbar-host");
 	element.addEventListener("pointerdown", (event) => {
 		if (!(event.target instanceof win.HTMLInputElement)) event.preventDefault();
 	});
-	const history = createHistoryControls(element, "PDF", actions, 0);
+	const history = createHistoryControls(scroll, "PDF", actions, 0);
 	history.undo.disabled = true;
 	history.redo.disabled = true;
-	const group = element.createDiv({
+	const group = scroll.createDiv({
 		cls: "hpp-tool-group",
 		attr: { role: "group", "aria-label": pdfPlusCoexistence ? "PDF direct editing tools" : "PDF annotation and link tools" },
 	});
@@ -60,47 +66,61 @@ export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions, o
 		createHighlightSwatch(pens, color, { className: "hpp-highlight-slot", theme, text: "", label, title: label, pressed: false, onClick: () => actions.selectColor(color) });
 	}
 	const note = createToolbarButton(group, {
-		label: "Add PDF note", icon: "sticky-note", text: "Note", className: "hpp-tool-cell", dataAction: "pdf-note", tabIndex: 0,
+		label: "Add PDF note", icon: "sticky-note", text: "Note", textClass: "hpp-tool-label", className: "hpp-tool-cell", dataAction: "pdf-note", tabIndex: 0,
 		action: () => actions.toggleNote(),
 	});
 	note.setAttribute("aria-pressed", "false");
 	const rectangleButton = createToolbarButton(group, {
-		label: "Select a PDF rectangle to output its embed link", icon: "crop", text: "Area", className: "hpp-tool-cell",
+		label: "Select a PDF rectangle to output its embed link", icon: "crop", text: "Area", textClass: "hpp-tool-label", className: "hpp-tool-cell",
 		dataAction: "pdf-rectangle", tabIndex: 0, action: () => actions.toggleRectangle(),
 	});
 	rectangleButton.setAttribute("data-hpp-pdf-rect-select", "");
 	rectangleButton.setAttribute("aria-pressed", "false");
-	element.createSpan({ cls: "hpp-toolbar-spacer", attr: { "aria-hidden": "true" } });
-	const { button: formatButton, label: formatLabel } = createLinkFormatButton(element, "pdf-format", 0, () => actions.showFormat(formatButton));
+	scroll.createSpan({ cls: "hpp-toolbar-spacer", attr: { "aria-hidden": "true" } });
+	const { button: formatButton, label: formatLabel } = createLinkFormatButton(scroll, "pdf-format", 0, () => actions.showFormat(formatButton));
 	formatButton.hidden = pdfPlusCoexistence;
-	const linkedMarks = createToolbarButton(element, {
+	const linkedMarks = createToolbarButton(scroll, {
 		label: "Show linked highlight marks", icon: "bookmark", className: "hpp-linked-marks-toggle",
 		dataAction: "pdf-linked-marks", tabIndex: 0, action: () => actions.toggleLinkedMarks(),
 	});
 	linkedMarks.hidden = pdfPlusCoexistence;
-	const zoom = element.createDiv({ cls: "hpp-pdf-native-zoom hpp-zoom-controls", attr: { role: "group", "aria-label": "PDF zoom controls" } });
+	const zoom = scroll.createDiv({ cls: "hpp-pdf-native-zoom hpp-zoom-controls hpp-top-zoom", attr: { role: "group", "aria-label": "PDF zoom controls" } });
 	const fitWidthButton = createToolbarButton(zoom, {
 		label: "Fit width", icon: "move-horizontal", className: "hpp-toolbar-button",
 		dataAction: "pdf-fit-width", tabIndex: 0, action: () => actions.fitWidth(),
 	});
 	if (pdfPlusCoexistence) fitWidthButton.hidden = true;
+	let nativeZoomOut: HTMLElement | null = null;
+	let nativeZoomIn: HTMLElement | null = null;
 	const showMoreMenu = (anchor: HTMLElement): void => {
 		const menu = new Menu();
+		const displaced = addDisplacedOverflowItems(menu, {
+			history: history.group,
+			zoom,
+			undo: () => actions.undo(),
+			redo: () => actions.redo(),
+			zoomOut: nativeZoomOut ? () => nativeZoomOut?.click() : undefined,
+			fitWidth: () => actions.fitWidth(),
+			zoomIn: nativeZoomIn ? () => nativeZoomIn?.click() : undefined,
+		});
+		if (displaced) menu.addSeparator();
 		menu.addItem((item) => item.setTitle("Fit page").setIcon("maximize").onClick(() => actions.fitPage()));
 		menu.addItem((item) => item.setTitle("Actual size").setIcon("scale").onClick(() => actions.actualSize()));
 		menu.addItem((item) => item
-			.setTitle("Annotations and backlinks")
-			.setIcon("message-square-text")
+			.setTitle(toolbarActions.sidebar.menuLabel)
+			.setIcon(toolbarActions.sidebar.icon)
 			.setChecked(actions.annotationSidebarVisible())
 			.onClick(() => actions.toggleAnnotationSidebar()));
+		addDisplacedLinkedMarksItem(
+			menu,
+			linkedMarks,
+			linkedMarks.getAttribute("aria-pressed") === "true",
+			pdfPlusCoexistence ? undefined : () => actions.toggleLinkedMarks(),
+		);
 		const rect = anchor.getBoundingClientRect();
 		menu.showAtPosition({ x: rect.left, y: rect.bottom }, host.ownerDocument);
 	};
-	const moreButton = createToolbarButton(element, {
-		label: "More", icon: "ellipsis", className: "hpp-toolbar-button hpp-pdf-overflow",
-		dataAction: "pdf-more", tabIndex: 0, action: () => showMoreMenu(moreButton),
-	});
-	if (pdfPlusCoexistence) moreButton.hidden = true;
+	shell.setOverflowHandler(showMoreMenu);
 	let restoreNative: (() => void) | null = null;
 	function integrateNative(): void {
 		if (restoreNative) return;
@@ -136,7 +156,10 @@ export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions, o
 		if (input && count) left.append(input, count);
 		left.setAttribute("role", "group");
 		left.setAttribute("aria-label", "PDF pages and table of contents");
-		element.insertBefore(native, element.firstChild);
+		nativeZoomOut = zoomOut;
+		nativeZoomIn = zoomIn;
+		scroll.insertBefore(native, scroll.firstChild);
+		shell.fit();
 		restoreNative = () => {
 			sidebarOptions?.removeEventListener("click", showSidebar, true);
 			sidebarToggle?.removeEventListener("click", toggleSidebar, true);
@@ -150,12 +173,14 @@ export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions, o
 		if (pdfPlusCoexistence) {
 			if (element.parentNode !== host) host.prepend(element);
 		} else integrateNative();
+		shell.fit();
 	});
 	observer.observe(host, { childList: true, subtree: !pdfPlusCoexistence });
 	if (!pdfPlusCoexistence) integrateNative();
 	return {
 		element,
 		note,
+		fit: shell.fit,
 		setHistoryState: (undo: boolean, redo: boolean): void => {
 			history.undo.disabled = !undo;
 			history.redo.disabled = !redo;
@@ -179,6 +204,7 @@ export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions, o
 			}
 		},
 		destroy(): void {
+			shell.destroy();
 			observer.disconnect();
 			restoreNative?.();
 			host.style.removeProperty("--hpp-pdf-selection-color");

@@ -2751,7 +2751,7 @@ test("drags an annotation link into another Markdown editor", async () => {
 		});
 	});
 
-	const source = run.page.locator("[data-hpp-test-snapshot] .hpp-sidebar-open .hpp-annotation-sidebar .hpp-annotation-jump").first();
+	const source = run.page.locator("[data-hpp-test-snapshot] .hpp-sidebar-open .hpp-annotation-sidebar .hpp-annotation-row", { hasText: "Highlight 1" }).locator(".hpp-annotation-jump").first();
 	const target = run.page.locator(".cm-content");
 	await expect(source).toBeVisible();
 	await expect(source).toHaveAttribute("draggable", "true");

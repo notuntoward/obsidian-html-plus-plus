@@ -29,9 +29,10 @@ for (const width of [280, 760]) {
 		test(`annotation sidebar wraps at ${width}px in ${theme} theme`, async ({ page }, testInfo) => {
 			await page.setViewportSize({ width, height: 600 });
 			await page.setContent(`<style>
-				:root { --background-secondary: #eee; --background-primary: white; --background-modifier-border: #888; --text-muted: #555; --text-warning: #9a5700; --font-ui-small: 14px; --font-ui-smaller: 12px; --size-4-2: 8px; --size-2-1: 2px; }
-				body { margin: 0; font: 16px sans-serif; } body.theme-dark { color: white; --background-secondary: #222; --background-primary: #111; --text-muted: #bbb; --text-warning: #ffc96a; }
+				:root { --background-secondary: #eee; --background-primary: white; --background-modifier-border: #888; --background-modifier-hover: #ddd; --text-muted: #555; --text-warning: #9a5700; --font-ui-small: 14px; --font-ui-smaller: 12px; --size-4-2: 8px; --size-2-1: 2px; --radius-s: 4px; --font-semibold: 600; --font-interface: sans-serif; }
+				body { margin: 0; font: 16px sans-serif; } body.theme-dark { color: white; --background-secondary: #222; --background-primary: #111; --background-modifier-hover: #333; --text-muted: #bbb; --text-warning: #ffc96a; }
 				.hpp-view { height: 580px; } button, input { font: inherit; }
+				button { background: var(--background-primary); border: 1px solid var(--background-modifier-border); border-radius: 999px; padding: 10px 14px; }
 			</style><div class="hpp-view"><div class="hpp-document"><iframe class="hpp-frame"></iframe></div></div>`);
 			await page.addStyleTag({ path: "styles.css" });
 			await page.evaluate((name) => {
@@ -56,8 +57,23 @@ for (const width of [280, 760]) {
 
 			const sidebar = page.locator(".hpp-annotation-sidebar");
 			await expect(sidebar.getByText("Orphan")).toBeVisible();
-			await expect(sidebar.locator("section").first().locator(".hpp-annotation-detail"))
+			await expect(sidebar.locator("h3")).toHaveText(["Backlinks", "Annotations"]);
+			await expect(sidebar.locator("section").first().locator(".hpp-annotation-label")).toHaveText(["Linked text"]);
+			await expect(sidebar.locator("section").nth(1).locator(".hpp-annotation-detail"))
 				.toHaveText(["Highlight 3", "Highlight 1", "Highlight 2"]);
+			const compact = await sidebar.evaluate((el) => {
+				const jump = getComputedStyle(el.querySelector(".hpp-annotation-jump")!);
+				const source = getComputedStyle(el.querySelector(".hpp-annotation-source")!);
+				return {
+					jumpBackground: jump.backgroundColor,
+					jumpBorder: jump.borderTopWidth,
+					jumpPadding: jump.paddingTop,
+					sourceBackground: source.backgroundColor,
+					sourceFont: parseFloat(source.fontSize),
+				};
+			});
+			expect(compact).toMatchObject({ jumpBackground: "rgba(0, 0, 0, 0)", jumpBorder: "0px", jumpPadding: "0px", sourceBackground: "rgba(0, 0, 0, 0)" });
+			expect(compact.sourceFont).toBeLessThan(16);
 			expect(await sidebar.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 			expect((await sidebar.boundingBox())!.width).toBeLessThanOrEqual(width * 0.45);
 			await sidebar.screenshot({ path: testInfo.outputPath("sidebar.png") });
@@ -67,7 +83,7 @@ for (const width of [280, 760]) {
 			await expect(page.locator("body")).toHaveAttribute("data-opened", "source");
 			const transfer = await page.evaluate(() => {
 				const data = new DataTransfer();
-				document.querySelector<HTMLButtonElement>(".hpp-annotation-jump")!
+				document.querySelector<HTMLButtonElement>(".hpp-annotation-jump[draggable='true']")!
 					.dispatchEvent(new DragEvent("dragstart", { dataTransfer: data, bubbles: true }));
 				return data.getData("text/plain");
 			});

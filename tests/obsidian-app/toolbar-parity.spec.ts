@@ -25,6 +25,7 @@ async function toolbarState(page: Page): Promise<{
 	hasPageNumbers: boolean;
 	hasCleanup: boolean;
 	hasCopyOutput: boolean;
+	moreIcon: string | null;
 	moreItems: string[];
 }> {
 	const more = page.locator('.workspace-leaf.mod-active .hpp-top-toolbar [aria-label="More"], .workspace-leaf.mod-active .hpp-pdf-toolbar [aria-label="More"]');
@@ -79,6 +80,13 @@ async function toolbarState(page: Page): Promise<{
 			hasPageNumbers: !!toolbar.querySelector(".pdf-page-numbers"),
 			hasCleanup: !!toolbar.querySelector('[data-action="clean"]'),
 			hasCopyOutput: !!toolbar.querySelector('[data-action="pdf-output-mode"]'),
+			moreIcon: (() => {
+				const button = toolbar.querySelector('[aria-label="More"]');
+				if (!button) return null;
+				const data = button.getAttribute("data-icon") ?? button.querySelector("[data-icon]")?.getAttribute("data-icon");
+				if (data) return data;
+				return Array.from(button.querySelector("svg")?.classList ?? []).find((name) => name.startsWith("lucide-"))?.slice(7) ?? null;
+			})(),
 		};
 	}).then((state) => ({ ...state, moreItems }));
 }
@@ -130,6 +138,9 @@ test("HTML and PDF toolbars share the same right-side control group and overflow
 		expect(htmlState.rightTokens).toEqual(expectedRight);
 		expect(pdfState.hasMore).toBe(true);
 		expect(htmlState.hasMore).toBe(true);
+		expect(pdfState.moreIcon).toBe(htmlState.moreIcon);
+		expect(["circle-ellipsis", "menu"]).toContain(pdfState.moreIcon);
+		expect(pdfState.moreIcon).not.toBe("more-vertical");
 		for (const state of [pdfState, htmlState]) {
 			expect(state.moreItems).not.toContain("Thumbnails");
 			expect(state.moreItems).not.toContain("Table of contents");
@@ -140,6 +151,78 @@ test("HTML and PDF toolbars share the same right-side control group and overflow
 		const stripAllowed = (state: typeof pdfState) => state.tokens.filter((token) =>
 			!["page-input", "page-numbers", "html-cleanup"].includes(token));
 		expect(stripAllowed(pdfState)).toEqual(stripAllowed(htmlState));
+		expect(run.errors).toEqual([]);
+	} finally {
+		await run.close();
+	}
+});
+
+test("both toolbars keep the overflow menu available in narrow panes with matching displaced actions", async () => {
+	const pdf = buildSyntheticPdf([[{ text: "Page 1", size: 14, x: 72, y: 720 }]], {}, undefined, 842);
+	const html = "<!doctype html><html><body><main><h1>One</h1><p>Two</p></main></body></html>";
+	const run = await launchObsidian();
+	run.page.setDefaultTimeout(20000);
+	const sharedTitles = ["Undo", "Redo", "Zoom out", "Fit width", "Zoom in", "Annotations and backlinks", "Show linked highlight marks"];
+	const measureNarrow = async (width: number) => {
+		await run.page.evaluate((width) => {
+			const root = (window as any).app.workspace.activeLeaf.view.containerEl as HTMLElement;
+			const toolbar = root.querySelector<HTMLElement>(".hpp-top-toolbar, .hpp-pdf-toolbar")!;
+			toolbar.style.width = `${width}px`;
+		}, width);
+		await expect.poll(() => run.page.evaluate(() => {
+			const root = (window as any).app.workspace.activeLeaf.view.containerEl as HTMLElement;
+			const toolbar = root.querySelector<HTMLElement>(".hpp-top-toolbar, .hpp-pdf-toolbar")!;
+			const labels = Array.from(toolbar.querySelectorAll(".hpp-tool-label"));
+			return labels.length > 0 && labels.every((label) => !label.getClientRects().length);
+		})).toBe(true);
+		const more = run.page.locator('.workspace-leaf.mod-active .hpp-top-toolbar [aria-label="More"], .workspace-leaf.mod-active .hpp-pdf-toolbar [aria-label="More"]').first();
+		await expect(more).toBeVisible();
+		const geometry = await run.page.evaluate(() => {
+			const root = (window as any).app.workspace.activeLeaf.view.containerEl as HTMLElement;
+			const toolbar = root.querySelector<HTMLElement>(".hpp-top-toolbar, .hpp-pdf-toolbar")!;
+			const button = toolbar.querySelector<HTMLElement>('[aria-label="More"]')!;
+			const scroll = toolbar.querySelector<HTMLElement>(".hpp-toolbar-scroll")!;
+			const bar = toolbar.getBoundingClientRect();
+			const box = button.getBoundingClientRect();
+			return {
+				moreInBounds: box.width > 0 && box.left >= bar.left - 1 && box.right <= bar.right + 1,
+				moreIcon: (() => {
+					const data = button.getAttribute("data-icon") ?? button.querySelector("[data-icon]")?.getAttribute("data-icon");
+					if (data) return data;
+					return Array.from(button.querySelector("svg")?.classList ?? []).find((name) => name.startsWith("lucide-"))?.slice(7) ?? null;
+				})(),
+				sharedOverflowClass: button.classList.contains("hpp-toolbar-overflow"),
+				scrollBesideMore: scroll.getBoundingClientRect().right <= box.left + 1,
+				labelsHidden: Array.from(toolbar.querySelectorAll(".hpp-tool-label")).every((label) => !label.getClientRects().length),
+				historyHidden: !toolbar.querySelector(".hpp-top-history")?.getClientRects().length,
+				zoomHidden: !toolbar.querySelector(".hpp-top-zoom")?.getClientRects().length,
+			};
+		});
+		expect(geometry).toMatchObject({
+			moreInBounds: true, sharedOverflowClass: true, scrollBesideMore: true,
+			labelsHidden: true, historyHidden: true, zoomHidden: true,
+		});
+		await more.click();
+		const items = (await run.page.locator(".menu-item").allTextContents()).map((text) => text.trim());
+		await run.page.keyboard.press("Escape");
+		return { ...geometry, items };
+	};
+	try {
+		await createAndOpen(run, "toolbar-narrow.pdf", Array.from(pdf));
+		await expect(run.page.locator(".hpp-pdf-toolbar")).toBeVisible();
+		const pdfNarrow = await measureNarrow(320);
+		await createAndOpen(run, "toolbar-narrow.html", html);
+		await expect(run.page.locator(".hpp-frame[data-commons-searchable='html']")).toBeVisible();
+		const htmlNarrow = await measureNarrow(320);
+
+		expect(pdfNarrow.moreIcon).toBe(htmlNarrow.moreIcon);
+		expect(["circle-ellipsis", "menu"]).toContain(pdfNarrow.moreIcon);
+		const sharedOnly = (items: string[]) => items.filter((title) => sharedTitles.includes(title));
+		expect(sharedOnly(pdfNarrow.items)).toEqual(sharedOnly(htmlNarrow.items));
+		for (const title of sharedTitles) {
+			expect(pdfNarrow.items).toContain(title);
+			expect(htmlNarrow.items).toContain(title);
+		}
 		expect(run.errors).toEqual([]);
 	} finally {
 		await run.close();

@@ -37,7 +37,7 @@ export function createAnnotationSidebar(container: HTMLElement, onError: (error:
 	element.createEl("h2", { text: "Annotations and backlinks" });
 	const filter = element.createEl("input", {
 		cls: "hpp-annotation-filter",
-		attr: { type: "search", placeholder: "Filter annotations", "aria-label": "Filter annotations and backlinks" },
+		attr: { type: "search", placeholder: "Filter", "aria-label": "Filter annotations and backlinks" },
 	});
 	const results = element.createDiv({ cls: "hpp-annotation-results" });
 	let annotations: AnnotationSidebarItem[] = [];
@@ -51,7 +51,7 @@ export function createAnnotationSidebar(container: HTMLElement, onError: (error:
 		const matches = (item: AnnotationSidebarItem): boolean =>
 			`${item.label} ${item.detail} ${item.color ?? ""} ${item.orphan ? "orphan" : ""}`.toLocaleLowerCase().includes(query);
 		let count = 0;
-		for (const [heading, items] of [["Annotations", annotations], ["Backlinks", backlinks]] as const) {
+		for (const [heading, items] of [["Backlinks", backlinks], ["Annotations", annotations]] as const) {
 			const filtered = items.filter(matches).sort((a, b) =>
 				Number(!!a.orphan) - Number(!!b.orphan) ||
 				(a.position ?? Infinity) - (b.position ?? Infinity));
@@ -75,7 +75,7 @@ export function createAnnotationSidebar(container: HTMLElement, onError: (error:
 				});
 				button.disabled = !item.jump;
 				button.createSpan({ cls: "hpp-annotation-label", text: item.label });
-				button.createSpan({ cls: "hpp-annotation-detail", text: item.detail });
+				button.createSpan({ cls: "hpp-annotation-detail", text: item.detail, attr: { title: item.detail } });
 				if (item.orphan) button.createSpan({ cls: "hpp-annotation-orphan", text: "Orphan" });
 				if (item.jump) button.addEventListener("click", item.jump);
 				if (item.dragLink) {
@@ -95,7 +95,7 @@ export function createAnnotationSidebar(container: HTMLElement, onError: (error:
 				if (action) {
 					const button = row.createEl("button", {
 						cls: "hpp-annotation-source",
-						text: item.dismiss ? "Dismiss" : "Open source",
+						text: item.dismiss ? "Dismiss" : "Open",
 						attr: { type: "button", "aria-label": `${item.dismiss ? "Dismiss orphan" : "Open source"}: ${item.detail}` },
 					});
 					button.addEventListener("click", () => {

@@ -55,6 +55,27 @@ test("HTML and PDF annotations/backlinks panes list annotations and whole-file b
 		await expect(pdfSidebar).toHaveAttribute("aria-label", "Annotations and backlinks");
 		await expect(pdfSidebar.getByRole("heading", { name: "Annotations", exact: true })).toBeVisible();
 		await expect(pdfSidebar.getByRole("heading", { name: "Backlinks", exact: true })).toBeVisible();
+		const sidebarLayout = await pdfSidebar.evaluate((element) => {
+			const headings = Array.from(element.querySelectorAll("h3")).map((heading) => heading.textContent?.trim());
+			const jump = getComputedStyle(element.querySelector(".hpp-annotation-jump")!);
+			const source = getComputedStyle(element.querySelector(".hpp-annotation-source")!);
+			return {
+				headings,
+				jumpBackground: jump.backgroundColor,
+				jumpBorder: jump.borderTopWidth,
+				jumpPadding: jump.paddingTop,
+				sourcePadding: parseFloat(source.paddingTop),
+				sourceFont: parseFloat(source.fontSize),
+				rowHeight: element.querySelector(".hpp-annotation-row")!.getBoundingClientRect().height,
+			};
+		});
+		expect(sidebarLayout.headings.slice(0, 2)).toEqual(["Backlinks", "Annotations"]);
+		expect(sidebarLayout.jumpBackground).toBe("rgba(0, 0, 0, 0)");
+		expect(sidebarLayout.jumpBorder).toBe("0px");
+		expect(sidebarLayout.jumpPadding).toBe("0px");
+		expect(sidebarLayout.sourcePadding).toBeLessThan(2);
+		expect(sidebarLayout.sourceFont).toBeLessThan(16);
+		expect(sidebarLayout.rowHeight).toBeLessThan(120);
 		await expect.poll(async () => pdfSidebar.innerText()).toContain("HIGHLIGHTED LINE");
 		const annotationRow = pdfSidebar.locator(".hpp-annotation-row", { hasText: "HIGHLIGHTED LINE" });
 		await expect(annotationRow).toContainText("Page 1");
@@ -113,9 +134,25 @@ test("HTML and PDF annotations/backlinks panes list annotations and whole-file b
 		await expect(htmlSidebar).toBeVisible();
 		await expect(htmlSidebar.getByRole("heading", { name: "Backlinks", exact: true })).toBeVisible();
 		const plainRow = htmlSidebar.locator(".hpp-annotation-row", { hasText: HTML_NOTE });
-		await expect(plainRow).toContainText("HTML page ref");
+		await 		expect(plainRow).toContainText("HTML page ref");
 		await expect(plainRow).toHaveClass(/hpp-annotation-row-plain/);
 		await expect(plainRow.locator(".hpp-annotation-color")).toHaveCount(0);
+		const htmlCompact = await htmlSidebar.evaluate((element) => {
+			const jump = getComputedStyle(element.querySelector(".hpp-annotation-jump")!);
+			const source = getComputedStyle(element.querySelector(".hpp-annotation-source")!);
+			return {
+				jumpBackground: jump.backgroundColor,
+				jumpBorder: jump.borderTopWidth,
+				jumpPadding: jump.paddingTop,
+				sourceFont: parseFloat(source.fontSize),
+			};
+		});
+		expect(htmlCompact).toMatchObject({
+			jumpBackground: sidebarLayout.jumpBackground,
+			jumpBorder: sidebarLayout.jumpBorder,
+			jumpPadding: sidebarLayout.jumpPadding,
+			sourceFont: sidebarLayout.sourceFont,
+		});
 		await plainRow.locator(".hpp-annotation-source").click();
 		await expect.poll(() => run.page.evaluate(() => (window as any).app.workspace.activeLeaf.view?.file?.path)).toBe(HTML_NOTE);
 

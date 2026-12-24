@@ -3451,13 +3451,14 @@ export class HtmlPlusPlusView extends EditableFileView {
 		const note = tools?.querySelector("[data-action='note']");
 		if (!tools || !note) throw new Error("The snapshot annotation toolbar is unavailable.");
 		const button = createToolbarButton(tools, {
-			label: "Select a rectangle to output its embed link", icon: "crop", text: "Area",
+			label: "Select a rectangle to output its embed link", icon: "crop", text: "Area", textClass: "hpp-tool-label",
 			className: "hpp-tool-cell hpp-area-tool", dataAction: "area",
 			action: () => this.setAreaCaptureMode(!this.areaCaptureEnabled),
 		});
 		button.setAttribute("aria-pressed", "false");
 		note.after(button);
 		this.areaToolButton = button;
+		toolbar.fit();
 	}
 
 	private setAreaCaptureMode(enabled: boolean): void {
