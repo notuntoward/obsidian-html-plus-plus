@@ -118,7 +118,20 @@ export interface MarkdownReferenceSource {
 }
 
 export const BACKLINK_PREVIEW_SOURCE = "html-plus-plus";
-const hoveredReferences = new WeakMap<WorkspaceLeaf, string>();
+interface HoveredReference {
+	key: string;
+	popover: HoverPopover | null;
+	pendingTimer?: () => void;
+}
+const hoveredReferences = new WeakMap<WorkspaceLeaf, HoveredReference>();
+const PENDING_HOVER_REFERENCE_MS = 2500;
+
+function clearHoveredReference(leaf: WorkspaceLeaf, reference?: HoveredReference): void {
+	const current = hoveredReferences.get(leaf);
+	if (!current || (reference && current !== reference)) return;
+	current.pendingTimer?.();
+	hoveredReferences.delete(leaf);
+}
 
 async function renderFullBacklinkPreview(app: App, popover: HoverPopover, content: HTMLElement, note: TFile, source: MarkdownReferenceSource): Promise<void> {
 	const viewport = content.querySelector<HTMLElement>(":scope > .markdown-embed-content");
@@ -139,7 +152,7 @@ export function previewMarkdownBacklink(
 	app: App, leaf: WorkspaceLeaf, event: PointerEvent, source: MarkdownReferenceSource | undefined, sourcePath: string,
 ): void {
 	if (!source || (!event.ctrlKey && !event.metaKey)) {
-		hoveredReferences.delete(leaf);
+		clearHoveredReference(leaf);
 		return;
 	}
 	const target = event.target as Node | null;
@@ -147,8 +160,22 @@ export function previewMarkdownBacklink(
 	const targetEl = target as HTMLElement;
 	const targetDoc = targetEl.ownerDocument;
 	const key = `${sourcePath}\n${source.sourcePath}\n${source.reference.position.start.offset}`;
-	if (hoveredReferences.get(leaf) === key) return;
-	hoveredReferences.set(leaf, key);
+	const previous = hoveredReferences.get(leaf);
+	if (previous?.key === key) {
+		if (!previous.popover || previous.popover.hoverEl.isConnected) return;
+		clearHoveredReference(leaf, previous);
+	} else {
+		previous?.pendingTimer?.();
+	}
+	const reference: HoveredReference = { key, popover: null };
+	hoveredReferences.set(leaf, reference);
+	const win = targetDoc.defaultView;
+	if (win) {
+		reference.pendingTimer = setTimeoutIn(win, () => {
+			reference.pendingTimer = undefined;
+			if (hoveredReferences.get(leaf) === reference && !reference.popover) hoveredReferences.delete(leaf);
+		}, PENDING_HOVER_REFERENCE_MS);
+	}
 	const note = app.vault.getAbstractFileByPath(source.sourcePath);
 	if (!(note instanceof TFile)) {
 		new Notice("HTML++ could not find the backlink's source note.");
@@ -161,7 +188,18 @@ export function previewMarkdownBacklink(
 		get hoverPopover() { return leaf.hoverPopover; },
 		set hoverPopover(popover) {
 			leaf.hoverPopover = popover;
-			if (!popover) return;
+			if (!popover) {
+				clearHoveredReference(leaf, reference);
+				return;
+			}
+			reference.pendingTimer?.();
+			reference.pendingTimer = undefined;
+			reference.popover = popover;
+			popover.register(() => {
+				if (reference.popover !== popover) return;
+				reference.popover = null;
+				clearHoveredReference(leaf, reference);
+			});
 			const content = popover.hoverEl.querySelector<HTMLElement>(":scope > div");
 			if (!content) {
 				new Notice("HTML++ could not label the backlink preview.");
@@ -187,6 +225,8 @@ export function previewMarkdownBacklink(
 					new Notice("HTML++ could not dismiss the backlink preview.");
 					return;
 				}
+				reference.popover = null;
+				clearHoveredReference(leaf, reference);
 				keydown.preventDefault();
 				keydown.stopPropagation();
 			};

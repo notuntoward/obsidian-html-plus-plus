@@ -19,7 +19,7 @@ test("Ctrl-hovering an HTML backlink keeps its fill and opens the marked Markdow
 			await leaf.openFile(file);
 			app.workspace.setActiveLeaf(leaf, { focus: true });
 		});
-		const frame = page.frameLocator(".workspace-leaf.mod-active iframe:not(.hpp-frame-pending)");
+		const frame = page.frameLocator(".workspace-leaf.mod-active iframe.hpp-frame:not(.hpp-frame-pending)");
 		const highlight = frame.locator('[data-singlefile-highlight-id="1"]').first();
 		await expect(highlight).toBeVisible();
 		await expect(frame.locator(".commons-linked-mark").first()).toBeAttached();

@@ -1,5 +1,11 @@
 # HTML++ handoff
 
+## 2026-12-24 - Linked-highlight preview no longer sticks after Escape
+
+- Fixed the PDF-only "preview no longer pops up" regression: `previewMarkdownBacklink` kept the last hovered reference key in a leaf-level WeakMap after Escape/dismissal. In HTML, leaving the frame cleared it (which hid the bug); in PDF the pointer stayed inside the same highlight with Ctrl held, so every later hover returned early with no popover. The shared dedupe now stores the originating popover and clears when the popover hides/unloads or Escape dismisses it; a pending reference also expires after 2.5s so a declined hover can retry.
+- Added `tests/obsidian-app/backlink-hover-parity.spec.ts` so the same dismiss/re-hover flow runs for both HTML and PDF linked highlights and requires identical results. It failed pre-fix on the PDF re-hover assertion (HTML passed) and passes with the fix. Updated `hover-preview.spec.ts`'s iframe selector to exclude the new `.hpp-html-thumbnail-clone` iframe so the existing HTML backlink hover test runs again.
+- Validation: HTML++ full build passed (40 files / 443 tests; lint, community-review lint, typecheck, README tests, bundle); full browser suite 211/211 passed; targeted Obsidian specs `backlink-hover-parity` (1/1), `hover-preview` (3/4; pre-existing `ordinary HTML links reuse the existing snapshot tab` still fails), `pdf-annotation-link` (3/3) passed. Final `main.js` SHA-256 `ca593b7b0c4a05c1da7f7b97382971f13ee127351c01446906f071c474c88aa9`, rebuilt after the fix; the parity and preview app tests ran against this built artifact. Changes remain uncommitted on `commons-adoption`; the user still needs to reload HTML++ in Obsidian.
+
 ## 2026-12-24 - Compact backlinks/annotations pane and always-visible toolbar overflow
 
 - Put Backlinks before Annotations in `annotation-sidebar.ts` and made the pane compact: reduced padding/gaps and interface font sizes, clamped labels to two lines, made the detail path single-line ellipsized (full path retained in its title), replaced the default button bubbles with transparent rows using strong `.hpp-annotation-sidebar button.hpp-annotation-jump/source` resets, and shrank the source action to a small inline `Open`/`Dismiss` link. Browser and Obsidian tests assert order, computed compact styles, wrapping, and the synthetic Obsidian button bubble reset.
