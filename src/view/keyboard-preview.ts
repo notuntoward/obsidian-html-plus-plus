@@ -4,10 +4,11 @@ import {
 	parseLinktext,
 	type App,
 	type Plugin,
+	type WorkspaceLeaf,
 } from "obsidian";
 import { parseAnnotationSubpath } from "commons/links";
-import { registerPdfFeatureOwner } from "commons/pdf";
-import { addPreviewHeader, htmlPreviewControlsFor, openPreviewTarget } from "./hover-preview";
+import { pdfBacklinkOccurrenceForElement, registerPdfFeatureOwner } from "commons/pdf";
+import { addPreviewHeader, htmlPreviewControlsFor, openMarkdownReferencePeekPreview, openPreviewTarget, type MarkdownReferenceSource } from "./hover-preview";
 import {
 	activeSourceView,
 	createPdfPeekProvider,
@@ -21,7 +22,9 @@ import {
 } from "commons/keyboard-peek";
 
 const ANNOTATION_PRIORITY = -10;
+const REVERSE_BACKLINK_PRIORITY = -5;
 const MARKDOWN_FALLBACK_PRIORITY = 10;
+const HTML_VIEW_TYPE = "html-plus-plus";
 
 type LinkKind = "annotation" | "markdown";
 
@@ -133,6 +136,80 @@ function openPeek(context: KeyboardPeekContext, kind: LinkKind, target: Keyboard
 	return session;
 }
 
+type ReverseTarget = {
+	key: string;
+	leaf: WorkspaceLeaf;
+	source: MarkdownReferenceSource;
+	sourcePath: string;
+	anchor: HTMLElement;
+};
+
+interface HtmlBacklinkView {
+	file?: TFile | null;
+	markdownReferenceForElement?: (element: Element | null) => { source: MarkdownReferenceSource; anchor: HTMLElement } | null;
+}
+
+function htmlReverseTarget(context: KeyboardPeekContext): ReverseTarget | null {
+	const active = context.window.document.activeElement;
+	if (!active) return null;
+	for (const leaf of context.app.workspace.getLeavesOfType(HTML_VIEW_TYPE)) {
+		const view = leaf.view as unknown as HtmlBacklinkView;
+		if (typeof view.markdownReferenceForElement !== "function") continue;
+		const found = view.markdownReferenceForElement(active);
+		if (!found) continue;
+		const sourcePath = view.file?.path ?? "";
+		const { source, anchor } = found;
+		return {
+			key: `html-backlink:${sourcePath}:${source.sourcePath}:${source.reference.position.start.offset}:${source.occurrence}:${source.matchCount}`,
+			leaf, source, sourcePath, anchor,
+		};
+	}
+	return null;
+}
+
+function pdfReverseTarget(context: KeyboardPeekContext): ReverseTarget | null {
+	const active = context.window.document.activeElement;
+	if (!active) return null;
+	const element = active.closest<HTMLElement>(".commons-pdf-backlink-highlight");
+	const occurrence = pdfBacklinkOccurrenceForElement(element);
+	if (!element || !occurrence) return null;
+	let leaf: WorkspaceLeaf | null = null;
+	context.app.workspace.iterateAllLeaves((candidate) => {
+		if (!leaf && candidate.view.getViewType() === "pdf" && candidate.view.containerEl.contains(element)) leaf = candidate;
+	});
+	if (!leaf) return null;
+	const source: MarkdownReferenceSource = {
+		sourcePath: occurrence.sourcePath,
+		reference: occurrence.reference,
+		occurrence: occurrence.occurrence,
+		matchCount: occurrence.matchCount,
+	};
+	return {
+		key: `pdf-backlink:${occurrence.targetPath}:${source.sourcePath}:${source.reference.position.start.offset}:${source.occurrence}:${source.matchCount}`,
+		leaf, source, sourcePath: occurrence.targetPath, anchor: element,
+	};
+}
+
+function createReverseProvider(kind: "html" | "pdf", priority: number) {
+	const resolve = kind === "html" ? htmlReverseTarget : pdfReverseTarget;
+	return {
+		priority,
+		findTarget(context: KeyboardPeekContext): KeyboardPeekTarget | null {
+			const found = resolve(context);
+			return found ? { key: found.key, data: {} } : null;
+		},
+		revalidate(target: KeyboardPeekTarget, context: KeyboardPeekContext): boolean {
+			const found = resolve(context);
+			return !!found && found.key === target.key;
+		},
+		open(target: KeyboardPeekTarget, context: KeyboardPeekContext): KeyboardPeekSession | null {
+			const found = resolve(context);
+			if (!found || found.key !== target.key) return null;
+			return openMarkdownReferencePeekPreview(context.app, found.leaf, found.source, found.sourcePath, found.anchor);
+		},
+	};
+}
+
 function createProvider(kind: LinkKind, priority: number) {
 	return {
 		priority,
@@ -149,6 +226,8 @@ function createProvider(kind: LinkKind, priority: number) {
 export function registerKeyboardPreview(plugin: Plugin & { settings: { readablePreviewZoom: boolean } }): void {
 	const app = plugin.app;
 	const annotation = registerKeyboardPeekProvider(app, createProvider("annotation", ANNOTATION_PRIORITY));
+	const htmlReverse = registerKeyboardPeekProvider(app, createReverseProvider("html", REVERSE_BACKLINK_PRIORITY));
+	const pdfReverse = registerKeyboardPeekProvider(app, createReverseProvider("pdf", REVERSE_BACKLINK_PRIORITY));
 	const markdown = registerKeyboardPeekProvider(app, createProvider("markdown", MARKDOWN_FALLBACK_PRIORITY));
 	plugin.register(registerPdfFeatureOwner(app, "keyboard", 10, () => {
 		const pdf = registerKeyboardPeekProvider(app, createPdfPeekProvider({
@@ -158,6 +237,8 @@ export function registerKeyboardPreview(plugin: Plugin & { settings: { readableP
 	}));
 	plugin.register(() => {
 		annotation.unregister();
+		htmlReverse.unregister();
+		pdfReverse.unregister();
 		markdown.unregister();
 	});
 }

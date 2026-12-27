@@ -159,6 +159,53 @@ async function pdfLeaves(page: Page): Promise<number> {
 	return page.evaluate(() => (window as any).app.workspace.getLeavesOfType("pdf").length);
 }
 
+/**
+ * Emulates Obsidian's window-capture Mod+Enter hotkey handler using the
+ * manager's current baked bindings. The disposable harness runs on a hidden
+ * desktop where Obsidian's own hotkey handler does not fire, so a stale
+ * preview that leaves editor:open-link-in-new-leaf baked would silently pass.
+ */
+async function installModEnterHotkeyGate(page: Page): Promise<void> {
+	await page.evaluate(() => {
+		const app = (window as any).app;
+		const state = ((window as any).__modEnterGate = { hits: [] as string[] });
+		const gate = (event: KeyboardEvent) => {
+			if (event.key !== "Enter" || !event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.repeat) return;
+			const manager = app.hotkeyManager;
+			for (let i = 0; i < manager.bakedHotkeys.length; i++) {
+				const hotkey = manager.bakedHotkeys[i];
+				if (hotkey?.key !== "Enter") continue;
+				const modifiers = String(hotkey.modifiers ?? "").split(",").map((value: string) => value.trim().toLowerCase());
+				if (modifiers.length !== 1 || !["ctrl", "control", "mod"].includes(modifiers[0])) continue;
+				if (manager.bakedIds[i] !== "editor:open-link-in-new-leaf") continue;
+				state.hits.push("editor:open-link-in-new-leaf");
+				event.preventDefault();
+				event.stopPropagation();
+				return;
+			}
+		};
+		window.addEventListener("keydown", gate, true);
+	});
+}
+
+function modEnterHotkeyBaked(page: Page): Promise<boolean> {
+	return page.evaluate(() => {
+		const manager = (window as any).app.hotkeyManager;
+		for (let i = 0; i < manager.bakedHotkeys.length; i++) {
+			const hotkey = manager.bakedHotkeys[i];
+			if (hotkey?.key !== "Enter") continue;
+			const modifiers = String(hotkey.modifiers ?? "").split(",").map((value: string) => value.trim().toLowerCase());
+			if (modifiers.length !== 1 || !["ctrl", "control", "mod"].includes(modifiers[0])) continue;
+			if (manager.bakedIds[i] === "editor:open-link-in-new-leaf") return true;
+		}
+		return false;
+	});
+}
+
+function modEnterHotkeyHits(page: Page): Promise<string[]> {
+	return page.evaluate(() => [...((window as any).__modEnterGate?.hits ?? [])]);
+}
+
 test("HTML++ supplies a PDF keyboard preview when Steady Links is absent", async () => {
 	const run = await launchObsidian();
 	const page = run.page;
@@ -323,6 +370,53 @@ test("HTML++ alone enhances reading-view PDF hover", async () => {
 		await expect(page.locator(".popover.hover-popover.commons-peek-pinned")).toHaveCount(1);
 		await page.keyboard.press("Escape");
 		if (run.errors.length) throw new Error("Page errors: " + run.errors.join("\n"));
+	} finally {
+		await page.keyboard.up("Control").catch(() => undefined);
+		await run.close();
+	}
+});
+
+test("live-preview Ctrl+hover suppresses Obsidian's Mod+Enter hotkey and pins the shared preview", async () => {
+	const run = await launchObsidian({ steadyLinksRepo: STEADY_LINKS_REPO });
+	const page = run.page;
+	const note = "LiveHoverHotkey.md";
+	try {
+		await seedPdf(page);
+		await seedNote(page, note, "# hover\n\n[[sample.pdf#page=2&selection=2,0,2,46|Selected phrase]]\n", "source");
+		await placeCaret(page, note, "# hover");
+		await parkMouse(page);
+		await installModEnterHotkeyGate(page);
+		const leavesBefore = await pdfLeaves(page);
+		const link = page.locator(".workspace-leaf.mod-active .cm-content .cm-hmd-internal-link").first();
+		await expect(link).toBeVisible({ timeout: 10000 });
+		const box = (await link.boundingBox())!;
+		await page.mouse.move(10, 10);
+		await page.keyboard.down("Control");
+		await page.mouse.move(box.x + 4, box.y + box.height / 2);
+		const popover = page.locator(".popover.hover-popover[data-commons-pdf-preview]");
+		await expect(popover).toHaveCount(1, { timeout: 12000 });
+		await expect(popover.locator(".commons-preview-path")).toHaveCount(1, { timeout: 12000 });
+
+		expect(await modEnterHotkeyBaked(page), "Ctrl+hover creates the hover session, which suppresses Obsidian's Mod+Enter hotkey").toBe(false);
+		await page.keyboard.press("Enter");
+		await expect(popover).toHaveClass(/commons-peek-pinned/);
+		await expect(popover.locator(".commons-preview-path .commons-peek-hint")).toBeVisible();
+		expect(await modEnterHotkeyHits(page)).toEqual([]);
+
+		const pageWidth = () => page.evaluate(() => Math.round(document.querySelector(".popover.hover-popover .page[data-page-number]")?.getBoundingClientRect().width ?? 0));
+		const widthBefore = await pageWidth();
+		await page.keyboard.press("=");
+		await expect.poll(pageWidth, { timeout: 5000 }).toBeGreaterThan(widthBefore);
+		const scrollBefore = (await measure(page)).scrollTop ?? 0;
+		await page.keyboard.press("n");
+		await expect.poll(async () => (await measure(page)).scrollTop ?? 0, { timeout: 5000 }).toBeGreaterThan(scrollBefore);
+
+		await page.keyboard.press("Escape");
+		await expect(page.locator(".popover.hover-popover")).toHaveCount(0);
+		await page.keyboard.up("Control");
+		expect(await pdfLeaves(page)).toBe(leavesBefore);
+		const errors = previewErrors(run.errors);
+		if (errors.length) throw new Error("Page errors: " + errors.join("\n"));
 	} finally {
 		await page.keyboard.up("Control").catch(() => undefined);
 		await run.close();
@@ -514,7 +608,7 @@ test("rectangle link: the default keyboard peek shows one unified preview that o
 		const trace = await hoverTrace(page);
 		console.log("hover trace:", JSON.stringify(trace));
 		expect(trace, "one hover-link from the keyboard peek").toHaveLength(1);
-		expect(trace[0]).toMatchObject({ source: "preview", inEditor: true, parentType: "markdown", sameWindow: true });
+		expect(trace[0]).toMatchObject({ source: "keyboard-peek", inEditor: true, parentType: "markdown", sameWindow: true });
 		expect(trace[0].linktext, "the hover asks for the page, so the native viewer renders").not.toContain("rect=");
 		expect(trace[0].linktext).toContain("page=2");
 		const errors = previewErrors(run.errors);
@@ -600,8 +694,8 @@ test("annotation link: the reading-view mouse hover gets the same unified chrome
 		const trace = await hoverTrace(page);
 		console.log("hover trace:", JSON.stringify(trace));
 		expect(trace.length).toBeGreaterThan(0);
-		// Obsidian's page preview and the keyboard peek both report source
-		// "preview"; the producer is told apart by the hovered element.
+		// Keyboard-peek synthetic hovers use their own source label; the mouse
+		// hover comes from the rendered link rather than the editor caret.
 		expect(trace[0].targetTag, "the mouse hover comes from the rendered link, not the editor caret").toMatch(/^a\./);
 		expect(trace[0].inEditor).toBe(false);
 		expect(trace[0].linktext).toContain("annotation=");

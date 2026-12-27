@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { launchObsidian, type ObsidianRun } from "./harness";
 import { selectionPdf } from "./fixtures/build-synthetic-pdf";
+import { verifyReferencePreviewZoom } from "./reference-preview";
 
 const STEADY_LINKS_REPO = "C:/Users/scott/repos/obsidian-steady-links";
 const PDF_NOTE = "Saved backlink.md";
@@ -51,10 +52,11 @@ async function openHtmlBacklink(run: ObsidianRun): Promise<{ x: number; y: numbe
 async function exerciseBacklinkPreview(page: Page, point: { x: number; y: number }, noteName: string) {
 	const preview = page.locator(".hover-popover .hpp-backlink-preview");
 	await page.mouse.move(point.x - 10, point.y);
+	await page.mouse.move(point.x, point.y);
+	await page.waitForTimeout(100);
 	await page.keyboard.down("Control");
 	try {
-		await page.mouse.move(point.x, point.y);
-		await expect(preview, "first Ctrl hover opens the Markdown reference preview").toBeVisible({ timeout: 8000 });
+		await expect(preview, "holding Ctrl while resting over the highlight opens the Markdown reference preview").toBeVisible({ timeout: 8000 });
 		await expect(preview.locator(".commons-preview-path")).toContainText(noteName);
 		await page.keyboard.press("Escape");
 		await expect(preview, "Escape dismisses the backlink preview").toBeHidden();
@@ -69,9 +71,17 @@ async function exerciseBacklinkPreview(page: Page, point: { x: number; y: number
 		await page.keyboard.down("Control");
 		await page.mouse.move(point.x + 8, point.y + 1);
 		await expect(preview, "a fresh Ctrl hover on the same highlight reopens the preview").toBeVisible({ timeout: 2000 });
+		await page.keyboard.press("Control+Enter");
+		const popover = page.locator(".hover-popover:has(.hpp-backlink-preview)");
+		await expect(popover, "Ctrl+Enter pins the hover preview like a keyboard peek").toHaveClass(/commons-peek-pinned/);
+		await expect(popover.locator(".commons-peek-hint")).toBeVisible();
+		await expect(popover.locator(".commons-preview-path .commons-peek-hint")).toHaveCount(1);
+		await page.keyboard.up("Control");
+		await expect(preview, "a pinned hover preview stays after Ctrl is released").toBeVisible();
+		const zoom = await verifyReferencePreviewZoom(page, popover);
 		await page.keyboard.press("Escape");
 		await expect(preview).toBeHidden();
-		return { opened: true, dismissed: true, reopenedSameModifier: true, reopenedFresh: true };
+		return { opened: true, rested: true, dismissed: true, reopenedSameModifier: true, reopenedFresh: true, pinned: true, zoom };
 	} finally {
 		await page.keyboard.up("Control").catch(() => undefined);
 	}
@@ -90,6 +100,6 @@ test("PDF and HTML linked-highlight previews behave identically after dismissal"
 			await run.close();
 		}
 	}
-	expect(results.html).toEqual({ opened: true, dismissed: true, reopenedSameModifier: true, reopenedFresh: true });
+	expect(results.html).toEqual({ opened: true, rested: true, dismissed: true, reopenedSameModifier: true, reopenedFresh: true, pinned: true, zoom: { zoomed: true, visible: true, aligned: true, reflowed: true, singleOutline: true } });
 	expect(results.pdf).toEqual(results.html);
 });

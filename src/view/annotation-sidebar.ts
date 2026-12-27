@@ -3,6 +3,8 @@ import { getHighlightColor, type HighlightColorName } from "commons/color";
 export interface AnnotationSidebarItem {
 	label: string;
 	detail: string;
+	/** Optional backing value (for example a Markdown reference source) used by keyboard peek. */
+	value?: unknown;
 	color?: HighlightColorName;
 	position?: number | null;
 	orphan?: boolean;
@@ -11,6 +13,14 @@ export interface AnnotationSidebarItem {
 	openSource?: () => void;
 	dismiss?: () => void;
 	dragLink?: () => string;
+}
+
+const sidebarItemValues = new WeakMap<Element, unknown>();
+
+/** The backing value supplied for the sidebar row containing `element`, if any. */
+export function annotationSidebarItemValue(element: Element | null | undefined): unknown {
+	const row = element?.closest?.(".hpp-annotation-row");
+	return row ? sidebarItemValues.get(row) : undefined;
 }
 
 export interface AnnotationSidebar {
@@ -61,6 +71,7 @@ export function createAnnotationSidebar(container: HTMLElement, onError: (error:
 			section.createEl("h3", { text: heading });
 			for (const item of filtered) {
 				const row = section.createDiv({ cls: item.color ? "hpp-annotation-row" : "hpp-annotation-row hpp-annotation-row-plain" });
+				if (item.value !== undefined) sidebarItemValues.set(row, item.value);
 				const theme = element.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
 				if (item.color) {
 					row.style.setProperty("--hpp-annotation-color", getHighlightColor(item.color, theme));

@@ -3,15 +3,18 @@ import { MarkdownRenderer, MarkdownView, Menu, Notice, TFile, parseLinktext, typ
 import { editorViewOf } from "commons/editor";
 import { flashEditorLine, LINE_FLASH_DEFAULT_PROFILE } from "commons/flash";
 import { parseAnnotationSubpath } from "commons/links";
-import { hideNativeHoverPopover, minReadablePreviewPx, noteXHeightRatio, type PreviewControls } from "commons/keyboard-peek";
+import { createHoverPopoverSession, hideNativeHoverPopover, minReadablePreviewPx, noteXHeightRatio, openNativeHoverPreview, type KeepAlivePopover, type PreviewControls, type PreviewSession } from "commons/keyboard-peek";
 import { requestFrameIn, setTimeoutIn } from "commons/windows";
 import { openFileInLeaf, openPreviewFile } from "commons/workspace";
 import { createDocumentTextIndex } from "./document-text";
 import { resolveSubpathRange } from "./navigation";
 import { createHtmlPreviewController, type HtmlPreviewController } from "./preview-zoom";
+import { clampSnapshotZoom } from "./snapshot-zoom";
 import { createSandboxedDocumentHtml } from "./sandbox";
 
 interface HoverLinkEvent {
+	event?: MouseEvent;
+	source?: string;
 	linktext: string;
 	sourcePath: string;
 	targetEl: HTMLElement;
@@ -121,6 +124,7 @@ export const BACKLINK_PREVIEW_SOURCE = "html-plus-plus";
 interface HoveredReference {
 	key: string;
 	popover: HoverPopover | null;
+	session: PreviewSession | null;
 	pendingTimer?: () => void;
 }
 const hoveredReferences = new WeakMap<WorkspaceLeaf, HoveredReference>();
@@ -129,11 +133,13 @@ const PENDING_HOVER_REFERENCE_MS = 2500;
 function clearHoveredReference(leaf: WorkspaceLeaf, reference?: HoveredReference): void {
 	const current = hoveredReferences.get(leaf);
 	if (!current || (reference && current !== reference)) return;
+	if (current.session?.pinned) return;
 	current.pendingTimer?.();
 	hoveredReferences.delete(leaf);
+	current.session?.close();
 }
 
-async function renderFullBacklinkPreview(app: App, popover: HoverPopover, content: HTMLElement, note: TFile, source: MarkdownReferenceSource): Promise<void> {
+async function renderFullBacklinkPreview(app: App, popover: HoverPopover, content: HTMLElement, note: TFile, source: MarkdownReferenceSource, afterReplace?: () => void): Promise<void> {
 	const viewport = content.querySelector<HTMLElement>(":scope > .markdown-embed-content");
 	if (!viewport) throw new Error("The Markdown preview has no content viewport.");
 	const text = await app.vault.cachedRead(note);
@@ -144,98 +150,186 @@ async function renderFullBacklinkPreview(app: App, popover: HoverPopover, conten
 	await MarkdownRenderer.render(app, text, body, note.path, popover);
 	if (!content.isConnected) return;
 	viewport.replaceChildren(body);
+	afterReplace?.();
 	markMarkdownReference(content, source.reference, source.occurrence, source.matchCount, false,
 		() => new Notice("HTML++ could not locate the source link in the backlink preview."));
+}
+
+function markdownReferenceView(content: HTMLElement | null): HTMLElement | null {
+	return content?.querySelector<HTMLElement>(".hpp-backlink-full-note")
+		?? content?.querySelector<HTMLElement>(".markdown-embed-content .markdown-preview-view")
+		?? content?.querySelector<HTMLElement>(".markdown-preview-view")
+		?? null;
+}
+
+interface MarkdownReferencePreviewOptions {
+	app: App;
+	leaf: WorkspaceLeaf;
+	source: MarkdownReferenceSource;
+	sourcePath: string;
+	anchorEl: HTMLElement;
+	trigger: "hover" | "peek";
+	event?: MouseEvent;
+	preferredWindow?: Window | null;
+	onClosed?: () => void;
+	onPopoverShown?: (popover: HoverPopover) => void;
+}
+
+function openMarkdownReferencePreview(options: MarkdownReferencePreviewOptions): PreviewSession | null {
+	const { app, leaf, source, sourcePath, anchorEl, trigger, event, preferredWindow, onClosed, onPopoverShown } = options;
+	const note = app.vault.getAbstractFileByPath(source.sourcePath);
+	if (!(note instanceof TFile)) {
+		if (trigger === "hover") new Notice("HTML++ could not find the backlink's source note.");
+		return null;
+	}
+	const popoverWin = leaf.view.containerEl.ownerDocument.defaultView ?? anchorEl.ownerDocument.defaultView;
+	if (!popoverWin) return null;
+	let popover: HoverPopover | null = null;
+	let session: PreviewSession | null = null;
+	let previewContent: HTMLElement | null = null;
+	let zoomPercent = 100;
+	const applyMarkdownZoom = (): void => {
+		const root = markdownReferenceView(previewContent);
+		if (!root) return;
+		if (zoomPercent === 100) {
+			root.style.removeProperty("zoom");
+		} else {
+			root.style.zoom = `${zoomPercent / 100}`;
+		}
+		if (previewContent?.querySelector(".hpp-reference-marker")) {
+			markMarkdownReference(previewContent, source.reference, source.occurrence, source.matchCount, false);
+		}
+	};
+	const markdownControls: PreviewControls = {
+		zoom(action) {
+			const next = action === "reset" ? 100 : zoomPercent * (action === "in" ? 1.15 : 1 / 1.15);
+			zoomPercent = clampSnapshotZoom(next);
+			applyMarkdownZoom();
+			return { percent: Math.round(zoomPercent) };
+		},
+	};
+	const preparePopover = (next: HoverPopover): void => {
+		if (popover === next) return;
+		popover = next;
+		next.register?.(() => {
+			if (popover === next) popover = null;
+			if (session && !session.closed) session.close();
+		});
+		const content = next.hoverEl.querySelector<HTMLElement>(":scope > div");
+		if (!content) {
+			new Notice("HTML++ could not label the backlink preview.");
+			return;
+		}
+		previewContent = content;
+		content.classList.add("hpp-backlink-preview");
+		onPopoverShown?.(next);
+		const doc = content.ownerDocument;
+		const win = doc.defaultView;
+		addPreviewHeader(content, source.sourcePath, () =>
+			openMarkdownReference(app, note, source.reference, source.occurrence, source.matchCount, win), source.reference);
+		if (win) next.register(requestFrameIn(win, () => {
+			if (!next.hoverEl.isConnected || session?.closed || popover !== next) return;
+			markMarkdownReference(content, source.reference, source.occurrence, source.matchCount, false, () => {
+				void renderFullBacklinkPreview(app, next, content, note, source, applyMarkdownZoom).catch((error: unknown) => {
+					new Notice("HTML++ could not render the backlink preview: " + String(error));
+				});
+			});
+		}));
+	};
+	const parent: HoverParent = {
+		get hoverPopover() { return leaf.hoverPopover; },
+		set hoverPopover(next) {
+			leaf.hoverPopover = next;
+			if (!next) {
+				popover = null;
+				if (session && !session.closed) session.close();
+				return;
+			}
+			preparePopover(next);
+		},
+	};
+	session = openNativeHoverPreview({
+		app,
+		hoverParent: parent,
+		getPopover: () => {
+			if (popover?.hoverEl.isConnected) return popover;
+			return leaf.hoverPopover?.hoverEl?.isConnected ? leaf.hoverPopover : null;
+		},
+		win: popoverWin,
+		owner: popoverWin,
+		sourcePath,
+		linktext: note.path,
+		targetEl: anchorEl,
+		...(event ? { event } : {}),
+		source: trigger === "peek" ? "keyboard-peek" : BACKLINK_PREVIEW_SOURCE,
+		trigger,
+		openTarget: (newLeaf) => openMarkdownReference(app, note, source.reference, source.occurrence, source.matchCount,
+			preferredWindow ?? popoverWin, { newLeaf }),
+		controls: () => markdownControls,
+		onPopover: preparePopover,
+		onClose: onClosed,
+	});
+	return session;
+}
+
+/** Open the keyboard-peek preview for a Markdown source line referenced by an HTML or PDF highlight. */
+export function openMarkdownReferencePeekPreview(
+	app: App, leaf: WorkspaceLeaf, source: MarkdownReferenceSource, sourcePath: string, anchorEl: HTMLElement,
+): PreviewSession | null {
+	const previous = hoveredReferences.get(leaf);
+	if (previous) {
+		previous.pendingTimer?.();
+		hoveredReferences.delete(leaf);
+		previous.session?.close();
+	}
+	return openMarkdownReferencePreview({ app, leaf, source, sourcePath, anchorEl, trigger: "peek" });
 }
 
 export function previewMarkdownBacklink(
 	app: App, leaf: WorkspaceLeaf, event: PointerEvent, source: MarkdownReferenceSource | undefined, sourcePath: string,
 ): void {
-	if (!source || (!event.ctrlKey && !event.metaKey)) {
-		clearHoveredReference(leaf);
-		return;
-	}
+	if (!source || (!event.ctrlKey && !event.metaKey)) return;
 	const target = event.target as Node | null;
 	if (target?.nodeType !== 1 || !target.ownerDocument?.defaultView) return;
 	const targetEl = target as HTMLElement;
 	const targetDoc = targetEl.ownerDocument;
-	const key = `${sourcePath}\n${source.sourcePath}\n${source.reference.position.start.offset}`;
+	const key = `${sourcePath}\n${source.sourcePath}\n${source.reference.position.start.offset}\n${source.occurrence}`;
 	const previous = hoveredReferences.get(leaf);
-	if (previous?.key === key) {
-		if (!previous.popover || previous.popover.hoverEl.isConnected) return;
-		clearHoveredReference(leaf, previous);
-	} else {
-		previous?.pendingTimer?.();
-	}
-	const reference: HoveredReference = { key, popover: null };
+	if (previous?.session?.pinned) return;
+	if (previous?.key === key && previous.session && !previous.session.closed
+		&& !(previous.popover && !previous.popover.hoverEl.isConnected)) return;
+	if (previous) clearHoveredReference(leaf, previous);
+	const reference: HoveredReference = { key, popover: null, session: null };
 	hoveredReferences.set(leaf, reference);
 	const win = targetDoc.defaultView;
 	if (win) {
 		reference.pendingTimer = setTimeoutIn(win, () => {
 			reference.pendingTimer = undefined;
-			if (hoveredReferences.get(leaf) === reference && !reference.popover) hoveredReferences.delete(leaf);
+			if (hoveredReferences.get(leaf) === reference && !reference.popover) {
+				hoveredReferences.delete(leaf);
+				reference.session?.close();
+			}
 		}, PENDING_HOVER_REFERENCE_MS);
 	}
-	const note = app.vault.getAbstractFileByPath(source.sourcePath);
-	if (!(note instanceof TFile)) {
-		new Notice("HTML++ could not find the backlink's source note.");
-		return;
-	}
-	if (!event.doc) Object.defineProperty(event, "doc", { value: targetDoc });
-	if (!targetEl.doc) Object.defineProperty(targetEl, "doc", { value: targetDoc });
-	if (!targetEl.win) Object.defineProperty(targetEl, "win", { value: targetDoc.defaultView });
-	const parent: HoverParent = {
-		get hoverPopover() { return leaf.hoverPopover; },
-		set hoverPopover(popover) {
-			leaf.hoverPopover = popover;
-			if (!popover) {
-				clearHoveredReference(leaf, reference);
-				return;
-			}
+	const session = openMarkdownReferencePreview({
+		app, leaf, source, sourcePath, anchorEl: targetEl, trigger: "hover", event,
+		preferredWindow: win,
+		onPopoverShown: (popup) => {
+			reference.popover = popup;
 			reference.pendingTimer?.();
 			reference.pendingTimer = undefined;
-			reference.popover = popover;
-			popover.register(() => {
-				if (reference.popover !== popover) return;
-				reference.popover = null;
-				clearHoveredReference(leaf, reference);
-			});
-			const content = popover.hoverEl.querySelector<HTMLElement>(":scope > div");
-			if (!content) {
-				new Notice("HTML++ could not label the backlink preview.");
-				return;
-			}
-			content.classList.add("hpp-backlink-preview");
-			const doc = content.ownerDocument;
-			const win = doc.defaultView;
-			addPreviewHeader(content, source.sourcePath, () =>
-				openMarkdownReference(app, note, source.reference, source.occurrence, source.matchCount, win), source.reference);
-			if (win) popover.register(requestFrameIn(win, () => {
-				if (parent.hoverPopover === popover) {
-					markMarkdownReference(content, source.reference, source.occurrence, source.matchCount, false, () => {
-						void renderFullBacklinkPreview(app, popover, content, note, source).catch((error: unknown) => {
-							new Notice("HTML++ could not render the backlink preview: " + String(error));
-						});
-					});
-				}
-			}));
-			const escape = (keydown: KeyboardEvent): void => {
-				if (keydown.key !== "Escape" || parent.hoverPopover !== popover || !popover.hoverEl.isConnected) return;
-				if (!hideNativeHoverPopover(popover)) {
-					new Notice("HTML++ could not dismiss the backlink preview.");
-					return;
-				}
-				reference.popover = null;
-				clearHoveredReference(leaf, reference);
-				keydown.preventDefault();
-				keydown.stopPropagation();
-			};
-			popover.registerDomEvent(doc, "keydown", escape, true);
-			if (targetDoc !== doc) popover.registerDomEvent(targetDoc, "keydown", escape, true);
 		},
-	};
-	app.workspace.trigger("hover-link", { event, source: BACKLINK_PREVIEW_SOURCE, hoverParent: parent,
-		targetEl, linktext: note.path, sourcePath });
+		onClosed: () => {
+			reference.pendingTimer?.();
+			reference.pendingTimer = undefined;
+			if (hoveredReferences.get(leaf) === reference) hoveredReferences.delete(leaf);
+		},
+	});
+	if (!session) {
+		hoveredReferences.delete(leaf);
+		return;
+	}
+	reference.session = session;
 }
 
 export function markdownReferenceLabel(source: MarkdownReferenceSource): string {
@@ -266,9 +360,10 @@ export function openOrChooseMarkdownReference<T extends MarkdownReferenceSource>
 	showMenu(menu);
 }
 
-export async function openMarkdownReference(app: App, file: TFile, reference: LinkCache, occurrence: number, matchCount: number, preferredWindow: Window | null): Promise<void> {
+export async function openMarkdownReference(app: App, file: TFile, reference: LinkCache, occurrence: number, matchCount: number, preferredWindow: Window | null, options: { newLeaf?: boolean } = {}): Promise<void> {
 	await openFileInLeaf(app, file, {
 		preferredWindow,
+		...(options.newLeaf ? { reuseExisting: false } : {}),
 		onReady: (leaf, editor) => {
 			if (!(leaf.view instanceof MarkdownView)) {
 				new Notice("HTML++ could not locate the Markdown reference.");
@@ -342,6 +437,43 @@ export function htmlPreviewControlsFor(root: HTMLElement): PreviewControls | nul
 	return { zoom: (action) => controller.zoom(action) };
 }
 
+function createHtmlHoverPreviewSession(
+	app: App, popover: HoverPopover, file: TFile, subpath: string, sourceLeaf: WorkspaceLeaf | null, onClose?: () => void,
+): PreviewSession {
+	const win = popover.hoverEl.ownerDocument.defaultView;
+	if (!win) throw new Error("The snapshot preview has no window.");
+	const handle = {
+		getElement: () => (popover.hoverEl.isConnected ? popover.hoverEl : null),
+		hide: () => {
+			try {
+				(popover as KeepAlivePopover).setIsFocused?.(false);
+			} catch {
+				// The popover may already be gone.
+			}
+			hideNativeHoverPopover(popover);
+		},
+	};
+	return createHoverPopoverSession({
+		app,
+		owner: win,
+		popover: handle,
+		trigger: "hover",
+		surface: (root) => root.querySelector<HTMLElement>("iframe.hpp-html-preview-frame") ?? undefined,
+		controls: (root) => ({
+			zoom: (action) => htmlPreviewControlsFor(root)?.zoom?.(action) ?? null,
+		}),
+		openTarget: (newLeaf) => openPreviewTarget(app, file, subpath, win, { newLeaf, sourceLeaf }),
+		keepAlive: () => {
+			try {
+				(popover as KeepAlivePopover).setIsFocused?.(true);
+			} catch {
+				// Pinning still works when the host popover has no focus hook.
+			}
+		},
+		onClose,
+	});
+}
+
 export async function renderHtmlHoverPreview(
 	app: App,
 	parent: HoverParent,
@@ -350,12 +482,14 @@ export async function renderHtmlHoverPreview(
 	subpath: string,
 	autoReadable: boolean,
 	reveal: () => void,
+	options: { sourceLeaf?: WorkspaceLeaf | null; onFailed?: () => void } = {},
 ): Promise<void> {
 	let source: string;
 	try {
 		source = await app.vault.cachedRead(file);
 	} catch (error) {
 		reveal();
+		options.onFailed?.();
 		new Notice("HTML++ could not read the snapshot preview: " + String(error));
 		return;
 	}
@@ -364,6 +498,7 @@ export async function renderHtmlHoverPreview(
 	const win = popover.hoverEl.ownerDocument.defaultView as PreviewWindow | null;
 	if (!content || !win?.DOMParser) {
 		reveal();
+		options.onFailed?.();
 		new Notice("HTML++ could not prepare the snapshot preview.");
 		return;
 	}
@@ -373,6 +508,7 @@ export async function renderHtmlHoverPreview(
 	}, undefined, { snapshotPreview: true });
 	if (html === null) {
 		reveal();
+		options.onFailed?.();
 		new Notice("HTML++ cannot preview self-extracting SingleFile archives.");
 		return;
 	}
@@ -380,7 +516,7 @@ export async function renderHtmlHoverPreview(
 	content.empty();
 	content.removeClass("mod-generic");
 	content.addClass("hpp-html-preview");
-	addPreviewHeader(content, file.path, () => openPreviewTarget(app, file, subpath, win));
+	addPreviewHeader(content, file.path, () => openPreviewTarget(app, file, subpath, win, { sourceLeaf: options.sourceLeaf ?? null }));
 	const frame = content.createEl("iframe", {
 		cls: "hpp-html-preview-frame",
 		attr: { title: `Snapshot preview: ${file.basename}`, sandbox: "allow-same-origin" },
@@ -392,6 +528,7 @@ export async function renderHtmlHoverPreview(
 		const target = resolveSubpathRange(createDocumentTextIndex(doc.body), subpath, doc.body);
 		if (!target) {
 			reveal();
+			options.onFailed?.();
 			new Notice("HTML++ could not find the linked target in the snapshot preview.");
 			return;
 		}
@@ -427,6 +564,7 @@ export function registerHtmlHoverPreviews(plugin: Plugin): void {
 		const parent = event.hoverParent;
 		const win = target.ownerDocument.defaultView as PreviewWindow | null;
 		if (!win?.MutationObserver) return;
+		const isPeek = event.source === "keyboard-peek" || event.event?.isTrusted === false;
 		pending.get(target)?.();
 		const previous = parent.hoverPopover;
 		let cancelTimer: () => void = () => {};
@@ -443,13 +581,36 @@ export function registerHtmlHoverPreviews(plugin: Plugin): void {
 			const root = popover.hoverEl;
 			root.classList.add("hpp-preview-waiting");
 			let cancelReveal = () => {};
+			const sourceLeaf = (parent as Partial<MarkdownView>).leaf ?? null;
+			let hoverSession: PreviewSession | null = null;
+			let hoverObserver: MutationObserver | null = null;
+			if (!isPeek) {
+				const owner = root.ownerDocument.defaultView;
+				hoverObserver = owner?.MutationObserver
+					? new owner.MutationObserver(() => {
+						if (!root.isConnected) hoverSession?.close();
+					})
+					: null;
+				try {
+					hoverSession = createHtmlHoverPreviewSession(plugin.app, popover, file, parsed.subpath, sourceLeaf,
+						() => hoverObserver?.disconnect());
+				} catch (error) {
+					hoverObserver?.disconnect();
+					console.error("HTML++ could not open the snapshot preview session", error);
+				}
+				if (hoverObserver && owner) hoverObserver.observe(owner.document.body, { childList: true, subtree: true });
+			}
 			const reveal = (): void => {
 				cancelReveal();
 				root.classList.remove("hpp-preview-waiting");
 			};
 			cancelReveal = setTimeoutIn(win, reveal, 2500);
-			void renderHtmlHoverPreview(plugin.app, parent, popover, file, parsed.subpath, (plugin as Plugin & { settings?: { readablePreviewZoom?: boolean } }).settings?.readablePreviewZoom !== false, reveal).catch((error: unknown) => {
+			void renderHtmlHoverPreview(plugin.app, parent, popover, file, parsed.subpath, (plugin as Plugin & { settings?: { readablePreviewZoom?: boolean } }).settings?.readablePreviewZoom !== false, reveal, {
+				sourceLeaf,
+				onFailed: hoverSession ? () => hoverSession?.close() : undefined,
+			}).catch((error: unknown) => {
 				reveal();
+				hoverSession?.close();
 				console.error("HTML++ could not render the snapshot preview", error);
 			});
 		});

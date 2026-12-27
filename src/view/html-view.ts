@@ -20,17 +20,19 @@ import {
 import {
 	buildAnnotationSubpath,
 	collectLinkOccurrences,
+	installModifierHoverActivation,
 	parseAnnotationSubpath,
 	resolveLinkedHighlightInteraction,
 } from "commons/links";
 import { relativeDirection, type Direction } from "commons/geometry";
 import { createOutlineActiveTracker, createOutlinePanel, createOutlineSidebarController, type OutlineActiveTracker, type OutlineNode, type OutlinePanel, type OutlineSidebarController } from "commons/outline";
+import { registerKeyboardPeekWindow } from "commons/keyboard-peek";
 import { createTextQuoteSelector, resolveTextQuoteSelector } from "commons/text-anchor";
 import { ownerWindow, readClipboardIn, setTimeoutIn, writeClipboardIn, writeClipboardItemsIn } from "commons/windows";
 import { focusLeafAndWindow, isLeafAttached } from "commons/workspace";
 import { extractInfobarData } from "single-file-core/core/infobar.js";
 import { dismissAnnotationOrphan, reconcileAnnotationSelectors, type AnnotationSelectorRecord } from "./annotation-selector-recovery";
-import { createAnnotationSidebar, isAnnotationSidebarVisible, setAnnotationSidebarVisible, type AnnotationSidebar, type AnnotationSidebarItem } from "./annotation-sidebar";
+import { annotationSidebarItemValue, createAnnotationSidebar, isAnnotationSidebarVisible, setAnnotationSidebarVisible, type AnnotationSidebar, type AnnotationSidebarItem } from "./annotation-sidebar";
 import {
 	createToolbarButton,
 	getHighlightSlotLabel,
@@ -103,7 +105,7 @@ import {
 	relatedNoteAnchor,
 	spatialNoteAnchor,
 } from "./element-target";
-import { markdownReferenceLabel, openMarkdownReferenceSource, openOrChooseMarkdownReference, previewMarkdownBacklink } from "./hover-preview";
+import { markdownReferenceLabel, openMarkdownReferenceSource, openOrChooseMarkdownReference, previewMarkdownBacklink, type MarkdownReferenceSource } from "./hover-preview";
 import {
 	createNativeFindBar,
 	SnapshotFind,
@@ -1015,6 +1017,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 			doc.defaultView?.addEventListener("resize", onResize);
 			const frameWin = doc.defaultView;
 			const stopHold = frameWin ? this.plugin.trackLinkedMarkPeek?.(frameWin) ?? null : null;
+			const peekWindow = frameWin ? registerKeyboardPeekWindow(this.app, frameWin) : null;
 			this.highlightDocuments.add(doc);
 			this.frameCleanups.push(() => {
 				doc.removeEventListener("click", onClick, true);
@@ -1023,6 +1026,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 				doc.removeEventListener("keydown", onKeydown, true);
 				doc.defaultView?.removeEventListener("resize", onResize);
 				stopHold?.();
+				peekWindow?.unregister();
 				this.highlightDocuments.delete(doc);
 			});
 		}
@@ -4636,6 +4640,13 @@ export class HtmlPlusPlusView extends EditableFileView {
 		doc.addEventListener("scroll", onCleanupScroll, true);
 		doc.addEventListener("dragover", onDragOver);
 		doc.addEventListener("drop", onDrop);
+		const stopModifierHover = installModifierHoverActivation(doc, (event) => {
+			if (!this.toolbarState.cleanupMode) this.handleHover(event);
+		}, {
+			accept: (event) => event.target instanceof doc.defaultView!.Element,
+			targetAt: (x, y) => doc.elementFromPoint?.(x, y) ?? null,
+		});
+		this.frameCleanups.push(stopModifierHover);
 		this.frameCleanups.push(installSnapshotGestures(
 			doc, win,
 			() => this.toolbarState.zoomPercent,
@@ -5007,6 +5018,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 					position: index.offsetAt(highlight.range.startContainer, highlight.range.startOffset),
 					jump: () => note ? this.revealNativeNote(note) : this.scrollAndFlash(highlight.range, highlight.color),
 					openSource: () => this.openBacklink(highlight),
+					value: highlight,
 					dragLink: () => this.renderAnnotationLink(highlight.subpath, label, highlight.color, note?.id ?? ""),
 				};
 			}),
@@ -5017,6 +5029,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 				jump: () => this.scrollSnapshotToTop(),
 				jumpTitle: "Show the top of this snapshot",
 				openSource: () => this.openFileBacklink(backlink),
+				value: backlink,
 			})),
 		];
 		sidebar.render(annotations, backlinks, this.selectorError);
@@ -5049,6 +5062,28 @@ export class HtmlPlusPlusView extends EditableFileView {
 			this.toolbarState.linkedMarksShown = shown;
 			this.toolbar?.update(!!this.notePlacement);
 		}
+	}
+
+	/** Resolve a focused snapshot highlight or sidebar backlink row to its Markdown source reference. */
+	markdownReferenceForElement(element: Element | null): { source: MarkdownReferenceSource; anchor: HTMLElement } | null {
+		if (!element?.isConnected) return null;
+		const row = element.closest<HTMLElement>(".hpp-annotation-row");
+		if (row && this.contentEl.contains(row)) {
+			const value = annotationSidebarItemValue(row);
+			if (value && typeof value === "object" &&
+				typeof (value as { sourcePath?: unknown }).sourcePath === "string" &&
+				typeof (value as { reference?: unknown }).reference === "object" && (value as { reference?: unknown }).reference) {
+				return { source: value as MarkdownReferenceSource, anchor: row };
+			}
+		}
+		const highlight = element.closest<HTMLElement>(".single-file-highlight[data-singlefile-highlight-id]");
+		const doc = this.frame?.contentDocument;
+		if (highlight && doc && highlight.ownerDocument === doc) {
+			const id = highlight.dataset.singlefileHighlightId;
+			const source = id ? this.backlinksForHighlight(highlight, id)[0] : undefined;
+			if (source) return { source, anchor: highlight };
+		}
+		return null;
 	}
 
 	private openBacklink(highlight: HoverHighlight): void {
