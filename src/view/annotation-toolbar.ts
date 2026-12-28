@@ -144,7 +144,11 @@ export function createToolbarScroll(element: HTMLElement): HTMLDivElement {
 }
 
 export function toolbarOverflowIcon(): IconName {
-	return typeof getIcon === "function" && getIcon("circle-ellipsis") ? "circle-ellipsis" : "menu";
+	const has = (icon: IconName): boolean => typeof getIcon === "function" && !!getIcon(icon);
+	// Obsidian's horizontal toolbar overflow convention is horizontal dots without a circle.
+	return has("more-horizontal") ? "more-horizontal"
+		: has("ellipsis") ? "ellipsis"
+			: has("more-vertical") ? "more-vertical" : "menu";
 }
 
 export function createToolbarFit(

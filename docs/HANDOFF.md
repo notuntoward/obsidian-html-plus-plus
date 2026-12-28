@@ -1,5 +1,11 @@
 # HTML++ handoff
 
+## 2026-12-28 - Link, mark, preview and edit PDF drawings and text boxes
+
+- Extended PDF annotation actions with drawings, text boxes and other annotation types: geometric ink grouping into explicit `strokes=` links, one linked corner mark per drawing, stroke-only hit testing, drawing/text-box/generic toolbars, persistent/Shift stroke picking, inline FreeText editing, group deletion and grouped annotation sidebar rows, all reusing the shared commons geometry, preview/flash and direct-edit APIs.
+- Fixed Main visual regressions found during testing: the selected-region overlay now appends inside the contained `body` so it shares Obsidian's popover stacking context and stays below hover previews (Playwright regression confirmed failing before the fix and passing after), and the toolbar overflow uses Obsidian's borderless horizontal `more-horizontal` dots instead of circled `circle-ellipsis`.
+- Validation: `node scripts/inventory.mjs check all` passed all 14 projects; HTML++ full build passed lint, community review, typecheck, README tests, 43 files / 454 tests and bundle; the toolbar overflow icon unit test and selection-region layering Playwright test pass. Rebuilt `main.js` SHA-256 `557b799a1d67ccb8b212ccba22736aae3badc35f6ddebe1a1cc4d30ffa8b3f9e` (fingerprints include `more-horizontal` and `Select strokes`). Reload HTML++ in Obsidian to pick up the changes.
+
 ## 2026-12-24 - Linked-highlight preview no longer sticks after Escape
 
 - Fixed the PDF-only "preview no longer pops up" regression: `previewMarkdownBacklink` kept the last hovered reference key in a leaf-level WeakMap after Escape/dismissal. In HTML, leaving the frame cleared it (which hid the bug); in PDF the pointer stayed inside the same highlight with Ctrl held, so every later hover returned early with no popover. The shared dedupe now stores the originating popover and clears when the popover hides/unloads or Escape dismisses it; a pending reference also expires after 2.5s so a declined hover can retry.

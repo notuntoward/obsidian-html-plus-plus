@@ -9,7 +9,7 @@ import { MockNotice } from "commons/testing/obsidian-mock";
 import HtmlPlusPlusPlugin from "../src/main";
 import * as crypto from "node:crypto";
 import * as path from "node:path";
-import { offerPdfRecovery, listPdfRecoveryCandidates, recoverPdfCandidate, offerPdfDirectEditSaveAs, pdfHistoryAvailable, readPdfAnnotationForDelete, readPdfAnnotationForEdit, readPdfLoadedRevision, restorePdfDirectEdit, stagedSavePdfDirectEdit, type PdfDirectEditMutation } from "../src/pdf-direct-edit";
+import { offerPdfRecovery, listPdfRecoveryCandidates, recoverPdfCandidate, offerPdfDirectEditSaveAs, pdfHistoryAvailable, readPdfAnnotationForDelete, readPdfAnnotationForEdit, readPdfAnnotationForFreeTextEdit, readPdfLoadedRevision, restorePdfDirectEdit, stagedSavePdfDirectEdit, type PdfDirectEditMutation } from "../src/pdf-direct-edit";
 
 vi.mock("commons/pdf/direct-edit", () => ({
 	preflightPdfDirectEdit: vi.fn(async () => ({ ok: true })),
@@ -20,6 +20,9 @@ vi.mock("commons/pdf/direct-edit", () => ({
 	recolorPdfHighlight: vi.fn(async (before: Uint8Array) => Uint8Array.from([...before, ...new TextEncoder().encode("-recolor")])),
 	editPdfAnnotationContents: async (before: Uint8Array, _id: string, contents: string) =>
 		Uint8Array.from([...before, ...new TextEncoder().encode(`|${contents}`)]),
+	editPdfFreeText: vi.fn(async (before: Uint8Array, _id: string, contents: string) =>
+		Uint8Array.from([...before, ...new TextEncoder().encode(`|ft:${contents}`)])),
+	readPdfFreeTextInfo: vi.fn(async (_bytes: Uint8Array, id: string) => ({ id, contents: "Box text", rect: [10, 20, 40, 80], fontSize: 6, color: [0, 0, 0] })),
 }));
 
 const fixtures: string[] = [];
@@ -678,6 +681,30 @@ describe("PDF staged history", () => {
 		expect(edit.contents).toBe("generation three");
 		expect(await readPdfAnnotationForDelete(app, win, file, document, 1, "2R3")).toEqual({ expectedHash: edit.expectedHash });
 		await expect(readPdfAnnotationForDelete(app, win, file, document, 1, "2R3R")).rejects.toThrow("reference");
+	});
+
+	it("writes a drawing group deletion as one incremental mutation", async () => {
+		const { fullPath, file, app, win } = await fixture();
+		const expectedHash = crypto.createHash("sha256").update("original").digest("hex");
+		vi.mocked(writer.deletePdfAnnotation).mockClear();
+		const result = await stagedSavePdfDirectEdit(app, win, file, { kind: "delete-group", ids: ["1R", "2R"], expectedHash });
+		expect(result.kind).toBe("saved");
+		expect(writer.deletePdfAnnotation).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(writer.deletePdfAnnotation).mock.calls[0]?.[1]).toEqual(["1R", "2R"]);
+		expect(await readFile(fullPath, "utf8")).toBe("original-delete");
+	});
+
+	it("saves text box edits through the FreeText writer and reads their DA/DS metadata", async () => {
+		const { fullPath, file, app, win } = await fixture();
+		const document = { getData: async () => new TextEncoder().encode("original") };
+		const expectedHash = crypto.createHash("sha256").update("original").digest("hex");
+		const info = await readPdfAnnotationForFreeTextEdit(app, win, file, document, 1, "2079R");
+		expect(info).toMatchObject({ contents: "Box text", fontSize: 6, rect: [10, 20, 40, 80], expectedHash });
+		vi.mocked(writer.editPdfFreeText).mockClear();
+		const result = await stagedSavePdfDirectEdit(app, win, file, { kind: "free-text", id: "2079R", contents: "Edited", expectedHash: info.expectedHash });
+		expect(result.kind).toBe("saved");
+		expect(writer.editPdfFreeText).toHaveBeenCalledWith(expect.any(Uint8Array), "2079R", "Edited");
+		expect(await readFile(fullPath, "utf8")).toBe("original|ft:Edited");
 	});
 
 	it("never overwrites a PDF changed after the edit", async () => {

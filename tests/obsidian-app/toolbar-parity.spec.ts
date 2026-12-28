@@ -139,7 +139,8 @@ test("HTML and PDF toolbars share the same right-side control group and overflow
 		expect(pdfState.hasMore).toBe(true);
 		expect(htmlState.hasMore).toBe(true);
 		expect(pdfState.moreIcon).toBe(htmlState.moreIcon);
-		expect(["circle-ellipsis", "menu"]).toContain(pdfState.moreIcon);
+		expect(["more-horizontal", "ellipsis", "menu"]).toContain(pdfState.moreIcon);
+		expect(pdfState.moreIcon).not.toBe("circle-ellipsis");
 		expect(pdfState.moreIcon).not.toBe("more-vertical");
 		for (const state of [pdfState, htmlState]) {
 			expect(state.moreItems).not.toContain("Thumbnails");
@@ -216,7 +217,8 @@ test("both toolbars keep the overflow menu available in narrow panes with matchi
 		const htmlNarrow = await measureNarrow(320);
 
 		expect(pdfNarrow.moreIcon).toBe(htmlNarrow.moreIcon);
-		expect(["circle-ellipsis", "menu"]).toContain(pdfNarrow.moreIcon);
+		expect(["more-horizontal", "ellipsis", "menu"]).toContain(pdfNarrow.moreIcon);
+		expect(pdfNarrow.moreIcon).not.toBe("circle-ellipsis");
 		const sharedOnly = (items: string[]) => items.filter((title) => sharedTitles.includes(title));
 		expect(sharedOnly(pdfNarrow.items)).toEqual(sharedOnly(htmlNarrow.items));
 		for (const title of sharedTitles) {

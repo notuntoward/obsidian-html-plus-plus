@@ -1,11 +1,12 @@
 import { FileSystemAdapter, FileView, Notice, Platform, type App, type TFile, type WorkspaceLeaf } from "obsidian";
-import { resolvePdfViewerForView, type PdfViewerHandle } from "commons/pdf";
+import { isDeletablePdfAnnotationSubtype, PDF_ANNOTATION_SUBTYPES, resolvePdfViewerForView, type PdfViewerHandle } from "commons/pdf";
 import { PdfEditHistory } from "./view/pdf-edit-history";
 import type {
 	PdfHighlightCreateOptions,
 	PdfSquareCreateOptions,
 	PdfNoteUpdate,
 	PdfTextNoteCreateOptions,
+	PdfFreeTextInfo,
 } from "commons/pdf/direct-edit";
 
 export type PdfDirectEditMutation =
@@ -16,7 +17,9 @@ export type PdfDirectEditMutation =
 	| { kind: "note-update"; id: string; update: PdfNoteUpdate; expectedHash: string }
 	| { kind: "note-delete"; id: string; expectedHash: string }
 	| { kind: "recolor"; id: string; color: [number, number, number]; expectedHash: string }
-	| { kind: "delete"; id: string; expectedHash: string };
+	| { kind: "delete"; id: string; expectedHash: string }
+	| { kind: "delete-group"; ids: string[]; expectedHash: string }
+	| { kind: "free-text"; id: string; contents: string; expectedHash: string };
 
 export type PdfDirectSaveResult =
 	| { kind: "saved"; id?: string }
@@ -95,6 +98,7 @@ export async function readPdfLoadedRevision(
 
 async function readPdfAnnotation(
 	app: App, win: Window, file: TFile, pdfDocument: PdfAnnotationDocument, page: number, id: string,
+	mode: "edit" | "delete" = "edit",
 ): Promise<{ annotation: { subtype?: unknown; contentsObj?: unknown }; expectedHash: string }> {
 	if (!/^\d+R(?:\d+)?$/.test(id)) throw new Error("This PDF annotation has no editable reference.");
 	const expectedHash = await readPdfLoadedRevision(app, win, file, pdfDocument);
@@ -102,7 +106,11 @@ async function readPdfAnnotation(
 	const annotation = annotations.find((item): item is { id: string; subtype?: unknown; contentsObj?: unknown } =>
 		!!item && typeof item === "object" && "id" in item && item.id === id);
 	if (!annotation) throw new Error("The PDF annotation no longer exists on this page.");
-	if (annotation.subtype !== "Text" && annotation.subtype !== "Highlight" && annotation.subtype !== "Square") {
+	if (mode === "delete") {
+		if (typeof annotation.subtype !== "string" || !isDeletablePdfAnnotationSubtype(annotation.subtype)) {
+			throw new Error("Deleting this PDF annotation is not supported.");
+		}
+	} else if (annotation.subtype !== "Text" && annotation.subtype !== "Highlight" && annotation.subtype !== "Square") {
 		throw new Error("Editing this PDF annotation is not supported.");
 	}
 	return { annotation, expectedHash };
@@ -110,11 +118,11 @@ async function readPdfAnnotation(
 
 export async function readPdfHighlightAppearance(
 	pdfDocument: Pick<PdfAnnotationDocument, "getPage">, page: number, id: string,
-): Promise<{ color: number[] | undefined; contents: string; subtype: "Highlight" | "Square"; rect?: [number, number, number, number] }> {
+): Promise<{ color: number[] | undefined; contents: string; subtype: string; rect?: [number, number, number, number] }> {
 	const annotations = await (await pdfDocument.getPage(page)).getAnnotations();
 	const annotation = annotations.find((item): item is { id: string; subtype?: unknown; color?: unknown; contentsObj?: unknown; rect?: unknown } =>
 		!!item && typeof item === "object" && "id" in item && item.id === id);
-	if (!annotation || (annotation.subtype !== "Highlight" && annotation.subtype !== "Square")) throw new Error("The PDF highlight no longer exists on this page.");
+	if (!annotation || typeof annotation.subtype !== "string" || !(PDF_ANNOTATION_SUBTYPES as readonly string[]).includes(annotation.subtype)) throw new Error("The PDF annotation no longer exists on this page.");
 	const rawRect = annotation.rect;
 	const rect = Array.isArray(rawRect) && rawRect.length === 4 && rawRect.every((value): value is number => typeof value === "number" && Number.isFinite(value))
 		? [rawRect[0], rawRect[1], rawRect[2], rawRect[3]] as [number, number, number, number] : undefined;
@@ -132,8 +140,22 @@ export async function readPdfHighlightAppearance(
 export async function readPdfAnnotationForDelete(
 	app: App, win: Window, file: TFile, pdfDocument: PdfAnnotationDocument, page: number, id: string,
 ): Promise<{ expectedHash: string }> {
-	const { expectedHash } = await readPdfAnnotation(app, win, file, pdfDocument, page, id);
+	const { expectedHash } = await readPdfAnnotation(app, win, file, pdfDocument, page, id, "delete");
 	return { expectedHash };
+}
+
+export async function readPdfAnnotationForFreeTextEdit(
+	app: App, win: Window, file: TFile, pdfDocument: PdfLoadedDocument, page: number, id: string,
+): Promise<PdfFreeTextInfo & { expectedHash: string }> {
+	if (!/^\d+R(?:\d+)?$/.test(id)) throw new Error("This PDF annotation has no editable reference.");
+	const expectedHash = await readPdfLoadedRevision(app, win, file, pdfDocument);
+	const modules = nativeModules(win);
+	const fullPath = localPdfPath(app, file);
+	if (!modules || !fullPath) throw new Error("Desktop PDF editing is unavailable.");
+	const bytes = new Uint8Array(await modules.fs.readFile(fullPath));
+	const writer = await import("commons/pdf/direct-edit");
+	const info = await writer.readPdfFreeTextInfo(bytes, id);
+	return { expectedHash, ...info };
 }
 
 export async function readPdfAnnotationForEdit(
@@ -402,6 +424,11 @@ async function savePdfDirectEdit(
 			mutated = await writer.deletePdfNote(original, mutation.id);
 		} else if (mutation.kind === "recolor") {
 			mutated = await writer.recolorPdfHighlight(original, mutation.id, mutation.color);
+		} else if (mutation.kind === "delete-group") {
+			if (!mutation.ids.length) throw new Error("No PDF drawing strokes were selected.");
+			mutated = await writer.deletePdfAnnotation(original, mutation.ids);
+		} else if (mutation.kind === "free-text") {
+			mutated = await writer.editPdfFreeText(original, mutation.id, mutation.contents);
 		} else {
 			mutated = await writer.deletePdfAnnotation(original, mutation.id);
 		}

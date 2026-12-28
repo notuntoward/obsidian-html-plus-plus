@@ -6,8 +6,16 @@ import { activePreset, CHOOSER_PRESETS, COPY_PRESETS, type CopyPresetSettings, t
 type Point = { x: number; y: number };
 type ShowMenu = (menu: Menu, position: Point) => void;
 
+export type HighlightActionKind = "area" | "drawing" | "textbox" | "annotation";
+
+export interface HighlightActionStrokePicker {
+	label: string;
+	pressed: boolean;
+	toggle(): void;
+}
+
 export interface HighlightActions {
-	kind?: "area";
+	kind?: HighlightActionKind;
 	color?: HighlightColorName;
 	label: (color: HighlightColorName) => string;
 	recolor: (color: HighlightColorName) => void;
@@ -19,6 +27,40 @@ export interface HighlightActions {
 	copyText(): void;
 	remove(): void;
 	addSelectionActions?(menu: Menu): void;
+	showColors?: boolean;
+	showNote?: boolean;
+	editText?: () => void;
+	strokePicker?: HighlightActionStrokePicker;
+}
+
+function copyLinkLabel(actions: HighlightActions): string {
+	switch (actions.kind) {
+		case "area": return "Copy area link";
+		case "drawing": return "Copy drawing link";
+		case "textbox": return "Copy text box link";
+		case "annotation": return "Copy annotation link";
+		default: return "Copy highlight link";
+	}
+}
+
+function deleteLabel(actions: HighlightActions): string {
+	switch (actions.kind) {
+		case "area": return "Delete area";
+		case "drawing": return "Delete drawing";
+		case "textbox": return "Delete text box";
+		case "annotation": return "Delete annotation";
+		default: return "Delete highlight";
+	}
+}
+
+function toolbarLabel(actions: HighlightActions): string {
+	switch (actions.kind) {
+		case "area": return "Area actions";
+		case "drawing": return "Drawing actions";
+		case "textbox": return "Text box actions";
+		case "annotation": return "Annotation actions";
+		default: return "Highlight actions";
+	}
 }
 
 export function showHighlightCopyMenu(settings: CopyPresetSettings, actions: HighlightActions, show: ShowMenu, position: Point): void {
@@ -50,20 +92,30 @@ export function addHighlightCategories(menu: Menu, doc: Document, color: Highlig
 
 export function showHighlightMenu(doc: Document, settings: CopyPresetSettings, actions: HighlightActions, show: ShowMenu, position: Point): void {
 	const menu = new Menu();
-	addHighlightCategories(menu, doc, actions.color, actions.label, actions.recolor);
-	menu.addSeparator();
-	menu.addItem((item) => item.setTitle(actions.noteLabel).setIcon("sticky-note").onClick(() => actions.note()));
-	if (actions.copyNote) menu.addItem((item) => item.setTitle("Copy note link").setIcon("link").onClick(() => actions.copyNote?.()));
+	if (actions.showColors !== false) {
+		addHighlightCategories(menu, doc, actions.color, actions.label, actions.recolor);
+		menu.addSeparator();
+	}
+	if (actions.editText) menu.addItem((item) => item.setTitle("Edit text").setIcon("pencil").onClick(() => actions.editText?.()));
+	if (actions.strokePicker) {
+		menu.addItem((item) => item.setTitle(actions.strokePicker?.label ?? "Select strokes")
+			.setIcon("pen-tool").setChecked(actions.strokePicker?.pressed ?? false)
+			.onClick(() => actions.strokePicker?.toggle()));
+	}
+	if (actions.showNote !== false) {
+		menu.addItem((item) => item.setTitle(actions.noteLabel).setIcon("sticky-note").onClick(() => actions.note()));
+		if (actions.copyNote) menu.addItem((item) => item.setTitle("Copy note link").setIcon("link").onClick(() => actions.copyNote?.()));
+	}
 	for (const note of actions.linkingNotes ?? []) {
 		menu.addItem((item) => item.setTitle(note.label).setIcon("file-symlink").onClick(() => note.open()));
 	}
-	menu.addSeparator();
-	menu.addItem((item) => item.setTitle(actions.kind === "area" ? "Copy area link" : "Copy highlight link").setIcon("link").onClick(() => actions.copy()));
+	if (actions.showNote !== false || actions.linkingNotes?.length || actions.editText || actions.strokePicker) menu.addSeparator();
+	menu.addItem((item) => item.setTitle(copyLinkLabel(actions)).setIcon("link").onClick(() => actions.copy()));
 	menu.addItem((item) => item.setTitle("Copy link as…").setIcon("copy").onClick(() => showHighlightCopyMenu(settings, actions, show, position)));
-	if (actions.kind !== "area") menu.addItem((item) => item.setTitle("Copy text").setIcon("clipboard-copy").onClick(() => actions.copyText()));
+	if (actions.kind === undefined) menu.addItem((item) => item.setTitle("Copy text").setIcon("clipboard-copy").onClick(() => actions.copyText()));
 	menu.addSeparator();
 	actions.addSelectionActions?.(menu);
-	menu.addItem((item) => item.setTitle(actions.kind === "area" ? "Delete area" : "Delete highlight").setIcon("trash-2").setWarning(true).onClick(() => actions.remove()));
+	menu.addItem((item) => item.setTitle(deleteLabel(actions)).setIcon("trash-2").setWarning(true).onClick(() => actions.remove()));
 	show(menu, position);
 }
 
@@ -72,23 +124,7 @@ export function showHighlightToolbar(toolbar: HTMLElement, host: HTMLElement, vi
 	toolbar.empty();
 	toolbar.addClass("hpp-saved-highlight-actions");
 	toolbar.setAttribute("role", "toolbar");
-	toolbar.setAttribute("aria-label", actions.kind === "area" ? "Area actions" : "Highlight actions");
-	const theme = toolbar.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
-	const colors = toolbar.createDiv({ cls: "hpp-annotation-action-group hpp-annotation-colors" });
-	for (const [index, color] of HIGHLIGHT_SLOT_ORDER.entries()) {
-		const current = color === actions.color;
-		const label = actions.label(color);
-		const change = `Change to ${label} (${index + 1})`;
-		const chip = createHighlightSwatch(colors, color, {
-			className: `hpp-annotation-color ${current ? "hpp-category-current" : "hpp-category-dot"}`,
-			theme, text: "", label: current ? `${label} category` : change, title: current ? label : change,
-			pressed: current, onClick: () => actions.recolor(color),
-		});
-		if (current) {
-			chip.createSpan({ cls: "hpp-category-label", text: label });
-			setIcon(chip.createSpan({ attr: { "aria-hidden": "true" } }), "check");
-		}
-	}
+	toolbar.setAttribute("aria-label", toolbarLabel(actions));
 	const separator = () => toolbar.createSpan({ cls: "hpp-popup-sep", attr: { "aria-hidden": "true" } });
 	const button = (parent: HTMLElement, label: string, icon: string, click: (button: HTMLButtonElement) => void, extra = "", text = false) => {
 		const el = parent.createEl("button", {
@@ -99,16 +135,44 @@ export function showHighlightToolbar(toolbar: HTMLElement, host: HTMLElement, vi
 		el.addEventListener("click", () => click(el));
 		return el;
 	};
-	separator();
+	if (actions.showColors !== false) {
+		const theme = toolbar.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
+		const colors = toolbar.createDiv({ cls: "hpp-annotation-action-group hpp-annotation-colors" });
+		for (const [index, color] of HIGHLIGHT_SLOT_ORDER.entries()) {
+			const current = color === actions.color;
+			const label = actions.label(color);
+			const change = `Change to ${label} (${index + 1})`;
+			const chip = createHighlightSwatch(colors, color, {
+				className: `hpp-annotation-color ${current ? "hpp-category-current" : "hpp-category-dot"}`,
+				theme, text: "", label: current ? `${label} category` : change, title: current ? label : change,
+				pressed: current, onClick: () => actions.recolor(color),
+			});
+			if (current) {
+				chip.createSpan({ cls: "hpp-category-label", text: label });
+				setIcon(chip.createSpan({ attr: { "aria-hidden": "true" } }), "check");
+			}
+		}
+		separator();
+	}
 	const split = toolbar.createDiv({ cls: "hpp-popup-split" });
-	button(split, actions.kind === "area" ? "Copy area link" : "Copy highlight link", "link", () => actions.copy(), "", true);
+	button(split, copyLinkLabel(actions), "link", () => actions.copy(), "", true);
 	button(split, "Copy link as", "chevron-down", (el) => {
 		const rect = el.getBoundingClientRect();
 		showHighlightCopyMenu(settings, actions, show, { x: rect.left, y: rect.bottom });
 	}, "hpp-popup-chevron").setAttribute("aria-haspopup", "menu");
-	button(toolbar, actions.noteLabel, "sticky-note", () => actions.note(), "", true);
+	if (actions.editText) {
+		button(toolbar, "Edit text", "pencil", () => actions.editText?.(), "hpp-annotation-edit-text", true);
+	}
+	if (actions.strokePicker) {
+		const picker = actions.strokePicker;
+		const control = button(toolbar, picker.label, "pen-tool", () => picker.toggle(), "hpp-annotation-stroke-count", true);
+		control.title = "Add or remove strokes from this drawing";
+		control.setAttribute("aria-pressed", String(picker.pressed));
+		control.classList.toggle("is-active", picker.pressed);
+	}
+	if (actions.showNote !== false) button(toolbar, actions.noteLabel, "sticky-note", () => actions.note(), "", true);
 	separator();
-	button(toolbar, actions.kind === "area" ? "Delete area" : "Delete highlight", "trash-2", () => actions.remove(), "hpp-annotation-delete");
+	button(toolbar, deleteLabel(actions), "trash-2", () => actions.remove(), "hpp-annotation-delete");
 	toolbar.show();
 	positionHighlightToolbar(toolbar, host, viewport, target);
 }

@@ -14,7 +14,7 @@ import {
 	type WorkspaceLeaf,
 } from "obsidian";
 import { forEachWindow, onEachDocument, ownerWindow, readClipboardIn, setTimeoutIn, writeClipboardIn } from "commons/windows";
-import { buildPdfNoteSubpath, buildPdfPageSubpath, buildPdfOutline, buildPdfRectSubpath, buildPdfSelectionSubpath, buildPdfViewSubpath, capturePdfAnnotationGeometry, capturePdfRectSubpath, capturePdfTextSelection, capturePdfViewPosition, flashPdfTarget, installPdfBacklinkHighlights, pdfNativeHighlightsAtPoint, installPdfRectEmbeds, isPdfView, installPdfSubpathNavigation, installReadingPdfPreview, isPdfPlusLoaded, parsePdfSubpath, PDF_NOTE_OPEN_EVENT, readPdfAnnotationText, readPdfOutlineLinkForElement, registerPdfFeatureOwner, registerPdfSharedFeature, resolvePdfViewerForView, revealPdfOutlinePage, scrollToPdfViewPosition, setPdfSidebarView, type PdfBacklinkOccurrence, type PdfOutlineBuildResult, type PdfOutlineLink, type PdfOutlineTarget, type PdfTextSelection, type PdfViewerHandle } from "commons/pdf";
+import { buildPdfAnnotationSubpath, buildPdfInkOutline, buildPdfNoteSubpath, buildPdfPageSubpath, buildPdfOutline, buildPdfRectSubpath, buildPdfSelectionSubpath, buildPdfViewSubpath, capturePdfAnnotationGeometry, capturePdfRectSubpath, capturePdfTextSelection, capturePdfViewPosition, flashPdfTarget, installPdfBacklinkHighlights, isHighlighterInk, pdfAnnotationKindForSection, pdfNativeHighlightsAtPoint, installPdfRectEmbeds, isPdfView, installPdfSubpathNavigation, installReadingPdfPreview, isPdfPlusLoaded, parsePdfSubpath, PDF_NOTE_OPEN_EVENT, queryPdfAnnotationSections, readPdfAnnotationText, readPdfOutlineLinkForElement, registerPdfFeatureOwner, registerPdfSharedFeature, resolvePdfInkGroup, resolvePdfViewerForView, revealPdfOutlinePage, scrollToPdfViewPosition, setPdfSidebarView, type PdfBacklinkOccurrence, type PdfOutlineBuildResult, type PdfOutlineLink, type PdfOutlineTarget, type PdfTextSelection, type PdfViewerHandle } from "commons/pdf";
 import { createOutlineActiveTracker, createOutlinePanel, createOutlineSidebarController, type OutlineActiveTracker, type OutlineNode, type OutlinePanel } from "commons/outline";
 import { HIGHLIGHT_PALETTE, getHighlightColor, type HighlightColorName } from "commons/color";
 import { focusLeafAndWindow, getActiveLeafInFocusedWindow, getRegisteredViewType, isLeafAttached, openFileInLeaf, registerHighlightLinkRouting, registerOpenLinkReuse } from "commons/workspace";
@@ -39,8 +39,9 @@ import { confirmPdfAnnotationDeletion, requestPdfNote } from "./view/pdf-note-mo
 import { PdfNotesController, pdfAnnotationColor, pdfColorName, type PdfNotesDocument, type PdfNotesHost, type PdfNotesViewer } from "./view/pdf-notes";
 import { createPdfAnnotationPane, type PdfAnnotationPane } from "./view/pdf-annotation-pane";
 import { BACKLINK_PREVIEW_SOURCE, markdownReferenceLabel, openMarkdownReferenceSource, openOrChooseMarkdownReference, previewMarkdownBacklink } from "./view/hover-preview";
-import { positionHighlightToolbar, showHighlightMenu, showHighlightToolbar, type HighlightActions } from "./view/highlight-actions";
-import { clearSelectedHighlightRegion, drawSelectedHighlightRegion } from "./view/highlight-region";
+import { positionHighlightToolbar, showHighlightMenu, showHighlightToolbar, type HighlightActionKind, type HighlightActions } from "./view/highlight-actions";
+import { clearSelectedHighlightRegion, drawSelectedHighlightRegion, type HighlightOutline } from "./view/highlight-region";
+import { editPdfFreeTextInline } from "./view/pdf-text-editor";
 import { buildLinkFormatMenu } from "./view/link-format-menu";
 import { resolveLinkedHighlightInteraction } from "commons/links";
 import { readPdfBacklinkSelectionText, type PdfHighlightActionTarget, type PdfTextBlock } from "commons/pdf";
@@ -62,7 +63,7 @@ import { AnnotationSuggest } from "./view/annotation-suggest";
 import { registerAnnotationEmbeds } from "./view/annotation-embed";
 import { isNoteHighlightFlash, targetHighlightColor, type NoteHighlightFlash } from "./view/navigation";
 import { NoteDraftRecoveryModal, readNoteDrafts, removeNoteDraft, type NoteDraft } from "./view/note-draft-recovery";
-import { offerPdfRecovery, offerPdfDirectEditSaveAs, pdfHistoryAvailable, readPdfAnnotationForDelete, readPdfAnnotationForEdit, readPdfHighlightAppearance, readPdfLoadedRevision, restorePdfDirectEdit, stagedSavePdfDirectEdit, type PdfDirectEditMutation } from "./pdf-direct-edit";
+import { offerPdfRecovery, offerPdfDirectEditSaveAs, pdfHistoryAvailable, readPdfAnnotationForDelete, readPdfAnnotationForEdit, readPdfAnnotationForFreeTextEdit, readPdfHighlightAppearance, readPdfLoadedRevision, restorePdfDirectEdit, stagedSavePdfDirectEdit, type PdfDirectEditMutation } from "./pdf-direct-edit";
 import {
 	DEFAULT_HIGHLIGHT_SLOT_APPEARANCES,
 	DEFAULT_HIGHLIGHT_SLOT_LABELS,
@@ -1278,18 +1279,23 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		return hash;
 	}
 
-	private async deletePdfAnnotation(leaf: WorkspaceLeaf, page: number, id: string): Promise<void> {
+	private async deletePdfAnnotation(leaf: WorkspaceLeaf, page: number, idOrIds: string | readonly string[]): Promise<void> {
 		const view = leaf.view;
-		if (!(view instanceof FileView) || !view.file || !this.settings.pdfDirectEditing || Platform.isMobile) return;
+		const ids = typeof idOrIds === "string" ? [idOrIds] : [...idOrIds];
+		if (!ids.length || !(view instanceof FileView) || !view.file || !this.settings.pdfDirectEditing || Platform.isMobile) return;
 		const file = view.file;
 		const doc = view.contentEl.ownerDocument;
 		const win = doc.defaultView;
 		const pdf = resolvePdfViewerForView(view)?.pdfDocument;
 		if (!win || !pdf) { new Notice("HTML++ could not access the current PDF annotation."); return; }
-		if (await this.pdfNotes.get(leaf)?.deleteNote(id)) return;
+		if (ids.length === 1 && await this.pdfNotes.get(leaf)?.deleteNote(ids[0])) return;
 		try {
-			const { expectedHash } = await readPdfAnnotationForDelete(this.app, win, file,
-				pdf as Parameters<typeof readPdfAnnotationForDelete>[3], page, id);
+			let expectedHash = "";
+			for (const id of ids) {
+				const snapshot = await readPdfAnnotationForDelete(this.app, win, file,
+					pdf as Parameters<typeof readPdfAnnotationForDelete>[3], page, id);
+				expectedHash = snapshot.expectedHash;
+			}
 			if (leaf.view !== view || view.file !== file || resolvePdfViewerForView(view)?.pdfDocument !== pdf) {
 				throw new Error("The PDF changed before the annotation could be deleted.");
 			}
@@ -1298,8 +1304,98 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			if (leaf.view !== view || view.file !== file || resolvePdfViewerForView(view)?.pdfDocument !== pdf) {
 				throw new Error("The PDF changed before the annotation could be deleted.");
 			}
-			await this.savePdfDirectMutation(file, doc, { kind: "delete", id, expectedHash });
+			const mutation: PdfDirectEditMutation = ids.length > 1
+				? { kind: "delete-group", ids, expectedHash }
+				: { kind: "delete", id: ids[0], expectedHash };
+			await this.savePdfDirectMutation(file, doc, mutation);
 		} catch (error) { new Notice("HTML++ could not delete the PDF annotation: " + String(error), 0); }
+	}
+
+	private async editPdfFreeText(leaf: WorkspaceLeaf, page: number, id: string): Promise<void> {
+		const view = leaf.view;
+		if (!(view instanceof FileView) || !view.file) return;
+		if (!this.settings.pdfDirectEditing || Platform.isMobile) {
+			new Notice("Enable Direct PDF editing on desktop to edit PDF text boxes.");
+			return;
+		}
+		const file = view.file;
+		const doc = view.contentEl.ownerDocument;
+		const win = doc.defaultView;
+		const pdf = resolvePdfViewerForView(view)?.pdfDocument;
+		if (!win || !pdf) {
+			new Notice("HTML++ could not access the current PDF annotation.");
+			return;
+		}
+		try {
+			const snapshot = await readPdfAnnotationForFreeTextEdit(this.app, win, file,
+				pdf as Parameters<typeof readPdfAnnotationForFreeTextEdit>[3], page, id);
+			if (leaf.view !== view || view.file !== file || resolvePdfViewerForView(view)?.pdfDocument !== pdf) {
+				throw new Error("The PDF changed before the text editor opened.");
+			}
+			const section = this.pdfAnnotationSection(view.contentEl, page, id);
+			const rect = section?.getBoundingClientRect();
+			const pdfWidth = snapshot.rect[2] - snapshot.rect[0];
+			const scale = rect && pdfWidth > 0 ? rect.width / pdfWidth : 1;
+			focusLeafAndWindow(this.app, leaf);
+			const contents = await editPdfFreeTextInline({
+				doc,
+				rect: rect ? { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+					: { left: 0, top: 0, width: 140, height: 40 },
+				fontSize: snapshot.fontSize * scale,
+				initialText: snapshot.contents,
+			});
+			if (contents === null || contents === snapshot.contents) return;
+			if (leaf.view !== view || view.file !== file || resolvePdfViewerForView(view)?.pdfDocument !== pdf) {
+				throw new Error("The PDF changed before the text could be saved.");
+			}
+			await this.savePdfDirectMutation(file, doc, { kind: "free-text", id, contents, expectedHash: snapshot.expectedHash });
+		} catch (error) {
+			new Notice("HTML++ could not edit the PDF text box: " + String(error), 0);
+		}
+	}
+
+	private async pdfDrawingLinkText(view: FileView, page: number, strokes: readonly string[]): Promise<string> {
+		const host = view.contentEl;
+		const pageEl = host.querySelector<HTMLElement>(`.page[data-page-number="${page}"]`);
+		const sections = queryPdfAnnotationSections(host, page, strokes);
+		let highlighter = false;
+		const pdf = resolvePdfViewerForView(view)?.pdfDocument as {
+			getPage?: (page: number) => Promise<{ getAnnotations?: () => Promise<unknown[]> }>;
+		} | undefined;
+		try {
+			if (pdf?.getPage) {
+				const annotations = await (await pdf.getPage(page)).getAnnotations?.() ?? [];
+				const selected = annotations.filter((annotation): annotation is Record<string, unknown> => {
+					if (!annotation || typeof annotation !== "object") return false;
+					const record = annotation as Record<string, unknown>;
+					return typeof record.id === "string" && strokes.includes(record.id);
+				});
+				highlighter = selected.length > 0 && selected.length === strokes.length && selected.every((annotation) => {
+					const border = annotation.borderStyle as { rawWidth?: number; width?: number } | undefined;
+					return isHighlighterInk({
+						id: typeof annotation.id === "string" ? annotation.id : "", subtype: typeof annotation.subtype === "string" ? annotation.subtype : "Ink", rect: [0, 0, 0, 0],
+						borderStyle: border, opacity: typeof annotation.opacity === "number" ? annotation.opacity : undefined,
+					});
+				});
+			}
+		} catch {
+			highlighter = false;
+		}
+		if (highlighter && pageEl && sections.length) {
+			const rects = sections.map((section) => section.getBoundingClientRect());
+			const spans = Array.from(pageEl.querySelectorAll<HTMLElement>(".textLayer span"))
+				.filter((span) => !span.children.length && !!span.textContent?.trim())
+				.map((span) => ({ text: span.textContent ?? "", rect: span.getBoundingClientRect() }))
+				.filter(({ rect }) => rect.width > 0 && rect.height > 0 && rects.some((target) => {
+					const width = Math.min(rect.right, target.right) - Math.max(rect.left, target.left);
+					const height = Math.min(rect.bottom, target.bottom) - Math.max(rect.top, target.top);
+					return width > 0 && height >= Math.min(rect.height, target.height) * 0.35;
+				}))
+				.sort((a, b) => a.rect.top - b.rect.top || a.rect.left - b.rect.left);
+			const text = spans.map((span) => span.text).join(" ").replace(/\s+/g, " ").trim();
+			if (text) return text;
+		}
+		return `Drawing, page ${page}`;
 	}
 
 	private async editPdfAnnotationContents(leaf: WorkspaceLeaf, page: number, id: string): Promise<void> {
@@ -1482,17 +1578,40 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		const page = parsed.page;
 		if (!page) return false;
 		const id = parsed.annotation ?? "";
+		const anchorKind = pdfAnnotationKindForSection(target.anchor);
+		let kind: HighlightActionKind | undefined =
+			parsed.rect || target.anchor.classList.contains("squareAnnotation") ? "area" :
+				parsed.strokes?.length || anchorKind === "drawing" ? "drawing" :
+					anchorKind === "textbox" ? "textbox" :
+						anchorKind === "annotation" ? "annotation" : undefined;
 		const color = HIGHLIGHT_PALETTE.find((entry) => entry.name === parsed.color)?.name;
 		let areaSubpath = parsed.rect ? target.subpath : "";
+		let selectedStrokes: string[] = parsed.strokes?.length ? [...parsed.strokes] : id ? [id] : [];
+		let strokePicking = false;
+		let appearanceContents: string | undefined;
+		const strokeLabel = (): string => "Select strokes";
 		const readText = async (): Promise<string> => {
+			if (kind === "drawing") {
+				if (leaf.view !== view || view.file !== file) throw new Error("The PDF drawing is no longer readable.");
+				return this.pdfDrawingLinkText(view, page, selectedStrokes.length ? selectedStrokes : [id]);
+			}
+			if (kind === "textbox") {
+				if (leaf.view !== view || view.file !== file) throw new Error("The PDF text box is no longer readable.");
+				return (appearanceContents ?? "").trim();
+			}
+			if (kind === "annotation") {
+				if (appearanceContents?.trim()) return appearanceContents.trim();
+				const text = id ? await readPdfAnnotationText(view, page, id).catch(() => null) : null;
+				return text?.trim() || `Annotation, page ${page}`;
+			}
 			const text = id ? await readPdfAnnotationText(view, page, id)
 				: parsed.selection ? readPdfBacklinkSelectionText(view, target.subpath) : "";
 			if (text === null || leaf.view !== view || view.file !== file) throw new Error("The PDF highlight is no longer readable.");
 			return text;
 		};
-		const unsupported = (action: string) => new Notice(`${action} is not implemented for PDF highlights.`);
+		const unsupported = (action: string) => new Notice(`${action} is not implemented for this PDF annotation.`);
 		const actions: HighlightActions = {
-			kind: parsed.rect || target.anchor.classList.contains("squareAnnotation") ? "area" : undefined,
+			kind,
 			color,
 			label: (slot) => getHighlightSlotLabel(this.settings, slot),
 			recolor: (color) => {
@@ -1502,9 +1621,10 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			},
 			noteLabel: "Add note",
 			note: () => {
+				if (kind !== undefined && kind !== "area") return;
 				if (!id) { unsupported("Editing this highlight"); return; }
 				this.dismissPdfHighlightActions?.();
-				if (actions.kind === "area") void this.editPdfAnnotationContents(leaf, page, id);
+				if (kind === "area") void this.editPdfAnnotationContents(leaf, page, id);
 				else void this.openPdfHighlightNote(leaf, page, id, false, actions.color);
 			},
 			remove: () => {
@@ -1513,17 +1633,18 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 					return;
 				}
 				if (!this.settings.pdfDirectEditing || Platform.isMobile) {
-					new Notice("Enable Direct PDF editing on desktop to delete PDF highlights.");
+					new Notice("Enable Direct PDF editing on desktop to delete PDF annotations.");
 					return;
 				}
-				void this.deletePdfAnnotation(leaf, page, id);
+				if (kind === "drawing") void this.deletePdfAnnotation(leaf, page, selectedStrokes);
+				else void this.deletePdfAnnotation(leaf, page, id);
 			},
 			linkingNotes: target.backlinks.map((match) => ({
 				label: target.backlinks.length === 1 ? "Open linking note" : `Open linking note: ${markdownReferenceLabel(match)}`,
 				open: () => openMarkdownReferenceSource(this.app, match, doc.defaultView),
 			})),
 			copy: (preset) => {
-				if (actions.kind === "area") {
+				if (kind === "area") {
 					if (!areaSubpath) { new Notice("HTML++ could not read the PDF area bounds."); return; }
 					if (preset) {
 						void this.copyPdfHighlightLink(doc, file, areaSubpath, "", preset)
@@ -1537,14 +1658,18 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 					} catch (error) { new Notice("HTML++ could not format the PDF area link: " + String(error), 0); }
 					return;
 				}
+				const subpath = kind === "drawing"
+					? selectedStrokes.length ? buildPdfAnnotationSubpath(page, selectedStrokes[0], selectedStrokes) : null
+					: kind === "textbox" || kind === "annotation" ? buildPdfAnnotationSubpath(page, id) : target.subpath;
+				if (!subpath) { new Notice("HTML++ could not build the PDF annotation link."); return; }
 				void (async () => {
 					const text = await readText();
-					await this.copyPdfHighlightLink(doc, file, target.subpath, text, preset);
-				})().catch((error: unknown) => new Notice("HTML++ could not copy the PDF highlight link: " + String(error)));
+					await this.copyPdfHighlightLink(doc, file, subpath, text, preset);
+				})().catch((error: unknown) => new Notice("HTML++ could not copy the PDF annotation link: " + String(error)));
 			},
 			copyText: () => {
-				if (parsed.rect) {
-					unsupported("Copying text from a rectangle");
+				if (parsed.rect || kind !== undefined) {
+					unsupported("Copying text from this annotation");
 					return;
 				}
 				void readText().then(async (text) => {
@@ -1559,35 +1684,109 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		let anchor = target.anchor;
 		let cancelPosition: (() => void) | undefined;
 		const findAnchor = (): HTMLElement | null => {
-			if (anchor.isConnected) return anchor;
+			if (kind !== "drawing" && anchor.isConnected) return anchor;
 			if (!id) return null;
-			for (const pageElement of host.querySelectorAll<HTMLElement>(".page[data-page-number]")) {
-				if (Number(pageElement.dataset.pageNumber) !== page) continue;
-				for (const candidate of pageElement.querySelectorAll<HTMLElement>("section.highlightAnnotation[data-annotation-id], section.squareAnnotation[data-annotation-id]")) {
-					if (candidate.dataset.annotationId === id) return anchor = candidate;
-				}
+			const ids = kind === "drawing" ? selectedStrokes : [id];
+			const sections = queryPdfAnnotationSections(host, page, ids);
+			if (sections.length) {
+				if (kind !== "drawing") anchor = sections[0];
+				return sections[0];
 			}
-			return null;
+			return kind === "drawing" && anchor.isConnected ? anchor : null;
 		};
+		const findDrawingSections = (): HTMLElement[] => kind === "drawing"
+			? queryPdfAnnotationSections(host, page, selectedStrokes) : [];
 		const removeNativePopup = (): void => {
-			if (!id) return;
-			for (const popup of findAnchor()?.closest(".page")?.querySelectorAll<HTMLElement>(".annotationLayer .popupWrapper[data-annotation-id]") ?? []) {
-				if (popup.dataset.annotationId === id) popup.remove();
+			const ids = kind === "drawing" ? selectedStrokes : id ? [id] : [];
+			if (!ids.length) return;
+			const pageEl = findAnchor()?.closest(".page") ?? host.querySelector(`.page[data-page-number="${page}"]`);
+			for (const popup of pageEl?.querySelectorAll<HTMLElement>(".annotationLayer .popupWrapper[data-annotation-id]") ?? []) {
+				if (ids.includes(popup.dataset.annotationId ?? "")) popup.remove();
 			}
 		};
 		removeNativePopup();
 		host.classList.add("hpp-pdf-highlight-actions-open");
 		let toolbar: HTMLElement | undefined;
 		let openMenu: Menu | undefined;
+		const buildDrawingOutline = (sections: HTMLElement[]): HighlightOutline | null => {
+			if (!sections.length) return null;
+			const pageEl = sections[0].closest<HTMLElement>(".page") ?? host.querySelector<HTMLElement>(`.page[data-page-number="${page}"]`) ?? undefined;
+			const outline = buildPdfInkOutline(sections, { page: pageEl });
+			return outline ? { path: outline.path, bounds: outline.bounds } : null;
+		};
+		const drawSelection = (): { left: number; top: number; bottom: number } | null => {
+			if (kind === "drawing") {
+				const sections = findDrawingSections();
+				const outline = buildDrawingOutline(sections);
+				if (outline) {
+					drawSelectedHighlightRegion(doc, [], targetHighlightColor(host), outline);
+					return outline.bounds;
+				}
+				clearSelectedHighlightRegion(doc);
+				return sections.length ? null : anchor.isConnected ? anchor.getBoundingClientRect() : null;
+			}
+			const current = findAnchor();
+			if (!current) { clearSelectedHighlightRegion(doc); return null; }
+			drawSelectedHighlightRegion(doc, Array.from(current.getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0), targetHighlightColor(host));
+			return current.getBoundingClientRect();
+		};
+		const configureKind = (): void => {
+			const colored = kind === undefined || kind === "area";
+			actions.kind = kind;
+			actions.showColors = colored;
+			actions.showNote = colored;
+			actions.color = colored ? actions.color : undefined;
+			if (kind === "textbox") {
+				actions.editText = () => {
+					if (!this.settings.pdfDirectEditing || Platform.isMobile) {
+						new Notice("Enable Direct PDF editing on desktop to edit PDF text boxes.");
+						return;
+					}
+					this.dismissPdfHighlightActions?.();
+					void this.editPdfFreeText(leaf, page, id);
+				};
+			} else {
+				actions.editText = undefined;
+			}
+			if (kind === "drawing") {
+				if (!actions.strokePicker) {
+					actions.strokePicker = {
+						label: strokeLabel(),
+						pressed: strokePicking,
+						toggle: () => {
+							strokePicking = !strokePicking;
+							syncStrokePicker();
+						},
+					};
+				} else {
+					actions.strokePicker.label = strokeLabel();
+					actions.strokePicker.pressed = strokePicking;
+				}
+			} else {
+				actions.strokePicker = undefined;
+			}
+		};
+		const syncStrokePicker = (): void => {
+			if (!actions.strokePicker) return;
+			actions.strokePicker.label = strokeLabel();
+			actions.strokePicker.pressed = strokePicking;
+			const control = toolbar?.querySelector<HTMLButtonElement>(".hpp-annotation-stroke-count");
+			if (!control) return;
+			control.setAttribute("aria-pressed", String(strokePicking));
+			control.classList.toggle("is-active", strokePicking);
+			control.setAttribute("aria-label", strokeLabel());
+			const label = control.querySelector("span");
+			if (label) label.textContent = strokeLabel();
+		};
+		configureKind();
 		const updatePosition = (): void => {
 			cancelPosition = undefined;
 			if (this.dismissPdfHighlightActions !== close) return;
 			removeNativePopup();
 			if (!toolbar) return;
-			const current = findAnchor();
-			if (!current) { clearSelectedHighlightRegion(doc); return; }
-			drawSelectedHighlightRegion(doc, Array.from(current.getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0), targetHighlightColor(host));
-			positionHighlightToolbar(toolbar, host, scroller?.getBoundingClientRect() ?? host.getBoundingClientRect(), current.getBoundingClientRect());
+			const selection = drawSelection();
+			if (!selection) { clearSelectedHighlightRegion(doc); return; }
+			positionHighlightToolbar(toolbar, host, scroller?.getBoundingClientRect() ?? host.getBoundingClientRect(), selection);
 		};
 		const schedulePosition = (): void => {
 			if (!win || cancelPosition) return;
@@ -1604,6 +1803,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			host.classList.remove("hpp-pdf-highlight-actions-open");
 			clearSelectedHighlightRegion(doc);
 			doc.removeEventListener("pointerdown", outside, true);
+			doc.removeEventListener("click", onDrawingPick, true);
 			doc.removeEventListener("keydown", escape, true);
 			scroller?.removeEventListener("scroll", onScroll);
 			if (this.dismissPdfHighlightActions === close) {
@@ -1622,10 +1822,44 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			if (toolbar && Array.from(zoomControls).some((control) => path.includes(control))) return;
 			if (!openMenu && (!toolbar || !path.includes(toolbar))) close();
 		};
+		const onDrawingPick = (ev: MouseEvent): void => {
+			if (kind !== "drawing" || (!strokePicking && !ev.shiftKey)) return;
+			if (ev.button !== 0 || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+			const ElementConstructor = win?.Element;
+			if (!ElementConstructor) return;
+			const path = ev.composedPath();
+			if (path.some((node) => node instanceof ElementConstructor &&
+				(node.matches(".hpp-saved-highlight-actions, .hpp-pdf-text-editor") ||
+					node.closest(".hpp-saved-highlight-actions, .hpp-pdf-text-editor")))) return;
+			const targetElement = ev.target instanceof ElementConstructor ? ev.target : null;
+			if (!targetElement) return;
+			const ink = pdfNativeHighlightsAtPoint(targetElement, ev.clientX, ev.clientY)
+				.filter((element) => element.classList.contains("inkAnnotation"));
+			const clickedId = ink[ink.length - 1]?.dataset.annotationId;
+			if (!clickedId) return;
+			ev.preventDefault();
+			ev.stopImmediatePropagation();
+			ev.stopPropagation();
+			if (selectedStrokes.includes(clickedId)) {
+				if (selectedStrokes.length <= 1) return;
+				selectedStrokes = selectedStrokes.filter((stroke) => stroke !== clickedId);
+			} else {
+				selectedStrokes.push(clickedId);
+			}
+			target.subpath = buildPdfAnnotationSubpath(page, selectedStrokes[0], selectedStrokes) ?? target.subpath;
+			if (toolbar) updatePosition();
+			else drawSelection();
+			syncStrokePicker();
+		};
 		const escape = (key: KeyboardEvent) => {
 			if (key.key !== "Escape" || key.isComposing) return;
 			key.preventDefault();
 			key.stopImmediatePropagation();
+			if (kind === "drawing" && strokePicking) {
+				strokePicking = false;
+				syncStrokePicker();
+				return;
+			}
 			close();
 		};
 		const show = (menu: Menu, position: { x: number; y: number }) => {
@@ -1641,38 +1875,55 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		this.pdfHighlightActionsLeaf = leaf;
 		this.pdfHighlightActionsNote = () => actions.note();
 		doc.addEventListener("pointerdown", outside, true);
+		doc.addEventListener("click", onDrawingPick, true);
 		const observer = win && scroller ? new win.MutationObserver(schedulePosition) : undefined;
 		if (scroller) observer?.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ["style"] });
 		doc.addEventListener("keydown", escape, true);
 		scroller?.addEventListener("scroll", onScroll, { passive: true });
 		const render = () => {
 			if (this.dismissPdfHighlightActions !== close || leaf.view !== view || view.file !== file) return;
-
-			drawSelectedHighlightRegion(doc, Array.from(target.anchor.getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0), targetHighlightColor(host));
+			const selection = drawSelection();
 			if (interaction === "menu") {
 				showHighlightMenu(doc, this.settings, actions, show, { x: event.clientX, y: event.clientY });
 			} else {
 				toolbar = host.createDiv();
 				const viewport = scroller?.getBoundingClientRect() ?? host.getBoundingClientRect();
-				showHighlightToolbar(toolbar, host, viewport, target.anchor.getBoundingClientRect(), this.settings, actions, show);
+				const targetRect = selection ?? target.anchor.getBoundingClientRect();
+				showHighlightToolbar(toolbar, host, viewport, targetRect, this.settings, actions, show);
 			}
 		};
-		if (id) {
+		const prepare = async (): Promise<void> => {
+			if (!id) { render(); return; }
 			const pdf = resolvePdfViewerForView(view)?.pdfDocument;
-			if (!pdf || typeof pdf.getPage !== "function") {
-				close();
-				new Notice("HTML++ could not read the PDF highlight.");
-				return true;
-			}
-			void readPdfHighlightAppearance(pdf as Parameters<typeof readPdfHighlightAppearance>[0], page, id).then((appearance) => {
-				actions.color = this.pdfHighlightColor(appearance.color) ?? actions.color;
-				if (appearance.subtype === "Square") {
-					actions.kind = "area";
-					actions.noteLabel = "Edit area note";
-					const rect = appearance.rect && buildPdfRectSubpath(page, appearance.rect);
-					if (rect) areaSubpath = `${rect}&annotation=${encodeURIComponent(id)}${actions.color ? `&color=${actions.color}` : ""}`;
+			if (!pdf || typeof pdf.getPage !== "function") throw new Error("HTML++ could not read the PDF annotation.");
+			const appearance = await readPdfHighlightAppearance(pdf as Parameters<typeof readPdfHighlightAppearance>[0], page, id);
+			appearanceContents = appearance.contents;
+			if (appearance.subtype === "Ink" || parsed.strokes?.length) {
+				kind = "drawing";
+				if (parsed.strokes?.length) selectedStrokes = [...parsed.strokes];
+				else {
+					try {
+						const group = await resolvePdfInkGroup(view, page, id);
+						if (group?.length) selectedStrokes = group;
+					} catch {
+						// Fall back to the clicked stroke when page annotations are unavailable.
+					}
 				}
-				if (appearance.subtype === "Highlight" && appearance.contents.trim()) {
+				if (!selectedStrokes.length && id) selectedStrokes = [id];
+				if (selectedStrokes.length) target.subpath = buildPdfAnnotationSubpath(page, selectedStrokes[0], selectedStrokes) ?? target.subpath;
+				actions.color = undefined;
+			} else if (appearance.subtype === "FreeText") {
+				kind = "textbox";
+				actions.color = undefined;
+			} else if (appearance.subtype === "Square") {
+				kind = "area";
+				actions.color = this.pdfHighlightColor(appearance.color) ?? actions.color;
+				actions.noteLabel = "Edit area note";
+				const rect = appearance.rect && buildPdfRectSubpath(page, appearance.rect);
+				if (rect) areaSubpath = `${rect}&annotation=${encodeURIComponent(id)}${actions.color ? `&color=${actions.color}` : ""}`;
+			} else if (appearance.subtype === "Highlight") {
+				actions.color = this.pdfHighlightColor(appearance.color) ?? actions.color;
+				if (appearance.contents.trim()) {
 					actions.noteLabel = "Open attached note";
 					actions.copyNote = () => {
 						void (async () => {
@@ -1684,17 +1935,21 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 						})().catch((error: unknown) => new Notice("HTML++ could not copy the PDF note link: " + String(error)));
 					};
 				}
-				render();
-			}).catch((error: unknown) => {
-				if (this.dismissPdfHighlightActions === close) {
-					close();
-					new Notice("HTML++ could not read the PDF highlight: " + String(error), 0);
-				}
-			});
-		} else render();
+			} else {
+				kind = "annotation";
+				actions.color = undefined;
+			}
+			configureKind();
+			render();
+		};
+		void prepare().catch((error: unknown) => {
+			if (this.dismissPdfHighlightActions === close) {
+				close();
+				new Notice("HTML++ could not read the PDF annotation: " + String(error), 0);
+			}
+		});
 		return true;
 	}
-
 	private copyPdfHighlightLink(doc: Document, file: TFile, subpath: string, text: string, preset?: LinkTemplatePreset): Promise<boolean> {
 		const parsed = parsePdfSubpath(subpath);
 		const color = HIGHLIGHT_PALETTE.find((entry) => entry.name === parsed.color)?.name;

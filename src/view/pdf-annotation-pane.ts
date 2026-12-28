@@ -1,12 +1,16 @@
 import type { App, TFile, WorkspaceLeaf } from "obsidian";
 import { HIGHLIGHT_PALETTE, type HighlightColorName } from "commons/color";
 import {
+	buildPdfAnnotationSubpath,
 	discoverPdfBacklinks,
+	groupPdfInk,
 	parsePdfSubpath,
+	PDF_ANNOTATION_SUBTYPES,
 	readPdfAnnotationText,
 	readPdfBacklinkSelectionText,
 	resolvePdfViewerForView,
 	type PdfBacklinkOccurrence,
+	type PdfInkAnnotation,
 } from "commons/pdf";
 import { createAnnotationSidebar, setAnnotationSidebarVisible, type AnnotationSidebar, type AnnotationSidebarItem } from "./annotation-sidebar";
 import { collectFileBacklinks } from "./file-backlinks";
@@ -20,6 +24,10 @@ interface PdfAnnotationRecord {
 	subtype?: string;
 	contentsObj?: { str?: string };
 	color?: Record<number, number> | ArrayLike<number> | null;
+	borderStyle?: { rawWidth?: number; width?: number };
+	opacity?: number;
+	rect?: number[];
+	inkLists?: ArrayLike<ArrayLike<number>>;
 }
 
 interface PdfPageLike {
@@ -67,23 +75,61 @@ async function annotationItems(view: unknown, leaf: WorkspaceLeaf, container: HT
 	if (!pdfDocument || typeof pdfDocument.getPage !== "function") return [];
 	const items: AnnotationSidebarItem[] = [];
 	for (let page = 1; page <= pdfDocument.numPages; page++) {
-		for (const annotation of await (await pdfDocument.getPage(page)).getAnnotations()) {
+		const annotations = await (await pdfDocument.getPage(page)).getAnnotations();
+		const inkGroups = new Map<string, PdfInkAnnotation[]>();
+		for (const group of groupPdfInk(annotations.flatMap((annotation): PdfInkAnnotation[] => {
+			if (annotation.subtype !== "Ink" || !Array.isArray(annotation.rect) || annotation.rect.length !== 4 ||
+				!annotation.rect.every((value) => typeof value === "number" && Number.isFinite(value))) return [];
+			return [{
+				id: annotation.id, subtype: annotation.subtype, rect: annotation.rect as [number, number, number, number],
+				color: (annotation.color ?? null) as ArrayLike<number> | null, opacity: annotation.opacity, borderStyle: annotation.borderStyle,
+				inkLists: annotation.inkLists,
+			}];
+		}))) {
+			for (const stroke of group) inkGroups.set(stroke.id, group);
+		}
+		const emitted = new Set<string>();
+		for (const annotation of annotations) {
 			const subtype = annotation.subtype;
-			if (subtype !== "Highlight" && subtype !== "Text" && subtype !== "Square") continue;
+			if (!subtype || !(PDF_ANNOTATION_SUBTYPES as readonly string[]).includes(subtype)) continue;
 			const contents = annotation.contentsObj?.str?.trim() ?? "";
 			if (subtype === "Text" && !contents) continue;
-			const id = annotation.id.replace(/(["\\])/g, "\\$1");
-			const rendered = container.querySelector(`.page[data-page-number="${page}"] section[data-annotation-id="${id}"]`);
-			const selected = subtype === "Highlight" && rendered ? (await readPdfAnnotationText(view, page, annotation.id)) ?? "" : "";
-			const label = subtype === "Square"
-				? (contents && contents !== "HTML++ PDF rectangle" ? contents : "Area")
-				: selected || contents || (subtype === "Highlight" ? "Highlight" : "Note");
+			let label: string;
+			let subpath: string;
+			let colorAnnotation = annotation;
+			if (subtype === "Ink") {
+				const group = inkGroups.get(annotation.id) ?? [annotation as unknown as PdfInkAnnotation];
+				const ids = group.map((stroke) => stroke.id);
+				const first = ids[0] ?? annotation.id;
+				if (emitted.has(first)) continue;
+				emitted.add(first);
+				subpath = buildPdfAnnotationSubpath(page, first, ids) ?? `#page=${page}&annotation=${encodeURIComponent(first)}`;
+				label = contents || (ids.length > 1 ? `Drawing · ${ids.length} strokes` : "Drawing");
+				colorAnnotation = annotation;
+			} else {
+				subpath = `#page=${page}&annotation=${encodeURIComponent(annotation.id)}`;
+				const rendered = container.querySelector(`.page[data-page-number="${page}"] section[data-annotation-id="${annotation.id.replace(/(["\\])/g, "\\$1")}"]`);
+				if (subtype === "Highlight") {
+					const selected = rendered ? (await readPdfAnnotationText(view, page, annotation.id)) ?? "" : "";
+					label = selected || contents || "Highlight";
+				} else if (subtype === "Square") {
+					label = contents && contents !== "HTML++ PDF rectangle" ? contents : "Area";
+				} else if (subtype === "FreeText") {
+					label = contents || "Text box";
+				} else if (subtype === "Text") {
+					label = contents;
+				} else {
+					label = contents || (subtype === "Underline" || subtype === "Squiggly" || subtype === "StrikeOut" ? "Markup" : "Annotation");
+				}
+			}
 			items.push({
 				label,
-				detail: contents && label !== contents ? `Page ${page} · ${contents}` : `Page ${page}`,
-				color: colorOfRecord(annotation.color),
+				detail: subtype === "Ink"
+					? `Page ${page} · ${(inkGroups.get(annotation.id) ?? [annotation as unknown as PdfInkAnnotation]).length} stroke${(inkGroups.get(annotation.id) ?? [annotation]).length === 1 ? "" : "s"}`
+					: contents && label !== contents ? `Page ${page} · ${contents}` : `Page ${page}`,
+				color: colorOfRecord(colorAnnotation.color),
 				position: page,
-				jump: () => jumpToSubpath(leaf, `#page=${page}&annotation=${encodeURIComponent(annotation.id)}`),
+				jump: () => jumpToSubpath(leaf, subpath),
 				jumpTitle: "Jump to annotation",
 			});
 		}

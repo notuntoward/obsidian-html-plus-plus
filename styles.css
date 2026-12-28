@@ -573,6 +573,15 @@
 	padding-inline: 5px;
 }
 
+.hpp-saved-highlight-actions .hpp-annotation-stroke-count[aria-pressed="true"] {
+	background: var(--background-modifier-hover);
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--interactive-accent) 60%, transparent);
+}
+
+.hpp-saved-highlight-actions .hpp-annotation-stroke-count[aria-pressed="true"] .svg-icon {
+	color: var(--text-normal);
+}
+
 .hpp-saved-highlight-actions .hpp-annotation-delete {
 	color: var(--text-muted);
 	padding: 0 5px;
@@ -1130,7 +1139,6 @@
 }
 
 .hpp-top-toolbar .hpp-toolbar-overflow {
-	box-shadow: inset 0 0 0 1px var(--background-modifier-border);
 	flex: 0 0 auto;
 }
 
