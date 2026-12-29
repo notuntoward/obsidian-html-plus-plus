@@ -16,10 +16,12 @@ function actions(): PdfToolbarActions {
 		fitPage: vi.fn(),
 		actualSize: vi.fn(),
 		toggleRectangle: vi.fn(),
-        toggleLinkedMarks: vi.fn(),
-        toggleAnnotationSidebar: vi.fn(),
-        annotationSidebarVisible: () => false,
-    };
+		toggleLinkedMarks: vi.fn(),
+		toggleAnnotationSidebar: vi.fn(),
+		annotationSidebarVisible: () => false,
+		selectInkPen: vi.fn(),
+		selectInkTool: vi.fn(),
+	};
 }
 
 describe("PDF toolbar coexistence", () => {

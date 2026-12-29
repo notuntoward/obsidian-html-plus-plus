@@ -331,6 +331,7 @@ export function cleanupNodesRemovedByKeep(body: HTMLElement, targets: HTMLElemen
 	const removed: Node[] = [];
 	const visit = (parent: Node): void => {
 		for (const child of Array.from(parent.childNodes)) {
+			if (child.nodeType === 1 && (child as Element).hasAttribute("data-hpp-ui")) continue;
 			if (!path.has(child)) removed.push(child);
 			else if (!kept.includes(child as HTMLElement)) visit(child);
 		}

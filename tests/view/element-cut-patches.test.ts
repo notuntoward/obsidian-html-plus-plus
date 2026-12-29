@@ -82,6 +82,24 @@ describe("source-mapped element cleanup", () => {
 		expect(plan.affectedAnnotations).toEqual(["Highlight 7", "Note 3"]);
 	});
 
+	it("keeps content without trying to remove transient ink and selection overlays", () => {
+		const source = '<html><head></head><body><aside>Remove</aside><article>Keep</article></body></html>';
+		const doc = new DOMParser().parseFromString(source, "text/html");
+		const ink = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+		ink.setAttribute("data-hpp-ui", "");
+		doc.body.append(ink);
+		const selection = doc.createElement("div");
+		selection.setAttribute("data-hpp-ui", "");
+		doc.body.append(selection);
+
+		const plan = planKeepOnlyElements(source, [doc.querySelector("article")!]);
+
+		expect(plan.after).toBe(source.replace("<aside>Remove</aside>", ""));
+		expect(plan.removedElements).toEqual([{ tagName: "aside", id: "", className: "" }]);
+		expect(ink.isConnected).toBe(true);
+		expect(selection.isConnected).toBe(true);
+	});
+
 	it("refuses duplicate attributes and mismatched displayed structure", () => {
 		const duplicate = '<html><head></head><body><aside id="one" id="two">Delete</aside></body></html>';
 		const duplicateDoc = new DOMParser().parseFromString(duplicate, "text/html");

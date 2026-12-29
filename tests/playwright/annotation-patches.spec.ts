@@ -44,11 +44,12 @@ const viewBundle = buildSync({
 	stdin: {
 		contents: `
 			import { HtmlPlusPlusView } from "./src/view/html-view";
+			import { MockApp } from "commons/testing/obsidian-mock";
 			const events = [];
 			globalThis.htmlEditorTest = {
 				events,
 				mount(frame) {
-					const view = new HtmlPlusPlusView({ app: {} }, { settings: { linkTemplate: "{{link}}" } });
+					const view = new HtmlPlusPlusView({ app: new MockApp() }, { settings: { linkTemplate: "{{link}}" } });
 					view.frame = frame;
 					view.file = {};
 					view.searchableContentRequested = true;

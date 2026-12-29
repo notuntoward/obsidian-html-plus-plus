@@ -71,6 +71,7 @@ const bundle = buildSync({
 	stdin: {
 		contents: `${viewSource}
 			import { createSandboxedDocumentHtml } from "./sandbox";
+			import { MockApp } from "commons/testing/obsidian-mock";
 			const menuTitle = (item) => typeof item.title === "string" ? item.title : item.title?.textContent ?? "";
 			const state = {
 				source: "",
@@ -197,21 +198,21 @@ const bundle = buildSync({
 						},
 						getAbstractFileByPath: () => null,
 					};
-					const app = {
+					const app = Object.assign(new MockApp(), {
 						vault,
 						loadLocalStorage: key => state.storage.get(key) ?? null,
 						saveLocalStorage: (key, value) => {
 							if (value === null) state.storage.delete(key);
 							else state.storage.set(key, value);
 						},
-					};
+					});
 					const view = new HtmlPlusPlusView({ app }, { settings: { linkTemplate: "{{link}}" } });
 					state.view = view;
 					view["copyAnnotationLink"] = async () => {
 						state.copyCount++;
 						return true;
 					};
-					app.workspace = { getActiveViewOfType: () => view };
+					app.workspace.getActiveViewOfType = () => view;
 					view.frame = frame;
 					view.contentEl = document.querySelector(".hpp-view") ?? document.body;
 					view.containerEl = view.contentEl;
@@ -569,8 +570,16 @@ test("gesture zoom stays bounded and is installed once after snapshot reload", a
 	expect(await page.evaluate(() => window.htmlEditorFlow.writes())).toBe(0);
 });
 
+async function settleToolbarLayout(page: Page): Promise<void> {
+	await page.locator(".hpp-top-toolbar").evaluate((element) => new Promise<void>((resolve) => {
+		const win = element.ownerDocument.defaultView!;
+		win.requestAnimationFrame(() => win.requestAnimationFrame(() => resolve()));
+	}));
+}
+
 async function startCleanup(page: Page, mode: "Remove element" | "Keep only this content"): Promise<void> {
 	const bar = page.locator(".hpp-top-toolbar");
+	await settleToolbarLayout(page);
 	await expect.poll(() => bar.evaluate((element) =>
 		(element.querySelector<HTMLElement>(".hpp-toolbar-scroll")!.scrollWidth - element.querySelector<HTMLElement>(".hpp-toolbar-scroll")!.clientWidth))).toBeLessThanOrEqual(1);
 	const clean = page.locator('.hpp-top-toolbar [data-action="clean"]');
@@ -660,11 +669,12 @@ for (const dark of [false, true]) {
 	});
 }
 
-test("toolbar keeps primary controls visible and exposes displaced actions in More", async ({ page }) => {
+test("toolbar keeps primary controls visible and exposes displaced actions in More", async ({ page }, testInfo) => {
 	await mountHighlightFixture(page, "<html><head></head><body><p>Toolbar test</p></body></html>");
 	const bar = page.locator(".hpp-top-toolbar");
 	for (const width of [280, 348, 480, 560, 700, 900]) {
 		await page.locator(".hpp-view").evaluate((leaf, width) => { leaf.style.width = `${width}px`; }, width);
+		await settleToolbarLayout(page);
 		await expect.poll(() => bar.evaluate((element) =>
 			element.querySelector<HTMLElement>(".hpp-toolbar-scroll")!.scrollWidth - element.querySelector<HTMLElement>(".hpp-toolbar-scroll")!.clientWidth)).toBe(0);
 		const layout = await bar.evaluate((element) => ({
@@ -674,6 +684,8 @@ test("toolbar keeps primary controls visible and exposes displaced actions in Mo
 			history: !!element.querySelector<HTMLElement>(".hpp-top-history")?.getClientRects().length,
 			zoom: !!element.querySelector<HTMLElement>(".hpp-top-zoom")?.getClientRects().length,
 			linkedMarks: !!element.querySelector<HTMLElement>(".hpp-linked-marks-toggle")?.getClientRects().length,
+			inkPensHidden: element.classList.contains("hpp-fit-ink-pens"),
+			inkToolsHidden: element.classList.contains("hpp-fit-ink-tools"),
 			visible: Array.from(element.querySelectorAll<HTMLButtonElement>("button"))
 				.filter((button) => button.getClientRects().length)
 				.map((button) => button.dataset.action ?? button.dataset.highlightColor ??
@@ -684,6 +696,7 @@ test("toolbar keeps primary controls visible and exposes displaced actions in Mo
 			"pointer", "pink", "yellow", "blue", "green", "copyMenu", "more",
 		]));
 		expect(layout.visible).not.toContain("copy");
+		await page.screenshot({ path: testInfo.outputPath(`toolbar-${width}.png`) });
 		await bar.getByRole("button", { name: "More", exact: true }).click();
 		expect(await page.evaluate(() => window.htmlEditorFlow.menuTitles())).toEqual([
 			...(layout.clean ? [] : ["Remove elements", "Keep only…"]),
@@ -691,6 +704,8 @@ test("toolbar keeps primary controls visible and exposes displaced actions in Mo
 			...(layout.zoom ? [] : ["Zoom out", "Fit width", "Zoom in"]),
 			"Hide annotations", "Annotations and backlinks", "Edit infobar",
 			...(layout.linkedMarks ? [] : ["Show linked highlight marks"]),
+			...(layout.inkPensHidden ? ["Black pen", "Blue pen", "Red pen", "Green pen"] : []),
+			...(layout.inkToolsHidden ? ["Eraser pen: erase whole strokes", "Lasso ink to select or link"] : []),
 		]);
 	}
 	await page.locator(".hpp-view").evaluate((leaf) => { leaf.style.width = "280px"; });
@@ -707,6 +722,15 @@ test("toolbar keeps primary controls visible and exposes displaced actions in Mo
 	const checks = await page.evaluate(() => window.htmlEditorFlow.menuChecks());
 	expect(checks.find((item) => item.title === "Show annotations")?.checked).toBe(false);
 	expect(checks.find((item) => item.title === "Hide linked highlight marks")?.checked).toBe(false);
+	for (const [title, action] of [
+		["Blue pen", "ink-pen-blue"],
+		["Eraser pen: erase whole strokes", "ink-eraser"],
+		["Lasso ink to select or link", "ink-lasso"],
+	]) {
+		await bar.getByRole("button", { name: "More", exact: true }).click();
+		await page.evaluate((title) => window.htmlEditorFlow.clickMenuItem(title), title);
+		await expect(bar.locator(`[data-action="${action}"]`)).toHaveAttribute("aria-pressed", "true");
+	}
 });
 
 test("link format button omits automation icons while retaining its status", async ({ page }) => {
@@ -1493,7 +1517,7 @@ test("saved-mark popup stays selected and fits in the leaf", async ({ page }, te
 					fragmentOutline: getComputedStyle(fragments.length ? root.querySelector(".hpp-selected-highlight")! : root).outlineStyle,
 				};
 			});
-			expect(region.inBody).toBe(false);
+			expect(region.inBody).toBe(true);
 			expect(region.encloses).toBe(true);
 			expect(region.tight).toBe(true);
 			expect(region.borderAlpha).toBeLessThan(0.6);
@@ -1589,6 +1613,9 @@ test(`Escape keeps the ${highlighted ? "saved highlight actions" : "selection pi
 for (const name of ["Clean up the page", "More"] as const) {
 test(`Escape in the snapshot closes the ${name} menu`, async ({ page }) => {
 	await mountHighlightFixture(page, "<html><head></head><body><p>Snapshot</p></body></html>");
+	if (name === "Clean up the page") {
+		await page.locator(".hpp-view").evaluate((leaf) => { leaf.style.width = "900px"; });
+	}
 	await page.locator(".hpp-top-toolbar").getByRole("button", { name, exact: true }).click();
 	expect(await page.evaluate(() => window.htmlEditorFlow.menuHidden())).toBe(false);
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
@@ -1608,7 +1635,11 @@ test("selection deletion confirms and removes only selected annotations as one u
 	}
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	await frame.locator('single-file-note[data-note-id="3"] textarea').press("Escape");
-	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).toContain("note-collapsed");
+	await expect.poll(() => page.evaluate(() => {
+		const doc = new DOMParser().parseFromString(window.htmlEditorFlow.source, "text/html");
+		return doc.querySelector<HTMLTemplateElement>('single-file-note[data-note-id="3"] template')
+			?.content.querySelector(".note")?.classList.contains("note-collapsed");
+	})).toBe(true);
 	const source = await page.evaluate(() => window.htmlEditorFlow.source);
 	const selectAndOpen = async (): Promise<void> => {
 		await frame.locator("body").evaluate((body) => {

@@ -3,6 +3,7 @@ import { isDeletablePdfAnnotationSubtype, PDF_ANNOTATION_SUBTYPES, resolvePdfVie
 import { PdfEditHistory } from "./view/pdf-edit-history";
 import type {
 	PdfHighlightCreateOptions,
+	PdfInkOp,
 	PdfSquareCreateOptions,
 	PdfNoteUpdate,
 	PdfTextNoteCreateOptions,
@@ -19,10 +20,11 @@ export type PdfDirectEditMutation =
 	| { kind: "recolor"; id: string; color: [number, number, number]; expectedHash: string }
 	| { kind: "delete"; id: string; expectedHash: string }
 	| { kind: "delete-group"; ids: string[]; expectedHash: string }
+	| { kind: "ink"; ops: PdfInkOp[]; expectedHash: string; refresh?: boolean }
 	| { kind: "free-text"; id: string; contents: string; expectedHash: string };
 
 export type PdfDirectSaveResult =
-	| { kind: "saved"; id?: string }
+	| { kind: "saved"; id?: string; ids?: Record<string, string>; hash?: string }
 	| { kind: "conflict"; candidate: Uint8Array }
 	| { kind: "failed"; error: string };
 
@@ -85,6 +87,53 @@ type PdfAnnotationDocument = PdfLoadedDocument & {
 	getPage(page: number): Promise<{ getAnnotations(): Promise<unknown[]> }>;
 };
 
+const allowedStaleRevisions = new WeakMap<object, Set<string>>();
+const latestInkRevisions = new WeakMap<object, string>();
+
+/**
+ * Allows the still-loaded PDF document to keep serving edits after an ink save
+ * that deliberately skipped reloading the viewer. Other disk changes still fail.
+ */
+export function allowPdfLoadedRevision(pdfDocument: object, hash: string): void {
+	let hashes = allowedStaleRevisions.get(pdfDocument);
+	if (!hashes) {
+		hashes = new Set();
+		allowedStaleRevisions.set(pdfDocument, hashes);
+	}
+	hashes.add(hash);
+	latestInkRevisions.set(pdfDocument, hash);
+}
+
+export function installPdfInkReloadGuard(
+	app: App, win: Window, view: FileView,
+): () => void {
+	const original = Object.getOwnPropertyDescriptor(view, "onLoadFile");
+	const load = view.onLoadFile.bind(view) as FileView["onLoadFile"];
+	const guarded = async (file: TFile): Promise<void> => {
+		if (file === view.file) {
+			const pdf = resolvePdfViewerForView(view)?.pdfDocument;
+			if (pdf && latestInkRevisions.has(pdf)) {
+				try {
+					const modules = nativeModules(win);
+					const fullPath = localPdfPath(app, file);
+					if (!modules || !fullPath) throw new Error("Desktop PDF editing is unavailable.");
+					const bytes = new Uint8Array(await modules.fs.readFile(fullPath));
+					if (latestInkRevisions.get(pdf) === digest(modules, bytes)) return;
+				} catch (error) {
+					new Notice(`HTML++ could not verify the saved ink before reloading the PDF: ${String(error)}`, 0);
+				}
+			}
+		}
+		await load(file);
+	};
+	view.onLoadFile = guarded;
+	return () => {
+		if (view.onLoadFile !== guarded) return;
+		if (original) Object.defineProperty(view, "onLoadFile", original);
+		else Reflect.deleteProperty(view, "onLoadFile");
+	};
+}
+
 export async function readPdfLoadedRevision(
 	app: App, win: Window, file: TFile, pdfDocument: PdfLoadedDocument,
 ): Promise<string> {
@@ -92,8 +141,11 @@ export async function readPdfLoadedRevision(
 	const fullPath = localPdfPath(app, file);
 	if (!modules || !fullPath) throw new Error("Desktop PDF editing is unavailable.");
 	const disk = new Uint8Array(await modules.fs.readFile(fullPath));
-	if (!equalBytes(disk, await pdfDocument.getData())) throw new Error("The PDF changed since this view was loaded. Reopen it before editing.");
-	return digest(modules, disk);
+	const diskHash = digest(modules, disk);
+	if (!equalBytes(disk, await pdfDocument.getData()) && !allowedStaleRevisions.get(pdfDocument)?.has(diskHash)) {
+		throw new Error("The PDF changed since this view was loaded. Reopen it before editing.");
+	}
+	return diskHash;
 }
 
 async function readPdfAnnotation(
@@ -350,6 +402,11 @@ function preparePdfRefresh(app: App, file: TFile): () => Promise<void> {
 	}
 }
 
+export async function refreshOpenPdfViews(app: App, file: TFile): Promise<void> {
+	const refresh = preparePdfRefresh(app, file);
+	await refresh();
+}
+
 export async function stagedSavePdfDirectEdit(
 	app: App,
 	win: Window,
@@ -403,6 +460,7 @@ async function savePdfDirectEdit(
 
 	let mutated: Uint8Array;
 	let id: string | undefined;
+	let ids: Record<string, string> | undefined;
 	try {
 		if (mutation.kind === "highlight") {
 			const result = await writer.createPdfHighlight(original, mutation.options);
@@ -424,6 +482,10 @@ async function savePdfDirectEdit(
 			mutated = await writer.deletePdfNote(original, mutation.id);
 		} else if (mutation.kind === "recolor") {
 			mutated = await writer.recolorPdfHighlight(original, mutation.id, mutation.color);
+		} else if (mutation.kind === "ink") {
+			const result = await writer.applyPdfInkOps(original, mutation.ops);
+			mutated = result.bytes;
+			ids = result.ids;
 		} else if (mutation.kind === "delete-group") {
 			if (!mutation.ids.length) throw new Error("No PDF drawing strokes were selected.");
 			mutated = await writer.deletePdfAnnotation(original, mutation.ids);
@@ -439,7 +501,34 @@ async function savePdfDirectEdit(
 	if (!history.canRecord(original, mutated)) {
 		return { kind: "failed", error: "The PDF revision is not incremental or exceeds the 16 MB undo history limit." };
 	}
-	const result = await publishPdfRevision(app, win, file, original, mutated);
+	const skipRefresh = mutation.kind === "ink" && mutation.refresh === false;
+	const hash = digest(modules, mutated);
+	const allowedDocuments = new Map<object, { hash: string | undefined; alreadyAllowed: boolean }>();
+	// The native modify handler can run before the rename promise resolves.
+	if (skipRefresh) {
+		for (const leaf of app.workspace.getLeavesOfType("pdf")) {
+			if (!(leaf.view instanceof FileView) || leaf.view.file !== file) continue;
+			const pdf = resolvePdfViewerForView(leaf.view)?.pdfDocument;
+			if (!pdf) continue;
+			allowedDocuments.set(pdf, {
+				hash: latestInkRevisions.get(pdf),
+				alreadyAllowed: allowedStaleRevisions.get(pdf)?.has(hash) ?? false,
+			});
+			allowPdfLoadedRevision(pdf, hash);
+		}
+	}
+	let result: PdfDirectSaveResult | undefined;
+	try {
+		result = await publishPdfRevision(app, win, file, original, mutated, !skipRefresh);
+	} finally {
+		if (result?.kind !== "saved") {
+			for (const [pdf, previous] of allowedDocuments) {
+				if (!previous.alreadyAllowed) allowedStaleRevisions.get(pdf)?.delete(hash);
+				if (previous.hash === undefined) latestInkRevisions.delete(pdf);
+				else latestInkRevisions.set(pdf, previous.hash);
+			}
+		}
+	}
 	if (result.kind !== "saved") return result;
 	try {
 		history.record(file, original, mutated);
@@ -447,11 +536,11 @@ async function savePdfDirectEdit(
 		history.clear(file);
 		new Notice(`The PDF was saved, but its undo history could not be recorded: ${String(error)}`, 0);
 	}
-	return { kind: "saved", id };
+	return { kind: "saved", id, ...(ids ? { ids } : {}), hash };
 }
 
 async function publishPdfRevision(
-	app: App, win: Window, file: TFile, original: Uint8Array, mutated: Uint8Array,
+	app: App, win: Window, file: TFile, original: Uint8Array, mutated: Uint8Array, refreshViews = true,
 ): Promise<PdfDirectSaveResult> {
 	const modules = nativeModules(win);
 	const fullPath = localPdfPath(app, file);
@@ -494,7 +583,7 @@ async function publishPdfRevision(
 			return { kind: "conflict", candidate: mutated };
 		}
 
-		const refresh = preparePdfRefresh(app, file);
+		const refresh = refreshViews ? preparePdfRefresh(app, file) : null;
 		try {
 			await retryRename(win, modules, tempPath, fullPath, baseHash);
 		} catch (error) {
@@ -506,13 +595,15 @@ async function publishPdfRevision(
 			await syncPdfDirectory(modules, folder);
 		} catch (error) {
 			historyFor(win)?.clear(file);
-			try { await refresh(); }
+			try { await refresh?.(); }
 			catch (refreshError) { new Notice(`The PDF was replaced, but open views could not refresh: ${String(refreshError)}`, 0); }
 			return { kind: "failed", error: `The PDF was replaced, but directory sync failed: ${String(error)}. Check the file and use Recover staged PDF edits if needed.` };
 		}
 		published = true;
-		try { await refresh(); }
-		catch (error) { new Notice(`The PDF was saved, but open views could not refresh: ${String(error)}`, 0); }
+		if (refresh) {
+			try { await refresh(); }
+			catch (error) { new Notice(`The PDF was saved, but open views could not refresh: ${String(error)}`, 0); }
+		}
 		return { kind: "saved" };
 	} catch (error) {
 		return { kind: "failed", error: `The staged PDF could not be saved: ${String(error)}. Use Recover staged PDF edits from the command palette.` };
@@ -546,7 +637,7 @@ export async function restorePdfDirectEdit(
 				const current = new Uint8Array(await modules.fs.readFile(fullPath));
 				let result: PdfDirectSaveResult = { kind: "failed", error: `Nothing to ${direction}.` };
 				await history.restore(file, direction, current, async (expected, target) => {
-					result = await publishPdfRevision(app, win, file, expected, target);
+					result = await publishPdfRevision(app, win, file, expected, target, true);
 					published = result.kind === "saved";
 					return published;
 				});

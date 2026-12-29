@@ -6,11 +6,12 @@ const bundle = buildSync({
 	stdin: {
 		contents: `
 			import { HtmlPlusPlusView } from "./src/view/html-view";
+			import { MockApp } from "commons/testing/obsidian-mock";
 			import { patchNewNote, patchNoteText } from "./src/view/annotation-patches";
 			globalThis.noteThemeTest = {
 				makeSource(source) { return patchNoteText(patchNewNote(source, document), "1", "An Obsidian note"); },
 				mount(frame) {
-					const view = new HtmlPlusPlusView({ app: {} }, { settings: { linkTemplate: "{{link}}" } });
+					const view = new HtmlPlusPlusView({ app: new MockApp() }, { settings: { linkTemplate: "{{link}}" } });
 					view.contentEl = document.querySelector(".hpp-view");
 					view.containerEl = view.contentEl;
 					view.frame = frame;

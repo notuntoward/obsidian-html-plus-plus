@@ -270,14 +270,13 @@ test("backlink double-click preserves the top toolbar selection state and select
 		window.htmlSelectionTest.setNavigableBacklink();
 	});
 	await linked.dblclick();
-	await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 50)));
-	expect(await page.evaluate(() => window.htmlSelectionTest.openedBacklinks())).toBe(1);
-	expect(await page.evaluate(() => window.htmlSelectionTest.selectedQuote()?.trim())).toBe("favored");
+	await expect.poll(() => page.evaluate(() => window.htmlSelectionTest.openedBacklinks())).toBe(1);
+	await expect.poll(() => page.evaluate(() => window.htmlSelectionTest.selectedQuote()?.trim())).toBe("favored");
 	await expect(page.locator("#toolbar")).toBeVisible();
 
 	await page.frameLocator("iframe").locator("#unlinked").dblclick();
 	await expect(page.locator("#toolbar")).toBeVisible();
-	expect(await page.evaluate(() => window.htmlSelectionTest.selectedQuote()?.trim())).toBe("ordinary");
+	await expect.poll(() => page.evaluate(() => window.htmlSelectionTest.selectedQuote()?.trim())).toBe("ordinary");
 });
 
 for (const external of [false, true]) {

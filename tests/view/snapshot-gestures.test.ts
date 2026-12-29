@@ -48,6 +48,28 @@ describe("snapshot gestures in a second document", () => {
 		scroll.mockRestore();
 	});
 
+	it("skips touch pan and zoom when another controller owns touch gestures", () => {
+		const doc = secondDocument();
+		const root = doc.documentElement;
+		const zoom = vi.fn();
+		const scroll = vi.spyOn(window, "scrollBy").mockImplementation(() => {});
+		const cleanup = installSnapshotGestures(doc, window, () => 100, zoom, { handleTouch: () => false });
+		const touch = (type: string, points: Array<{ clientX: number; clientY: number }>): Event => {
+			const event = new Event(type, { bubbles: true, cancelable: true });
+			Object.defineProperty(event, "touches", { value: points });
+			doc.body.dispatchEvent(event);
+			return event;
+		};
+		const start = touch("touchstart", [{ clientX: 100, clientY: 100 }, { clientX: 180, clientY: 100 }]);
+		expect(start.defaultPrevented).toBe(false);
+		touch("touchmove", [{ clientX: 80, clientY: 120 }, { clientX: 200, clientY: 120 }]);
+		touch("touchend", []);
+		expect(zoom).not.toHaveBeenCalled();
+		expect(scroll).not.toHaveBeenCalled();
+		expect(root.classList.contains("hpp-panning")).toBe(false);
+		cleanup();
+		scroll.mockRestore();
+	});
 	it("releases a captured pan on blur and does not intercept editable Space keys", () => {
 		const doc = secondDocument();
 		const root = doc.documentElement;

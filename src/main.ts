@@ -35,6 +35,9 @@ import {
 } from "./capture";
 import { HtmlPlusPlusView } from "./view/html-view";
 import { mountPdfToolbar, type PdfLinkOutputMode } from "./view/pdf-toolbar";
+import { openInkWidthPopover } from "./view/ink-toolbar";
+import { PdfInkSession, type PdfInkCallbacks, type PdfInkViewer } from "./view/pdf-ink";
+import type { InkColorName, InkTool } from "commons/ink";
 import { confirmPdfAnnotationDeletion, requestPdfNote } from "./view/pdf-note-modal";
 import { PdfNotesController, pdfAnnotationColor, pdfColorName, type PdfNotesDocument, type PdfNotesHost, type PdfNotesViewer } from "./view/pdf-notes";
 import { createPdfAnnotationPane, type PdfAnnotationPane } from "./view/pdf-annotation-pane";
@@ -63,7 +66,7 @@ import { AnnotationSuggest } from "./view/annotation-suggest";
 import { registerAnnotationEmbeds } from "./view/annotation-embed";
 import { isNoteHighlightFlash, targetHighlightColor, type NoteHighlightFlash } from "./view/navigation";
 import { NoteDraftRecoveryModal, readNoteDrafts, removeNoteDraft, type NoteDraft } from "./view/note-draft-recovery";
-import { offerPdfRecovery, offerPdfDirectEditSaveAs, pdfHistoryAvailable, readPdfAnnotationForDelete, readPdfAnnotationForEdit, readPdfAnnotationForFreeTextEdit, readPdfHighlightAppearance, readPdfLoadedRevision, restorePdfDirectEdit, stagedSavePdfDirectEdit, type PdfDirectEditMutation } from "./pdf-direct-edit";
+import { installPdfInkReloadGuard, offerPdfRecovery, offerPdfDirectEditSaveAs, pdfHistoryAvailable, readPdfAnnotationForDelete, readPdfAnnotationForEdit, readPdfAnnotationForFreeTextEdit, readPdfHighlightAppearance, readPdfLoadedRevision, restorePdfDirectEdit, stagedSavePdfDirectEdit, type PdfDirectEditMutation } from "./pdf-direct-edit";
 import {
 	DEFAULT_HIGHLIGHT_SLOT_APPEARANCES,
 	DEFAULT_HIGHLIGHT_SLOT_LABELS,
@@ -210,6 +213,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 	private readonly pdfReadOnlyNotes = new Map<WorkspaceLeaf, { view: FileView; notes: PdfNotesController }>();
 	private pdfRectangleActions = new Map<WorkspaceLeaf, { view: FileView; pdfPlusLoaded: boolean; dispose: () => void }>();
 	private pdfAnnotationPanes = new Map<WorkspaceLeaf, PdfAnnotationPane>();
+	private readonly pdfInkSessions = new Map<WorkspaceLeaf, { filePath: string; session: PdfInkSession }>();
 	private pdfHistoryControls = new Set<() => void>();
 	private selectedPdfAnnotations = new WeakMap<WorkspaceLeaf, { file: TFile; page: number; id: string }>();
 	private dismissPdfHighlightActions?: () => void;
@@ -712,9 +716,57 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		const pdfModifiedRef = vault.on?.("modify", (file) => {
 			if (file === view.file) refreshAnnotations();
 		});
+		let inkSession: PdfInkSession | null = null;
+		let closeInkWidth: (() => void) | null = null;
 		const toolbar = mountPdfToolbar(view.contentEl, {
-			undo: () => { void this.restorePdfHistory(view, "undo"); },
-			redo: () => { void this.restorePdfHistory(view, "redo"); },
+			undo: () => {
+				if (inkSession?.canUndo()) {
+					void inkSession.undo();
+					return;
+				}
+				void this.restorePdfHistory(view, "undo");
+			},
+			redo: () => {
+				if (inkSession?.canRedo()) {
+					void inkSession.redo();
+					return;
+				}
+				void this.restorePdfHistory(view, "redo");
+			},
+			selectInkPen: (name: InkColorName, anchor: HTMLElement) => {
+				if (!inkSession) return;
+				deactivate();
+				stopNotePlacement();
+				this.dismissPdfHighlightActions?.();
+				this.pdfArmedColors.delete(leaf);
+				toolbar.setTool(null);
+				if (inkSession.getTool() === "pen" && inkSession.getColorName() === name) {
+					if (closeInkWidth) {
+						closeInkWidth();
+						closeInkWidth = null;
+					} else {
+						closeInkWidth = openInkWidthPopover(anchor, inkSession.getWidth(), (width) => {
+							closeInkWidth = null;
+							inkSession?.setWidth(width);
+						});
+					}
+					return;
+				}
+				closeInkWidth?.();
+				closeInkWidth = null;
+				inkSession.setPen(name);
+			},
+			selectInkTool: (tool: "eraser" | "lasso") => {
+				if (!inkSession) return;
+				deactivate();
+				stopNotePlacement();
+				this.dismissPdfHighlightActions?.();
+				this.pdfArmedColors.delete(leaf);
+				toolbar.setTool(null);
+				closeInkWidth?.();
+				closeInkWidth = null;
+				inkSession.setTool(tool);
+			},
 			toggleLinkedMarks: () => this.toggleLinkedHighlightMarks(),
 			selectText: () => {
 				deactivate();
@@ -722,11 +774,17 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				this.dismissPdfHighlightActions?.();
 				this.pdfArmedColors.delete(leaf);
 				toolbar.setTool(null);
+				closeInkWidth?.();
+				closeInkWidth = null;
+				inkSession?.setTool("select");
 			},
 			selectColor: (color) => {
 				deactivate();
 				stopNotePlacement();
 				this.dismissPdfHighlightActions?.();
+				closeInkWidth?.();
+				closeInkWidth = null;
+				inkSession?.setTool("select");
 				const selection = this.captureActivePdfSelection(doc) ?? this.cachedPdfSelection(doc);
 				const next = !selection && this.pdfArmedColors.get(leaf) === color ? null : color;
 				noteColor = color;
@@ -744,7 +802,12 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			toggleAnnotationSidebar: () => annotationPane.toggle(),
 			annotationSidebarVisible: () => annotationPane.visible,
 			showSidebar: (anchor) => outlineSidebar.openMenu(doc, anchor),
-			toggleNote: () => notes.toggleSelectedPlacement(),
+			toggleNote: () => {
+				inkSession?.setTool("select");
+				closeInkWidth?.();
+				closeInkWidth = null;
+				notes.toggleSelectedPlacement();
+			},
 			showFormat: (anchor) => {
 				const menu = buildLinkFormatMenu(doc, this.settings, {
 					path: "Article.pdf", basename: "Article", subpath: "#page=2&selection=0,0,0,19",
@@ -771,6 +834,9 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				menu.showAtPosition({ x: rect.left, y: rect.bottom }, doc);
 			},
 			toggleRectangle: () => {
+				inkSession?.setTool("select");
+				closeInkWidth?.();
+				closeInkWidth = null;
 				if (selecting) deactivate();
 				else activate();
 			},
@@ -778,11 +844,89 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		const refreshHistory = (): void => {
 			const file = view.file;
 			const enabled = this.settings.pdfDirectEditing && !Platform.isMobile && !!file;
-			toolbar.setHistoryState(!!enabled && pdfHistoryAvailable(win, file, "undo"),
-				!!enabled && pdfHistoryAvailable(win, file, "redo"));
+			const localUndo = inkSession?.canUndo() ?? false;
+			const localRedo = inkSession?.canRedo() ?? false;
+			toolbar.setHistoryState(localUndo || (!!enabled && pdfHistoryAvailable(win, file, "undo")),
+				localRedo || (!!enabled && pdfHistoryAvailable(win, file, "redo")));
 		};
 		this.pdfHistoryControls.add(refreshHistory);
 		refreshHistory();
+		const inkFile = view.file;
+		if (inkFile && this.settings.pdfDirectEditing && !Platform.isMobile) {
+			let existing = this.pdfInkSessions.get(leaf);
+			if (existing && existing.filePath !== inkFile.path) {
+				existing.session.dispose();
+				this.pdfInkSessions.delete(leaf);
+				existing = undefined;
+			}
+			const inkCallbacks: PdfInkCallbacks = {
+				viewer: () => {
+					const resolved = resolvePdfViewerForView(view);
+					if (!resolved || leaf.view !== view || view.file !== inkFile) return null;
+					const containerEl = resolved.containerEl;
+					const scrollContainer = containerEl.matches(".pdf-viewer-container")
+						? containerEl : containerEl.querySelector<HTMLElement>(".pdf-viewer-container") ?? containerEl;
+					return {
+						pdfViewer: resolved.pdfViewer as unknown as PdfInkViewer["pdfViewer"],
+						scrollContainer,
+					};
+				},
+				documentToken: () => resolvePdfViewerForView(view)?.pdfDocument ?? null,
+				enabled: () => this.settings.pdfDirectEditing && !Platform.isMobile &&
+					leaf.view === view && view.file === inkFile,
+				readStoredInk: async () => {
+					const pdf = resolvePdfViewerForView(view)?.pdfDocument as { getData?: () => Promise<Uint8Array> } | undefined;
+					const bytes = pdf?.getData ? await pdf.getData() : undefined;
+					if (!bytes) return [];
+					const writer = await import("commons/pdf/direct-edit");
+					return writer.readPdfInkRecords(bytes);
+				},
+				readDocumentBytes: async () => {
+					const pdf = resolvePdfViewerForView(view)?.pdfDocument as { getData?: () => Promise<Uint8Array> } | undefined;
+					if (!pdf?.getData) throw new Error("The PDF document is not ready.");
+					return pdf.getData();
+				},
+				save: async (ops, options) => {
+					let expectedHash: string;
+					try {
+						expectedHash = await this.pdfViewRevision(leaf, view, inkFile);
+					} catch (error) {
+						new Notice(`HTML++ could not save the ink: ${String(error)}`, 0);
+						return null;
+					}
+					const refresh = options?.refresh === true;
+					const result = await this.savePdfDirectMutation(inkFile, doc, {
+						kind: "ink", ops, expectedHash, refresh,
+					}, true);
+					if (!result) return null;
+					return { ids: result.ids };
+				},
+				copyLink: async (page, ids) => {
+					const text = await this.pdfDrawingLinkText(view, page, ids);
+					const subpath = buildPdfAnnotationSubpath(page, ids[0], ids);
+					if (!subpath) {
+						new Notice("HTML++ could not build a link to the selected ink.");
+						return;
+					}
+					await this.copyPdfHighlightLink(doc, inkFile, subpath, text);
+				},
+				onToolState: (tool: InkTool, color: InkColorName, width: number) => {
+					toolbar.setInkState(tool, color, width);
+					refreshHistory();
+				},
+				onHistoryChange: refreshHistory,
+			};
+			if (existing) {
+				inkSession = existing.session;
+				inkSession.attach(view.contentEl, inkCallbacks);
+			} else {
+				inkSession = new PdfInkSession(leaf, inkFile, inkCallbacks);
+				this.pdfInkSessions.set(leaf, { filePath: inkFile.path, session: inkSession });
+				inkSession.attach(view.contentEl);
+			}
+		}
+		const releaseInkReloadGuard = inkSession
+			? installPdfInkReloadGuard(this.app, win, view) : null;
 		const onOutlineScroll = (event: Event): void => {
 			const target = event.target;
 			if (target instanceof win.Element && target.closest(".hpp-pdf-outline-panel")) return;
@@ -795,6 +939,9 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			noteColor: () => noteColor ?? this.pdfRectangleColor(),
 			beforePlacement: () => {
 				deactivate();
+				inkSession?.setTool("select");
+				closeInkWidth?.();
+				closeInkWidth = null;
 				this.dismissPdfHighlightActions?.();
 				this.pdfArmedColors.delete(leaf);
 				this.removePdfSelectionPalette(doc);
@@ -1014,6 +1161,9 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		activate = (): void => {
 			if (selecting) return;
 			this.activePdfRectangleModes.get(doc)?.();
+			inkSession?.setTool("select");
+			closeInkWidth?.();
+			closeInkWidth = null;
 			stopNotePlacement();
 			this.dismissPdfHighlightActions?.();
 			this.pdfArmedColors.delete(leaf);
@@ -1047,9 +1197,15 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			const selection = doc.getSelection();
 			const range = selection && !selection.isCollapsed && selection.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
 			if (range && container.contains(range.commonAncestorContainer)) {
+				inkSession?.setTool("select");
+				closeInkWidth?.();
+				closeInkWidth = null;
 				void notes.addNoteForRange(range);
 				return;
 			}
+			inkSession?.setTool("select");
+			closeInkWidth?.();
+			closeInkWidth = null;
 			notes.toggleSelectedPlacement();
 		};
 		doc.addEventListener("keydown", onNoteKey, true);
@@ -1067,6 +1223,10 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			container.removeEventListener("click", copyAnnotation, true);
 			container.removeEventListener("contextmenu", noteContextMenu, true);
 			this.pdfHistoryControls.delete(refreshHistory);
+			closeInkWidth?.();
+			closeInkWidth = null;
+			releaseInkReloadGuard?.();
+			inkSession?.detach();
 			this.pdfLinkFormatControls.delete(toolbar.setFormatLabel);
 			this.pdfLinkedMarksControls.delete(toolbar.setLinkedMarksShown);
 			this.pdfArmedColors.delete(leaf);
@@ -1212,7 +1372,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		doc: Document,
 		mutation: PdfDirectEditMutation,
 		quiet = false,
-	): Promise<{ kind: "saved"; id?: string } | null> {
+	): Promise<{ kind: "saved"; id?: string; ids?: Record<string, string>; hash?: string } | null> {
 		if (!this.settings.pdfDirectEditing || Platform.isMobile) {
 			new Notice("Direct PDF editing is unavailable; no changes were saved.");
 			return null;
@@ -2121,6 +2281,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				if (leaf.view instanceof HtmlPlusPlusView) tasks.add(() => (leaf.view as HtmlPlusPlusView).flushNotesBeforeQuit());
 			}
 			for (const notes of this.pdfNotes.values()) tasks.add(() => notes.flushDrafts());
+			for (const { session } of this.pdfInkSessions.values()) tasks.add(async () => { await session.flush(); });
 		}));
 		this.registerView(VIEW_TYPE, (leaf) => new HtmlPlusPlusView(leaf, this));
 		onEachDocument(this, "keydown", (event) => {
@@ -2434,6 +2595,10 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		this.register(registerPdfSharedFeature(this.app, "navigation", () => installPdfSubpathNavigation(this.app)));
 		this.register(registerPdfSharedFeature(this.app, "embed", () => installPdfRectEmbeds(this.app)));
 		this.register(() => this.dismissPdfHighlightActions?.());
+		this.register(() => {
+			for (const entry of this.pdfInkSessions.values()) entry.session.dispose();
+			this.pdfInkSessions.clear();
+		});
 		this.registerEvent(this.app.workspace.on("active-leaf-change", (leaf) => {
 			if (leaf !== this.pdfHighlightActionsLeaf) this.dismissPdfHighlightActions?.();
 		}));

@@ -4,6 +4,7 @@ import {
 	Menu,
 	Modal,
 	Notice,
+	Platform,
 	TFile,
 	setTooltip,
 	type IconName,
@@ -88,6 +89,10 @@ import {
 } from "./element-cut-patches";
 import { editInfobarMessage } from "./infobar-edit";
 import { patchInfobarContent, readInfobarContentFromDocument } from "./infobar-patch";
+import { patchHtmlInk } from "./ink-source";
+import { HtmlInkSession } from "./html-ink";
+import { openInkWidthPopover } from "./ink-toolbar";
+import type { InkColorName } from "commons/ink";
 import { init as initSingleFileNotes } from "single-file-core/core/notes.js";
 import { AnnotationWriteCancelledError, writeAnnotationPatch, type PreparedAnnotationWrite } from "./annotation-write";
 import { createDocumentTextIndex, type DocumentTextIndex } from "./document-text";
@@ -140,7 +145,8 @@ import { applyResponsiveTitleRepair } from "./responsive-title";
 import { isWholeFileLink, linkingMarkdownFiles, toFileBacklink, type FileBacklink } from "./file-backlinks";
 import { applySnapshotZoomLayout } from "./snapshot-zoom";
 import {
-	installSnapshotGestures, MAX_SNAPSHOT_ZOOM, MIN_SNAPSHOT_ZOOM, type SnapshotZoomAnchor,
+	installSnapshotGestures, MAX_SNAPSHOT_ZOOM, MIN_SNAPSHOT_ZOOM, createSnapshotZoomer,
+	type SnapshotZoomAnchor,
 } from "./snapshot-gestures";
 
 const VIEW_TYPE = "html-plus-plus";
@@ -343,6 +349,9 @@ export class HtmlPlusPlusView extends EditableFileView {
 	readonly plugin: HtmlViewPlugin;
 	private frame: HTMLIFrameElement | null = null;
 	private toolbar: ReturnType<typeof mountAnnotationToolbar> | null = null;
+	private htmlInk: HtmlInkSession | null = null;
+	private htmlInkPath = "";
+	private closeInkWidth: (() => void) | null = null;
 	private outlinePanel: OutlinePanel<HTMLElement> | null = null;
 	private outlineActiveTracker: OutlineActiveTracker<HTMLElement> | null = null;
 	private thumbnailsPanel: HtmlThumbnailsPanel | null = null;
@@ -392,10 +401,27 @@ export class HtmlPlusPlusView extends EditableFileView {
 		outlinePanelVisible: false,
 		infobarEditable: false,
 	};
+	private readonly snapshotZoomer = createSnapshotZoomer(
+		() => this.toolbarState.zoomPercent,
+		(percent, anchor) => this.setSnapshotZoom(percent, anchor),
+	);
 	readonly annotationActions: AnnotationActions = {
-		undo: () => void this.undoLastAnnotationWrite(),
-		redo: () => void this.redoLastAnnotationWrite(),
+		undo: () => {
+			if (this.htmlInk?.canUndo()) {
+				void this.htmlInk.undo();
+				return;
+			}
+			void this.undoLastAnnotationWrite();
+		},
+		redo: () => {
+			if (this.htmlInk?.canRedo()) {
+				void this.htmlInk.redo();
+				return;
+			}
+			void this.redoLastAnnotationWrite();
+		},
 		pointer: () => {
+			this.exitInkTool();
 			this.setAreaCaptureMode(false);
 			this.stopCleanupMode(false);
 			this.clearNotePlacement(false);
@@ -404,12 +430,14 @@ export class HtmlPlusPlusView extends EditableFileView {
 			this.setSelectionToolbarVisible(false);
 		},
 		highlighter: () => {
+			this.exitInkTool();
 			this.setAreaCaptureMode(false);
 			this.stopCleanupMode(false);
 			this.clearNotePlacement(false);
 			this.setHighlightMode(!this.toolbarState.highlightMode);
 		},
 		armColor: (color) => {
+			this.exitInkTool();
 			this.setAreaCaptureMode(false);
 			this.stopCleanupMode(false);
 			this.clearNotePlacement(false);
@@ -417,6 +445,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 			this.setHighlightMode(true);
 		},
 		selectColor: (color) => {
+			this.exitInkTool();
 			this.setAreaCaptureMode(false);
 			const hasSelection = !!this.selectedRange && !!this.selectedQuote;
 			if (hasSelection) {
@@ -440,6 +469,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 		},
 		highlight: (color) => this.highlightSelection(color),
 		note: () => {
+			this.exitInkTool();
 			this.setAreaCaptureMode(false);
 			if (this.toolbarState.cleanupMode) this.stopCleanupMode(false);
 			this.activateNoteTool();
@@ -464,6 +494,8 @@ export class HtmlPlusPlusView extends EditableFileView {
 		keepContent: () => this.setCleanupMode("keep"),
 		editInfobar: () => void this.editSnapshotInfobar(),
 		linkedMarks: () => this.plugin.toggleLinkedHighlightMarks?.(),
+		selectInkPen: (name, anchor) => this.selectInkPen(name, anchor),
+		selectInkTool: (tool) => this.selectInkTool(tool),
 	};
 	private cleanupTargeting: CleanupTargeting | null = null;
 	private cleanupPreviewFrame: HTMLIFrameElement | null = null;
@@ -661,6 +693,12 @@ export class HtmlPlusPlusView extends EditableFileView {
 
 	override async onUnloadFile(file: TFile): Promise<void> {
 		if (this.file?.path !== file.path) return;
+		if (this.htmlInk) {
+			await this.htmlInk.flush().catch(() => false);
+			this.htmlInk.dispose();
+			this.htmlInk = null;
+			this.htmlInkPath = "";
+		}
 		this.stopCleanupMode(false);
 		try {
 			await this.flushNoteDrafts();
@@ -689,6 +727,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 			(menu, position) => this.showSnapshotMenu(menu, position));
 		this.createAreaToolButton();
 		this.createHighlightControls();
+		this.ensureHtmlInk();
 		this.notePlacementStatus = this.contentEl.createDiv({
 			cls: "hpp-note-placement-status",
 			attr: { role: "status", "aria-live": "polite", "aria-atomic": "true" },
@@ -3007,10 +3046,98 @@ export class HtmlPlusPlusView extends EditableFileView {
 	}
 
 	private updateTopToolbarState(): void {
+		if (this.htmlInk) {
+			this.toolbarState.inkTool = this.htmlInk.getTool();
+			this.toolbarState.inkColor = this.htmlInk.getColorName();
+			this.toolbarState.inkWidth = this.htmlInk.getWidth();
+		}
 		this.toolbar?.update(!!this.notePlacement);
 		if (this.areaCaptureEnabled) {
 			this.toolbar?.element.querySelector<HTMLButtonElement>('[data-action="pointer"]')?.setAttribute("aria-pressed", "false");
 		}
+	}
+
+	private ensureHtmlInk(): void {
+		const path = this.file?.path ?? "";
+		if (this.htmlInk && this.htmlInkPath === path && path) return;
+		this.closeInkWidth?.();
+		this.closeInkWidth = null;
+		this.htmlInk?.dispose();
+		this.htmlInk = new HtmlInkSession({
+			enabled: () => !Platform.isMobile && !!this.frame?.contentDocument && !!this.file && this.frameReady,
+			frame: () => {
+				const frame = this.frame;
+				const doc = frame?.contentDocument;
+				const win = frame?.contentWindow;
+				return frame && doc?.body && win ? { frame, doc, win } : null;
+			},
+			zoom: (factor, point) => this.snapshotZoomer.zoomBy(factor, point),
+			save: (records) => this.saveNativeEditor((source, recordPatches) => {
+				const doc = this.frame?.contentDocument;
+				if (!doc) throw new Error("The snapshot frame is unavailable.");
+				return patchHtmlInk(source, doc, records, recordPatches);
+			}, undefined, true, undefined, true),
+			copyLink: async (ids) => {
+				const id = ids[0];
+				if (!id) return;
+				await this.copyAnnotationLink(buildAnnotationSubpath({ type: "ink", id }), "Ink annotation", DEFAULT_COLOR, id);
+			},
+			onToolState: (tool, colorName, width) => {
+				this.toolbarState.inkTool = tool;
+				this.toolbarState.inkColor = colorName;
+				this.toolbarState.inkWidth = width;
+				this.updateTopToolbarState();
+			},
+			onHistoryChange: () => this.updateTopToolbarState(),
+		});
+		this.htmlInkPath = path;
+		this.htmlInk.notifyTool();
+	}
+
+	private exitInkTool(): void {
+		this.closeInkWidth?.();
+		this.closeInkWidth = null;
+		this.htmlInk?.setTool("select");
+	}
+
+	private selectInkPen(name: InkColorName, anchor: HTMLElement): void {
+		const ink = this.htmlInk;
+		if (!ink) return;
+		this.setAreaCaptureMode(false);
+		this.stopCleanupMode(false);
+		this.clearNotePlacement(false);
+		this.setHighlightMode(false);
+		this.clearSelectedHighlight();
+		this.setSelectionToolbarVisible(false);
+		if (ink.getTool() === "pen" && ink.getColorName() === name) {
+			if (this.closeInkWidth) {
+				this.closeInkWidth();
+				this.closeInkWidth = null;
+			} else {
+				this.closeInkWidth = openInkWidthPopover(anchor, ink.getWidth(), (width) => {
+					this.closeInkWidth = null;
+					ink.setWidth(width);
+				});
+			}
+			return;
+		}
+		this.closeInkWidth?.();
+		this.closeInkWidth = null;
+		ink.setPen(name);
+	}
+
+	private selectInkTool(tool: "eraser" | "lasso"): void {
+		const ink = this.htmlInk;
+		if (!ink) return;
+		this.setAreaCaptureMode(false);
+		this.stopCleanupMode(false);
+		this.clearNotePlacement(false);
+		this.setHighlightMode(false);
+		this.clearSelectedHighlight();
+		this.setSelectionToolbarVisible(false);
+		this.closeInkWidth?.();
+		this.closeInkWidth = null;
+		ink.setTool(tool);
 	}
 
 	refreshCopyControls(): void {
@@ -3472,6 +3599,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 			return;
 		}
 		if (enabled) {
+			this.exitInkTool();
 			this.stopCleanupMode(false);
 			this.clearNotePlacement(false);
 			this.setHighlightMode(false);
@@ -3568,6 +3696,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 	}
 
 	private setHighlightMode(enabled: boolean): void {
+		if (enabled) this.exitInkTool();
 		this.toolbarState.highlightMode = enabled;
 		if (enabled) this.setSelectionToolbarVisible(false);
 		this.frame?.contentDocument?.documentElement.classList.toggle("hpp-highlight-mode-active", enabled);
@@ -3834,6 +3963,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 	}
 
 	private activateNoteTool(): void {
+		this.exitInkTool();
 		if (this.notePlacement) {
 			this.cancelNotePlacement();
 			return;
@@ -4232,6 +4362,8 @@ export class HtmlPlusPlusView extends EditableFileView {
 		}
 		this.installFrameDomHelpers(doc);
 		this.installAreaOverlays(doc);
+		this.ensureHtmlInk();
+		this.htmlInk?.attach();
 		this.bindFrameEvents(doc, win);
 		this.refreshOutline();
 		if (this.thumbnailsPanel?.visible) this.thumbnailsPanel.refresh();
@@ -4651,6 +4783,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 			doc, win,
 			() => this.toolbarState.zoomPercent,
 			(percent, anchor) => this.setSnapshotZoom(percent, anchor),
+			{ handleTouch: () => !this.htmlInk?.handlesTouch(), zoomer: this.snapshotZoomer },
 		));
 		this.frameCleanups.push(
 			() => doc.removeEventListener("keydown", onKeydown),
@@ -4773,6 +4906,19 @@ export class HtmlPlusPlusView extends EditableFileView {
 		if (!this.frameReady || !this.pendingSubpath || !this.textIndex) return;
 		const annotation = parseAnnotationSubpath(this.pendingSubpath);
 		if (!annotation) return;
+		if (annotation.type === "ink") {
+			const doc = this.frame?.contentDocument;
+			const svg = Array.from(doc?.querySelectorAll<SVGSVGElement>("svg[data-hpp-ink-id]") ?? [])
+				.find((candidate) => candidate.dataset.hppInkId === annotation.id);
+			if (!svg) {
+				new Notice("HTML++ could not find this saved ink stroke in the snapshot.");
+				return;
+			}
+			const anchor = svg.parentElement ?? svg;
+			anchor.scrollIntoView({ block: "center", inline: "center" });
+			anchor.animate([{ outline: "3px solid currentColor" }, { outline: "none" }], { duration: FLASH_DURATION });
+			return;
+		}
 		if (annotation.type === "area") {
 			const doc = this.frame?.contentDocument;
 			const resolved = doc?.body ? resolveAreaMarker(doc.body, annotation) : null;
@@ -5171,6 +5317,9 @@ export class HtmlPlusPlusView extends EditableFileView {
 	}
 
 	private clearFrame(): void {
+		this.closeInkWidth?.();
+		this.closeInkWidth = null;
+		this.htmlInk?.detach();
 		this.setAreaCaptureMode(false);
 		this.clearAreaOverlays();
 		this.hoveredNotePin = null;

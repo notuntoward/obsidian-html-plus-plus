@@ -9,7 +9,7 @@ import { MockNotice } from "commons/testing/obsidian-mock";
 import HtmlPlusPlusPlugin from "../src/main";
 import * as crypto from "node:crypto";
 import * as path from "node:path";
-import { offerPdfRecovery, listPdfRecoveryCandidates, recoverPdfCandidate, offerPdfDirectEditSaveAs, pdfHistoryAvailable, readPdfAnnotationForDelete, readPdfAnnotationForEdit, readPdfAnnotationForFreeTextEdit, readPdfLoadedRevision, restorePdfDirectEdit, stagedSavePdfDirectEdit, type PdfDirectEditMutation } from "../src/pdf-direct-edit";
+import { allowPdfLoadedRevision, installPdfInkReloadGuard, offerPdfRecovery, listPdfRecoveryCandidates, recoverPdfCandidate, offerPdfDirectEditSaveAs, pdfHistoryAvailable, readPdfAnnotationForDelete, readPdfAnnotationForEdit, readPdfAnnotationForFreeTextEdit, readPdfLoadedRevision, restorePdfDirectEdit, stagedSavePdfDirectEdit, type PdfDirectEditMutation } from "../src/pdf-direct-edit";
 
 vi.mock("commons/pdf/direct-edit", () => ({
 	preflightPdfDirectEdit: vi.fn(async () => ({ ok: true })),
@@ -58,6 +58,38 @@ async function fixture() {
 }
 
 const note = (content = "original"): PdfDirectEditMutation => ({ kind: "note", options: { page: 1, point: [1, 1], contents: "note" }, expectedHash: crypto.createHash("sha256").update(content).digest("hex") });
+
+it("skips only known ink revisions and restores the native PDF load handler", async () => {
+	const { fullPath, file, app, win } = await fixture();
+	const pdf = { numPages: 1 };
+	const load = vi.fn(async () => {});
+	const view = Object.create(FileView.prototype) as FileView;
+	Object.defineProperties(view, {
+		file: { value: file },
+		containerEl: { value: document.createElement("div") },
+		pdfViewer: { value: { currentScale: 1, pdfDocument: pdf } },
+		onLoadFile: { configurable: true, writable: true, value: load },
+	});
+	allowPdfLoadedRevision(pdf, crypto.createHash("sha256").update("original").digest("hex"));
+	const release = installPdfInkReloadGuard(app, win, view);
+	try {
+		await view.onLoadFile(file);
+		expect(load).not.toHaveBeenCalled();
+		await writeFile(fullPath, "new ink");
+		allowPdfLoadedRevision(pdf, crypto.createHash("sha256").update("new ink").digest("hex"));
+		await view.onLoadFile(file);
+		expect(load).not.toHaveBeenCalled();
+		await writeFile(fullPath, "original");
+		await view.onLoadFile(file);
+		expect(load, "a known older ink revision is still an external change").toHaveBeenCalledExactlyOnceWith(file);
+		await writeFile(fullPath, "external change");
+		await view.onLoadFile(file);
+		expect(load).toHaveBeenCalledTimes(2);
+	} finally {
+		release();
+	}
+	expect(view.onLoadFile).toBe(load);
+});
 
 describe("PDF crash recovery", () => {
 	it("copies staged candidates without modifying them or overwriting an existing copy", async () => {

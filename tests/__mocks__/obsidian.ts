@@ -10,6 +10,10 @@ export function setTooltip(el: HTMLElement, tooltip: string): void {
 	el.setAttribute("aria-description", tooltip);
 }
 
+export function getIcon(icon: string): string {
+	return icon;
+}
+
 export class App extends MockApp {
 	private storage = new Map<string, unknown>();
 	hotkeyManager = {

@@ -6,28 +6,60 @@ export interface SnapshotZoomAnchor {
 	y: number;
 }
 
+export interface SnapshotZoomer {
+	zoomBy(factor: number, anchor: SnapshotZoomAnchor): void;
+}
+
+export function createSnapshotZoomer(
+	getZoom: () => number,
+	setZoom: (percent: number, anchor: SnapshotZoomAnchor) => void,
+): SnapshotZoomer {
+	return createGestureZoomer(getZoom, setZoom, MIN_SNAPSHOT_ZOOM, MAX_SNAPSHOT_ZOOM);
+}
+
+export function createGestureZoomer(
+	getZoom: () => number,
+	setZoom: (value: number, anchor: SnapshotZoomAnchor) => void,
+	min: number,
+	max: number,
+): SnapshotZoomer {
+	let preciseZoom = getZoom();
+	let appliedZoom = preciseZoom;
+	return {
+		zoomBy: (factor: number, anchor: SnapshotZoomAnchor): void => {
+			const current = getZoom();
+			if (current !== appliedZoom) preciseZoom = current;
+			if (!Number.isFinite(factor) || factor <= 0) return;
+			preciseZoom = Math.min(max, Math.max(min, preciseZoom * factor));
+			setZoom(preciseZoom, anchor);
+			appliedZoom = getZoom();
+		},
+	};
+}
+
+export interface SnapshotGestureOptions {
+	/** Return false when another controller owns touch pan/pinch (for example, ink navigation). */
+	handleTouch?: () => boolean;
+	/** Shared zoom accumulator so wheel, toolbar and ink pinch keep one precise zoom value. */
+	zoomer?: SnapshotZoomer;
+}
+
 /** Gesture coordinates and scrolling stay in the snapshot's own viewport. */
 export function installSnapshotGestures(
 	doc: Document,
 	win: Window,
 	getZoom: () => number,
 	setZoom: (percent: number, anchor: SnapshotZoomAnchor) => void,
+	options: SnapshotGestureOptions = {},
 ): () => void {
+	const zoomer = options.zoomer ?? createSnapshotZoomer(getZoom, setZoom);
+	const zoomBy = (factor: number, anchor: SnapshotZoomAnchor): void => zoomer.zoomBy(factor, anchor);
 	const root = doc.documentElement;
 	const ElementConstructor = win.document.defaultView!.Element;
 	let spaceHeld = false;
 	let pan: { id: number; x: number; y: number } | null = null;
 	let suppressClick = false;
 	let touch: { x: number; y: number; distance: number } | null = null;
-	let preciseZoom = getZoom();
-	let appliedZoom = preciseZoom;
-	const zoomBy = (factor: number, anchor: SnapshotZoomAnchor): void => {
-		const current = getZoom();
-		if (current !== appliedZoom) preciseZoom = current;
-		preciseZoom = Math.min(MAX_SNAPSHOT_ZOOM, Math.max(MIN_SNAPSHOT_ZOOM, preciseZoom * factor));
-		setZoom(preciseZoom, anchor);
-		appliedZoom = getZoom();
-	};
 	const editable = (event: Event): boolean => event.composedPath().some((target) =>
 		target instanceof ElementConstructor &&
 		target.matches('input, textarea, select, [contenteditable]:not([contenteditable="false"])'),
@@ -116,11 +148,20 @@ export function installSnapshotGestures(
 			distance: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
 		};
 	};
+	const handleTouch = (): boolean => options.handleTouch?.() ?? true;
 	const onTouchStart = (event: TouchEvent): void => {
+		if (!handleTouch()) {
+			touch = null;
+			return;
+		}
 		touch = interactive(event) ? null : touchGeometry(event);
 		if (touch) event.preventDefault();
 	};
 	const onTouchMove = (event: TouchEvent): void => {
+		if (!handleTouch()) {
+			touch = null;
+			return;
+		}
 		const next = touchGeometry(event);
 		if (!touch || !next) return;
 		event.preventDefault();

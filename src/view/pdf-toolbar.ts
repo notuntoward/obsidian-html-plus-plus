@@ -1,5 +1,7 @@
 import { Menu } from "obsidian";
 import { addDisplacedLinkedMarksItem, addDisplacedOverflowItems, createHistoryControls, createHighlightSwatch, createLinkFormatButton, createToolbarButton, createToolbarShell, HIGHLIGHT_SLOT_ORDER, toolbarActions, updateLinkedMarksButton } from "./annotation-toolbar";
+import { createInkControls } from "./ink-toolbar";
+import type { InkColorName, InkTool } from "commons/ink";
 import type { HighlightColorName } from "commons/color";
 
 export type PdfLinkOutputMode = "clipboard" | "note";
@@ -21,6 +23,8 @@ export interface PdfToolbarActions {
 	toggleLinkedMarks(): void;
 	toggleAnnotationSidebar(): void;
 	annotationSidebarVisible(): boolean;
+	selectInkPen(colorName: InkColorName, anchor: HTMLElement): void;
+	selectInkTool(tool: "eraser" | "lasso"): void;
 }
 
 export interface PdfToolbarOptions {
@@ -70,6 +74,14 @@ export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions, o
 		action: () => actions.toggleNote(),
 	});
 	note.setAttribute("aria-pressed", "false");
+	const inkControls = createInkControls(group, {
+		label: "PDF ink pens",
+		tabIndex: 0,
+		onPen: (name, anchor) => actions.selectInkPen(name, anchor),
+		onEraser: () => actions.selectInkTool("eraser"),
+		onLasso: () => actions.selectInkTool("lasso"),
+	});
+	group.append(inkControls.element);
 	const rectangleButton = createToolbarButton(group, {
 		label: "Select a PDF rectangle to output its embed link", icon: "crop", text: "Area", textClass: "hpp-tool-label", className: "hpp-tool-cell",
 		dataAction: "pdf-rectangle", tabIndex: 0, action: () => actions.toggleRectangle(),
@@ -117,6 +129,9 @@ export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions, o
 			linkedMarks.getAttribute("aria-pressed") === "true",
 			pdfPlusCoexistence ? undefined : () => actions.toggleLinkedMarks(),
 		);
+		if (element.classList.contains("hpp-fit-ink-pens")) {
+			inkControls.addOverflowItems(menu, shell.more, element.classList.contains("hpp-fit-ink-tools"));
+		}
 		const rect = anchor.getBoundingClientRect();
 		menu.showAtPosition({ x: rect.left, y: rect.bottom }, host.ownerDocument);
 	};
@@ -177,9 +192,18 @@ export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions, o
 	});
 	observer.observe(host, { childList: true, subtree: !pdfPlusCoexistence });
 	if (!pdfPlusCoexistence) integrateNative();
+	let currentTool: HighlightColorName | "note" | "area" | null = null;
+	const inkState: { tool: InkTool; colorName: InkColorName; width: number } = {
+		tool: "select", colorName: "black", width: 1.25,
+	};
+	const renderInkSelection = (): void => {
+		inkControls.update(inkState.tool, inkState.colorName, inkState.width);
+		pointer.setAttribute("aria-pressed", String(currentTool === null && inkState.tool === "select"));
+	};
 	return {
 		element,
 		note,
+		inkControls,
 		fit: shell.fit,
 		setHistoryState: (undo: boolean, redo: boolean): void => {
 			history.undo.disabled = !undo;
@@ -190,9 +214,17 @@ export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions, o
 			formatButton.title = `Link format: ${label}`;
 		},
 		setLinkedMarksShown: (shown: boolean) => updateLinkedMarksButton(linkedMarks, shown),
+		setInkState(tool: InkTool, colorName: InkColorName, width: number): void {
+			inkState.tool = tool;
+			inkState.colorName = colorName;
+			inkState.width = width;
+			renderInkSelection();
+			shell.fit();
+		},
 		setTool(tool: HighlightColorName | "note" | "area" | null): void {
+			currentTool = tool;
 			const color = tool === "note" || tool === "area" ? null : tool;
-			pointer.setAttribute("aria-pressed", String(tool === null));
+			pointer.setAttribute("aria-pressed", String(tool === null && inkState.tool === "select"));
 			note.setAttribute("aria-pressed", String(tool === "note"));
 			rectangleButton.setAttribute("aria-pressed", String(tool === "area"));
 			if (color) host.style.setProperty("--hpp-pdf-selection-color", getSelectionColor(color));
@@ -204,6 +236,7 @@ export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions, o
 			}
 		},
 		destroy(): void {
+			inkControls.destroy();
 			shell.destroy();
 			observer.disconnect();
 			restoreNative?.();

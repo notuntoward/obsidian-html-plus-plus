@@ -1,5 +1,7 @@
 import { getIcon, Menu, setIcon, type IconName } from "obsidian";
 import { paintToolbarNoteButton } from "./note-chrome";
+import { createInkControls } from "./ink-toolbar";
+import type { InkColorName, InkTool } from "commons/ink";
 import {
 	getHighlightColor,
 	getHighlightTextColor,
@@ -41,6 +43,9 @@ export interface AnnotationToolbarState {
 	outlinePanelVisible?: boolean;
 	linkedMarksShown?: boolean;
 	infobarEditable: boolean;
+	inkTool?: InkTool;
+	inkColor?: InkColorName;
+	inkWidth?: number;
 }
 
 export const toolbarActions = {
@@ -77,6 +82,8 @@ export type AnnotationActions = Record<ToolbarActionId, () => void> & {
 	toggleSidebar?(): void;
 	toggleThumbnails?(): void;
 	toggleOutline?(): void;
+	selectInkPen?(name: InkColorName, anchor: HTMLElement): void;
+	selectInkTool?(tool: "eraser" | "lasso"): void;
 };
 
 export interface ToolbarSettings extends Partial<Record<HighlightSlotLabelSettingKey, string>> {
@@ -175,7 +182,7 @@ export function createToolbarFit(
 export const TOOLBAR_FIT_LEVELS = [
 	"hpp-fit-linked-marks",
 	"hpp-fit-format-label", "hpp-fit-note-label", "hpp-fit-cleanup",
-	"hpp-fit-history", "hpp-fit-zoom", "hpp-fit-sidebar",
+	"hpp-fit-history", "hpp-fit-zoom", "hpp-fit-sidebar", "hpp-fit-ink-pens", "hpp-fit-ink-tools",
 ] as const;
 
 export interface ToolbarShellOptions {
@@ -399,6 +406,14 @@ export function mountAnnotationToolbar(
 	const note = button(tools, "note", "hpp-tool-cell");
 	const noteLabel = note.createSpan({ cls: "hpp-note-label hpp-tool-label", text: "Note" });
 	note.setAttribute("aria-keyshortcuts", "N");
+	const inkControls = createInkControls(tools, {
+		label: "Snapshot ink pens",
+		tabIndex: -1,
+		onPen: (name, anchor) => actions.selectInkPen?.(name, anchor),
+		onEraser: () => actions.selectInkTool?.("eraser"),
+		onLasso: () => actions.selectInkTool?.("lasso"),
+	});
+	tools.append(inkControls.element);
 	const clean = tools.createEl("button", {
 		cls: "hpp-toolbar-button hpp-tool-cell hpp-cleanup",
 		attr: {
@@ -469,6 +484,9 @@ export function mountAnnotationToolbar(
 			.setChecked(state.infobarEditable)
 			.onClick(() => actions.editInfobar()));
 		addDisplacedLinkedMarksItem(menu, linkedMarks, !!state.linkedMarksShown, actions.linkedMarks);
+		if (element.classList.contains("hpp-fit-ink-pens")) {
+			inkControls.addOverflowItems(menu, shell.more, element.classList.contains("hpp-fit-ink-tools"));
+		}
 		showMenu(anchor, menu);
 	});
 	clean.addEventListener("click", () => {
@@ -545,11 +563,16 @@ export function mountAnnotationToolbar(
 		},
 		update(placingNote: boolean): void {
 			const tool = activeTool(state, placingNote);
+			const inkTool = state.inkTool ?? "select";
+			const inkColor = state.inkColor ?? "black";
+			const inkWidth = state.inkWidth ?? 1.25;
+			const inkActive = inkTool !== "select";
+			inkControls.update(inkTool, inkColor, inkWidth);
 			element.classList.toggle("hpp-cleanup-active", tool === "remove" || tool === "keep");
-			pointer.setAttribute("aria-pressed", String(tool === "select"));
-			pens.dataset.pressed = String(tool === "pen");
+			pointer.setAttribute("aria-pressed", String(tool === "select" && !inkActive));
+			pens.dataset.pressed = String(tool === "pen" && !inkActive);
 			for (const swatch of swatches) {
-				const active = tool === "pen" && swatch.dataset.highlightColor === state.activeHighlightColor;
+				const active = tool === "pen" && !inkActive && swatch.dataset.highlightColor === state.activeHighlightColor;
 				swatch.setAttribute("aria-pressed", String(active));
 				swatch.classList.toggle("hpp-pen-armed", active);
 				const label = getHighlightSlotLabel(settings, swatch.dataset.highlightColor as HighlightColorName);

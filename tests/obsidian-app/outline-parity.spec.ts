@@ -1,7 +1,7 @@
-import { inflateSync } from "node:zlib";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { launchObsidian, PLUGIN_ID } from "./harness";
 import { buildSyntheticPdf } from "./fixtures/build-synthetic-pdf";
+import { decodePngPixel } from "./screen-pixels";
 
 async function settledBox(locator: Locator): Promise<{ x: number; y: number; width: number; height: number } | null> {
 	await locator.page().waitForFunction(() => !document.querySelector(".menu"));
@@ -129,62 +129,6 @@ async function markerStyle(page: Page, selector: string): Promise<{ bg: string; 
 			shadow: style.boxShadow,
 		};
 	}, selector);
-}
-
-function decodePngPixel(png: Buffer, x: number, y: number): [number, number, number] {
-	let offset = 8;
-	let width = 0;
-	let height = 0;
-	let colorType = 0;
-	let bitDepth = 0;
-	const idat: Buffer[] = [];
-	while (offset < png.length) {
-		const length = png.readUInt32BE(offset);
-		const type = png.toString("ascii", offset + 4, offset + 8);
-		const chunk = png.subarray(offset + 8, offset + 8 + length);
-		offset += 12 + length;
-		if (type === "IHDR") {
-			width = chunk.readUInt32BE(0);
-			height = chunk.readUInt32BE(4);
-			bitDepth = chunk[8];
-			colorType = chunk[9];
-		} else if (type === "IDAT") idat.push(chunk);
-	}
-	if (bitDepth !== 8 || (colorType !== 2 && colorType !== 6)) throw new Error("Unsupported screenshot PNG");
-	const bytesPerPixel = colorType === 6 ? 4 : 3;
-	const stride = width * bytesPerPixel;
-	const raw = inflateSync(Buffer.concat(idat));
-	const rows: Buffer[] = [];
-	let cursor = 0;
-	let previous = Buffer.alloc(stride);
-	for (let rowIndex = 0; rowIndex < height; rowIndex++) {
-		const filter = raw[cursor++];
-		const row = Buffer.from(raw.subarray(cursor, cursor + stride));
-		cursor += stride;
-		for (let index = 0; index < stride; index++) {
-			const left = index >= bytesPerPixel ? row[index - bytesPerPixel] : 0;
-			const up = previous[index];
-			const upLeft = index >= bytesPerPixel ? previous[index - bytesPerPixel] : 0;
-			if (filter === 1) row[index] = (row[index] + left) & 255;
-			else if (filter === 2) row[index] = (row[index] + up) & 255;
-			else if (filter === 3) row[index] = (row[index] + ((left + up) >> 1)) & 255;
-			else if (filter === 4) {
-				const p = left + up - upLeft;
-				const pa = Math.abs(p - left);
-				const pb = Math.abs(p - up);
-				const pc = Math.abs(p - upLeft);
-				const predictor = pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft;
-				row[index] = (row[index] + predictor) & 255;
-			}
-		}
-		rows.push(row);
-		previous = row;
-	}
-	const clampedX = Math.max(0, Math.min(width - 1, Math.round(x)));
-	const clampedY = Math.max(0, Math.min(height - 1, Math.round(y)));
-	const row = rows[clampedY];
-	const base = clampedX * bytesPerPixel;
-	return [row[base], row[base + 1], row[base + 2]];
 }
 
 function luminance(pixel: [number, number, number]): number {
