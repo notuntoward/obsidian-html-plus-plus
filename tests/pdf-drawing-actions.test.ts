@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App, FileView, type WorkspaceLeaf } from "obsidian";
+import { INK_PENS } from "commons/ink";
 import { MockMenu, MockNotice } from "commons/testing/obsidian-mock";
 import HtmlPlusPlusPlugin, { DEFAULT_SETTINGS } from "../src/main";
 
@@ -17,6 +18,7 @@ function fixture(annotations: unknown[]) {
 	const app = new App();
 	const plugin = new HtmlPlusPlusPlugin(app, { id: "html-plus-plus", name: "HTML++" } as never);
 	plugin.settings = { ...DEFAULT_SETTINGS, pdfDirectEditing: true };
+	plugin["readPdfInkAnnotationContents"] = vi.fn(async () => ({ contents: "", expectedHash: "hash" }));
 	const container = document.createElement("div");
 	container.innerHTML = `<div class="pdf-viewer-container"><div class="page" data-page-number="2"><div class="textLayer"></div><div class="annotationLayer"></div></div></div>`;
 	const page = container.querySelector<HTMLElement>(".page")!;
@@ -83,12 +85,15 @@ describe("PDF drawing actions", () => {
 			const toolbar = container.querySelector<HTMLElement>(".hpp-saved-highlight-actions")!;
 			expect(toolbar.querySelector(".hpp-annotation-edit-text")).toBeNull();
 			expect(toolbar.querySelector(".hpp-annotation-color")).toBeNull();
-			expect(toolbar.querySelector('[aria-label="Add note"]')).toBeNull();
+			expect(toolbar.querySelector('[aria-label="Add note"]'), "saved drawings need the same note action as live ink").not.toBeNull();
+			expect(Array.from(toolbar.querySelectorAll("[data-ink-color]"), (button) => button.getAttribute("data-ink-color")),
+				"saved drawings offer the shared ink colors").toEqual(INK_PENS.map((pen) => pen.name));
+			expect(toolbar.querySelector('[data-action="ink-deselect"]')).not.toBeNull();
 			const count = toolbar.querySelector<HTMLButtonElement>(".hpp-annotation-stroke-count")!;
 			expect(count.textContent).toContain("Select strokes");
 			expect(count.textContent).not.toMatch(/d+s+stroke/);
 			expect(count.getAttribute("aria-pressed")).toBe("false");
-			expect(toolbar.textContent).toContain("Copy drawing link");
+			expect(toolbar.querySelector('[aria-label="Copy drawing link"]')?.textContent).toBe("Copy link");
 			expect(document.querySelector("svg[data-hpp-selected-region] path")?.getAttribute("d")).toContain("Z");
 
 			toolbar.querySelector<HTMLButtonElement>('[aria-label="Copy drawing link"]')!.click();
@@ -164,7 +169,7 @@ describe("PDF drawing actions", () => {
 			await vi.waitFor(() => expect(container.querySelector(".hpp-saved-highlight-actions")).not.toBeNull());
 			const toolbar = container.querySelector<HTMLElement>(".hpp-saved-highlight-actions")!;
 			expect(toolbar.querySelector(".hpp-annotation-color")).toBeNull();
-			expect(toolbar.textContent).toContain("Copy text box link");
+			expect(toolbar.querySelector('[aria-label="Copy text box link"]')?.textContent).toBe("Copy link");
 			expect(toolbar.querySelector('[aria-label="Edit text"]')).not.toBeNull();
 			expect(toolbar.querySelector(".hpp-annotation-delete")).not.toBeNull();
 			toolbar.querySelector<HTMLButtonElement>('[aria-label="Copy text box link"]')!.click();
@@ -191,7 +196,7 @@ describe("PDF drawing actions", () => {
 			await vi.waitFor(() => expect(container.querySelector(".hpp-saved-highlight-actions")).not.toBeNull());
 			const toolbar = container.querySelector<HTMLElement>(".hpp-saved-highlight-actions")!;
 			expect(toolbar.querySelector(".hpp-annotation-color")).toBeNull();
-			expect(toolbar.textContent).toContain("Copy annotation link");
+			expect(toolbar.querySelector('[aria-label="Copy annotation link"]')?.textContent).toBe("Copy link");
 			expect(toolbar.querySelector(".hpp-annotation-edit-text")).toBeNull();
 			toolbar.querySelector<HTMLButtonElement>('[aria-label="Copy annotation link"]')!.click();
 			await vi.waitFor(() => expect(copy).toHaveBeenCalledWith(document, (leaf.view as FileView).file,

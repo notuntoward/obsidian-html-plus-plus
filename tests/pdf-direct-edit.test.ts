@@ -574,15 +574,15 @@ describe("PDF staged history", () => {
 		expect(await readFile(fullPath, "utf8")).toBe("external edit-1");
 	});
 
-	it("reads an absent annotation contents as empty but rejects malformed contents and IDs", async () => {
+	it.each(["Text", "Ink"])("reads absent %s annotation contents as empty but rejects malformed contents and IDs", async (subtype) => {
 		const { file, app, win } = await fixture();
-		let annotation: unknown = { id: "2R", subtype: "Text" };
+		let annotation: unknown = { id: "2R", subtype };
 		const document = {
 			getData: async () => new TextEncoder().encode("original"),
 			getPage: async () => ({ getAnnotations: async () => [annotation] }),
 		};
 		expect((await readPdfAnnotationForEdit(app, win, file, document, 1, "2R")).contents).toBe("");
-		annotation = { id: "2R", subtype: "Text", contentsObj: { str: 42 } };
+		annotation = { id: "2R", subtype, contentsObj: { str: 42 } };
 		await expect(readPdfAnnotationForEdit(app, win, file, document, 1, "2R")).rejects.toThrow("contents");
 		await expect(readPdfAnnotationForEdit(app, win, file, document, 1, "not-a-ref")).rejects.toThrow("annotation");
 	});

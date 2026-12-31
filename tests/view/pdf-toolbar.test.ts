@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { getHighlightColor } from "commons/color";
 import { mountPdfToolbar, type PdfToolbarActions } from "../../src/view/pdf-toolbar";
 
 function actions(): PdfToolbarActions {
@@ -53,7 +54,7 @@ describe("PDF toolbar coexistence", () => {
 		toolbar.element.querySelector<HTMLButtonElement>('[data-highlight-color="yellow"]')?.click();
 		toolbar.element.querySelector<HTMLButtonElement>('[data-action="pdf-rectangle"]')?.click();
 		expect(toolbarActions.toggleNote).toHaveBeenCalledOnce();
-		expect(toolbarActions.selectColor).toHaveBeenCalledWith("yellow");
+		expect(toolbarActions.selectColor).toHaveBeenCalledWith("yellow", true);
 		expect(toolbarActions.toggleRectangle).toHaveBeenCalledOnce();
 		toolbar.destroy();
 	});
@@ -84,6 +85,16 @@ describe("PDF toolbar coexistence", () => {
 		expect(toolbar.element.contains(native)).toBe(true);
 		toolbar.destroy();
 		expect(native.parentElement).toBe(host);
+	});
+
+	it("keeps PDF text highlighting colors available when preset slots are converted to pens", () => {
+		const host = document.createElement("div");
+		const inkPresets = Array.from({ length: 7 }, () => ({ tool: "pen" as const, color: "black" as const, width: 1.25 }));
+		const toolbar = mountPdfToolbar(host, { ...actions(), inkPresets });
+		toolbar.setTool("green");
+		expect(toolbar.element.querySelectorAll(".hpp-highlight-slot")).toHaveLength(0);
+		expect(host.style.getPropertyValue("--hpp-pdf-selection-color")).toBe(getHighlightColor("green", "light"));
+		toolbar.destroy();
 	});
 
 });

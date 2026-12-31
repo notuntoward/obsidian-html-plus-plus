@@ -11,6 +11,7 @@ import {
 	type InkStroke,
 } from "commons/ink";
 import { applySourcePatches, elements, parseLocated, sourceNodeFor, type SourcePatch } from "./source-patches";
+import { inkBlendMode } from "./ink-blend";
 
 type SourceElement = DefaultTreeAdapterMap["element"];
 
@@ -19,6 +20,7 @@ const COLOR_ATTRIBUTE = "data-hpp-ink-color";
 const WIDTH_ATTRIBUTE = "data-hpp-ink-width";
 const POINTS_ATTRIBUTE = "data-hpp-ink-points";
 const LAYOUT_WIDTH_ATTRIBUTE = "data-hpp-ink-layout-width";
+const BLEND_MODE_ATTRIBUTE = "data-hpp-ink-blend-mode";
 const ANCHOR_SELECTOR = "p, li, blockquote, h1, h2, h3, h4, h5, h6, td, th, pre, figure, figcaption, dt, dd, section, article, div";
 const HTML_INK_CSS = [
 	"position:absolute", "display:block", "width:1px", "height:1px",
@@ -103,7 +105,11 @@ export function markdownSafeInkSvg(
 	const color = inkRgbToHex(stroke.color);
 	const points = encodeInkLines(relative);
 	const safeId = stroke.id.replace(/[^a-zA-Z0-9._-]/g, "-");
-	const markup = `<svg xmlns="http://www.w3.org/2000/svg" class="hpp-ink" overflow="visible" aria-hidden="true" ${HTML_INK_ID_ATTRIBUTE}="${escapeAttribute(safeId)}" ${COLOR_ATTRIBUTE}="${color}" ${WIDTH_ATTRIBUTE}="${stroke.width}" ${LAYOUT_WIDTH_ATTRIBUTE}="${origin.width}" ${POINTS_ATTRIBUTE}="${escapeAttribute(points)}" style="${HTML_INK_CSS}"><path d="${path}" fill="${color}"/></svg>`;
+	const opacity = stroke.opacity === undefined ? "" : ` fill-opacity="${stroke.opacity}"`;
+	const blendMode = inkBlendMode(stroke);
+	const blend = blendMode ? ` ${BLEND_MODE_ATTRIBUTE}="${blendMode}"` : "";
+	const pathStyle = blendMode ? ` style="mix-blend-mode:${blendMode}"` : "";
+	const markup = `<svg xmlns="http://www.w3.org/2000/svg" class="hpp-ink" overflow="visible" aria-hidden="true" ${HTML_INK_ID_ATTRIBUTE}="${escapeAttribute(safeId)}" ${COLOR_ATTRIBUTE}="${color}" ${WIDTH_ATTRIBUTE}="${stroke.width}" ${LAYOUT_WIDTH_ATTRIBUTE}="${origin.width}" ${POINTS_ATTRIBUTE}="${escapeAttribute(points)}"${blend} style="${HTML_INK_CSS}"><path d="${path}" fill="${color}"${opacity}${pathStyle}/></svg>`;
 	// Ensure the anchor is still inside this document before returning a patch source.
 	if (!displayDocument.body?.contains(anchor)) throw new Error("The ink anchor is not inside the snapshot.");
 	return { markup, anchor, relative };
@@ -211,9 +217,20 @@ export function readHtmlInkDocument(doc: Document, win: Window): HtmlInkDocument
 		const colorName = htmlInkColorName(color as [number, number, number]);
 		const width = (finitePositive(storedWidth) ? storedWidth : 1) * scale;
 		svg.style.transform = Math.abs(scale - 1) > 0.001 ? `scale(${scale})` : "";
+		const storedBlendMode = svg.getAttribute(BLEND_MODE_ATTRIBUTE);
+		if (storedBlendMode !== null && storedBlendMode !== "multiply") {
+			throw new Error("HTML++ found an invalid saved ink blend mode.");
+		}
+		const storedOpacity = svg.querySelector("path")?.getAttribute("fill-opacity");
+		const opacity = storedOpacity == null ? undefined : Number(storedOpacity);
+		if (opacity !== undefined && (!Number.isFinite(opacity) || opacity < 0 || opacity > 1)) {
+			throw new Error("HTML++ found an invalid saved ink opacity.");
+		}
 		const stroke: InkStroke = {
 			id, lines, color: color as [number, number, number], width, page: 1,
 			...(colorName ? { colorName } : {}), saved: true,
+			...(opacity !== undefined ? { opacity } : {}),
+			...(storedBlendMode === "multiply" ? { blendMode: "multiply" as const } : {}),
 		};
 		strokes.push(stroke);
 		anchors.set(id, { anchor, anchorId, layoutWidth: finitePositive(layoutWidth) ? layoutWidth : origin.width });

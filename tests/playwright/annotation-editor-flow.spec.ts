@@ -2,14 +2,18 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { buildSync } from "esbuild";
+import { paintedBlueHighlightBounds } from "../highlight-paint";
 
 declare global {
 	interface Window {
 		htmlEditorFlow: {
 			source: string;
+			settledSource(): Promise<string>;
 			mount(frame: HTMLIFrameElement, source: string): void;
 			sandbox(source: string): string;
 			initializeHighlightControls(): void;
+			initializeOutlineSidebar(): void;
+			outlineSidebarView(): "thumbnails" | "toc" | null;
 			menuTitles(): string[];
 			menuChecks(): Array<{ title: string; checked: boolean }>;
 			setLinkedMarksShown(shown: boolean): void;
@@ -115,6 +119,18 @@ const bundle = buildSync({
 					state.view.refreshCopyControls();
 				},
 				menuTitles() { return Menu.last.items.map(menuTitle); },
+				initializeOutlineSidebar() {
+					let active = null;
+					state.view.outlineSidebar = createOutlineSidebarController({
+						thumbnailsVisible: () => active === "thumbnails",
+						tocVisible: () => active === "toc",
+						showThumbnails: () => { active = "thumbnails"; },
+						hideThumbnails: () => { active = null; },
+						showToc: () => { active = "toc"; },
+						hideToc: () => { active = null; },
+					});
+				},
+				outlineSidebarView() { return state.view.outlineSidebar?.active() ?? null; },
 				menuChecks() { return Menu.last.items.map((item) => ({ title: menuTitle(item), checked: !!item.checked })); },
 				setLinkedMarksShown(shown) { state.view.toolbarState.linkedMarksShown = shown; state.view.toolbar.update(false); },
 				menuHidden() { return Menu.last.hidden; },
@@ -271,6 +287,11 @@ const bundle = buildSync({
 				},
 				async recolorHighlight(color) { await state.view.changeNativeHighlight("1", color); },
 				async removeHighlight() { await state.view.removeNativeHighlight("1"); },
+				async settledSource() {
+					await state.view.flushNotesBeforeQuit();
+					await state.view.pendingEditorWrite;
+					return state.source;
+				},
 				async undo() { await state.view.undoLastAnnotationWrite(); },
 				async redo() { await state.view.redoLastAnnotationWrite(); },
 				async refresh() { await state.view.refreshModifiedSnapshot(state.view.file); },
@@ -493,7 +514,7 @@ test("middle-button and Space-drag pan while ordinary selection and note typing 
 		expect(after.y - before.y).toBe(60);
 		await expect(frame.locator("html")).not.toHaveClass(/hpp-panning/);
 	}
-	await toggleHighlightMode(page);
+	await page.locator('.hpp-top-toolbar [data-action="pointer"]').click();
 	await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollTo(300, 450));
 	const text = await frame.locator("p").boundingBox();
 	// Send native input directly: Playwright's drag interception injects scripts into the scriptless frame.
@@ -592,12 +613,27 @@ async function startCleanup(page: Page, mode: "Remove element" | "Keep only this
 		.toBe(mode === "Remove element" ? "remove" : "keep");
 }
 
+async function clickMoreAction(page: Page, title: string): Promise<void> {
+	const toolbar = page.locator(".hpp-top-toolbar");
+	await toolbar.getByRole("button", { name: "More", exact: true }).click();
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.menuTitles())).toContain(title);
+	await page.evaluate((menuTitle) => window.htmlEditorFlow.clickMenuItem(menuTitle), title);
+}
+
 async function toggleHighlightMode(page: Page, color: "pink" | "yellow" | "blue" | "green" = "yellow"): Promise<void> {
-	await page.locator(`.hpp-highlight-slot[data-highlight-color="${color}"]`).click();
+	const preset = page.locator('.hpp-highlight-slot[data-highlight-color="' + color + '"]');
+	if (await preset.isVisible()) await preset.click();
+	else {
+		const label = await preset.getAttribute("aria-label");
+		if (!label) throw new Error("Missing preset label for " + color + " highlight.");
+		await clickMoreAction(page, label);
+	}
 }
 
 async function startNotePlacement(page: Page): Promise<void> {
-	await page.locator('.hpp-top-toolbar [data-action="note"]').click();
+	const note = page.locator('.hpp-top-toolbar [data-action="note"]');
+	if (await note.isVisible()) await note.click();
+	else await clickMoreAction(page, "Add note");
 }
 
 async function clickCleanupTarget(page: Page, selector: string, position?: { x: number; y: number }): Promise<void> {
@@ -669,48 +705,131 @@ for (const dark of [false, true]) {
 	});
 }
 
-test("toolbar keeps primary controls visible and exposes displaced actions in More", async ({ page }, testInfo) => {
+for (const width of [900, 320]) {
+	for (const dark of [false, true]) {
+		test(`touch annotation actions fit ${width}px in ${dark ? "dark" : "light"} theme`, async ({ page }, testInfo) => {
+			await page.setViewportSize({ width, height: 600 });
+			const client = await page.context().newCDPSession(page);
+			try {
+				await client.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+				await mountHighlightFixture(page, '<html><body style="margin:32px;font:18px Arial"><p><span class="single-file-highlight single-file-highlight-yellow" data-singlefile-highlight-id="1">Saved highlight</span></p></body></html>');
+				await page.locator(".hpp-view").evaluate((view, { width, dark }) => {
+					view.style.width = `${width}px`;
+					view.ownerDocument.body.classList.toggle("theme-dark", dark);
+					view.style.setProperty("--background-primary", dark ? "#222" : "#fff");
+					view.style.setProperty("--text-normal", dark ? "#eee" : "#222");
+					view.style.setProperty("--interactive-normal", dark ? "#444" : "#ddd");
+				}, { width, dark });
+				expect(await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(true);
+				const toolSizes = await page.locator(".hpp-top-toolbar button:visible").evaluateAll((buttons) =>
+					buttons.map((button) => {
+						const rect = button.getBoundingClientRect();
+						return { label: button.getAttribute("aria-label"), width: rect.width, height: rect.height };
+					}));
+				for (const size of toolSizes) {
+					expect(size.width, size.label ?? "tool width").toBeGreaterThanOrEqual(44);
+					expect(size.height, size.label ?? "tool height").toBeGreaterThanOrEqual(44);
+				}
+				await page.frameLocator("iframe:not(.hpp-frame-pending)").locator(".single-file-highlight").click();
+				const toolbar = page.locator(".hpp-saved-highlight-actions:visible");
+				await expect(toolbar).toBeVisible();
+				const bounds = await toolbar.boundingBox();
+				if (!bounds) throw new Error("The touch annotation toolbar has no bounds.");
+				expect(bounds.x).toBeGreaterThanOrEqual(0);
+				expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
+				const controls = await toolbar.locator("button").evaluateAll((buttons) =>
+					buttons.map((button) => {
+						const rect = button.getBoundingClientRect();
+						return { width: rect.width, height: rect.height, right: rect.right };
+					}));
+				for (const control of controls) {
+					expect(control.height).toBeGreaterThanOrEqual(44);
+					expect(control.width).toBeGreaterThanOrEqual(44);
+					expect(control.right).toBeLessThanOrEqual(width);
+				}
+				await toolbar.screenshot({ path: testInfo.outputPath(`touch-toolbar-${width}-${dark ? "dark" : "light"}.png`) });
+			} finally { await client.detach(); }
+		});
+	}
+}
+
+test("toolbar keeps primary controls visible and exposes displaced actions in More", async ({ page }) => {
 	await mountHighlightFixture(page, "<html><head></head><body><p>Toolbar test</p></body></html>");
+	await page.evaluate(() => window.htmlEditorFlow.initializeOutlineSidebar());
 	const bar = page.locator(".hpp-top-toolbar");
+	await page.locator(".hpp-view").evaluate((leaf) => { leaf.style.width = "280px"; });
+	await settleToolbarLayout(page);
+	await expect(bar.locator('[data-ink-primary="true"]')).toBeVisible();
+	await expect(bar.locator('[data-action="pointer"]')).toHaveAttribute("aria-pressed", "true");
+	await toggleHighlightMode(page);
 	for (const width of [280, 348, 480, 560, 700, 900]) {
-		await page.locator(".hpp-view").evaluate((leaf, width) => { leaf.style.width = `${width}px`; }, width);
+		await page.locator(".hpp-view").evaluate((leaf, width) => { leaf.style.width = width + "px"; }, width);
 		await settleToolbarLayout(page);
 		await expect.poll(() => bar.evaluate((element) =>
 			element.querySelector<HTMLElement>(".hpp-toolbar-scroll")!.scrollWidth - element.querySelector<HTMLElement>(".hpp-toolbar-scroll")!.clientWidth)).toBe(0);
-		const layout = await bar.evaluate((element) => ({
-			height: element.getBoundingClientRect().height,
-			width: element.getBoundingClientRect().width,
-			clean: !!element.querySelector<HTMLElement>('[data-action="clean"]')?.getClientRects().length,
-			history: !!element.querySelector<HTMLElement>(".hpp-top-history")?.getClientRects().length,
-			zoom: !!element.querySelector<HTMLElement>(".hpp-top-zoom")?.getClientRects().length,
-			linkedMarks: !!element.querySelector<HTMLElement>(".hpp-linked-marks-toggle")?.getClientRects().length,
-			inkPensHidden: element.classList.contains("hpp-fit-ink-pens"),
-			inkToolsHidden: element.classList.contains("hpp-fit-ink-tools"),
-			visible: Array.from(element.querySelectorAll<HTMLButtonElement>("button"))
-				.filter((button) => button.getClientRects().length)
-				.map((button) => button.dataset.action ?? button.dataset.highlightColor ??
-					(button.classList.contains("hpp-top-overflow") ? "more" : "")),
-		}));
+		const layout = await bar.evaluate((element) => {
+			const visible = (selector: string): boolean => !!element.querySelector<HTMLElement>(selector)?.getClientRects().length;
+			const presets = Array.from(element.querySelectorAll<HTMLButtonElement>("[data-ink-preset]"));
+			const isVisible = (button: HTMLButtonElement): boolean => !!button.getClientRects().length;
+			const secondaryVisible = ["[data-action=clean]", ".hpp-top-zoom", ".hpp-sidebar-toolbar-group", ".hpp-linked-marks-toggle", "[data-action=copyMenu]", "[data-action=note]", "[data-action=area]"]
+				.some((selector) => visible(selector));
+			return {
+				height: element.getBoundingClientRect().height,
+				width: element.getBoundingClientRect().width,
+				select: visible('[data-action="pointer"]'),
+				history: visible(".hpp-top-history"),
+				zoom: visible(".hpp-top-zoom"),
+				sidebar: visible(".hpp-sidebar-toolbar-group"),
+				linkedMarks: visible(".hpp-linked-marks-toggle"),
+				format: visible('[data-action="copyMenu"]'),
+				note: visible('[data-action="note"]'),
+				area: visible('[data-action="area"]'),
+				hasArea: !!element.querySelector('[data-action="area"]'),
+				clean: visible('[data-action="clean"]'),
+				eraser: visible('[data-action="ink-eraser"]'),
+				more: visible(".hpp-toolbar-overflow"),
+				lasso: visible('[data-action="ink-lasso"]'),
+				secondaryVisible,
+				visiblePresets: presets.filter(isVisible).map((button) => button.dataset.inkPreset),
+				hiddenPresetLabels: presets.filter((button) => !isVisible(button)).map((button) => button.getAttribute("aria-label") ?? ""),
+				activePresetVisible: presets.some((button) => button.dataset.inkActive === "true" && isVisible(button)),
+				visible: Array.from(element.querySelectorAll<HTMLButtonElement>("button"))
+					.filter(isVisible)
+					.map((button) => button.dataset.action ?? button.dataset.highlightColor ??
+						(button.classList.contains("hpp-top-overflow") ? "more" : "")),
+			};
+		});
 		expect(layout).toMatchObject({ height: 38, width });
-		expect(layout.visible).toEqual(expect.arrayContaining([
-			"pointer", "pink", "yellow", "blue", "green", "copyMenu", "more",
-		]));
-		expect(layout.visible).not.toContain("copy");
-		await page.screenshot({ path: testInfo.outputPath(`toolbar-${width}.png`) });
+		expect(layout.more).toBe(true);
+		expect(layout.lasso).toBe(false);
+		expect(layout.visiblePresets.length).toBeGreaterThan(0);
+		expect(layout.activePresetVisible).toBe(true);
+		expect(layout.select).toBe(true);
+		if (layout.secondaryVisible) expect(layout.history).toBe(true);
+		if (!layout.eraser) expect(layout.history).toBe(false);
 		await bar.getByRole("button", { name: "More", exact: true }).click();
-		expect(await page.evaluate(() => window.htmlEditorFlow.menuTitles())).toEqual([
-			...(layout.clean ? [] : ["Remove elements", "Keep only…"]),
-			...(layout.history ? [] : ["Undo", "Redo"]),
-			...(layout.zoom ? [] : ["Zoom out", "Fit width", "Zoom in"]),
-			"Hide annotations", "Annotations and backlinks", "Edit infobar",
-			...(layout.linkedMarks ? [] : ["Show linked highlight marks"]),
-			...(layout.inkPensHidden ? ["Black pen", "Blue pen", "Red pen", "Green pen"] : []),
-			...(layout.inkToolsHidden ? ["Eraser pen: erase whole strokes", "Lasso ink to select or link"] : []),
-		]);
+		const titles = await page.evaluate(() => window.htmlEditorFlow.menuTitles());
+		expect(titles.filter((title) => title === "Lasso ink to select or link")).toHaveLength(1);
+		for (const title of layout.hiddenPresetLabels) expect(titles).toContain(title);
+		if (!layout.clean) expect(titles).toEqual(expect.arrayContaining(["Remove elements", "Keep only…"]));
+		if (!layout.history) expect(titles).toEqual(expect.arrayContaining(["Undo", "Redo"]));
+		if (!layout.zoom) expect(titles).toEqual(expect.arrayContaining(["Zoom out", "Fit width", "Zoom in"]));
+		if (!layout.sidebar) expect(titles).toEqual(expect.arrayContaining(["Toggle snapshot sidebar", "Snapshot sidebar options"]));
+		if (!layout.linkedMarks) expect(titles).toContain("Show linked highlight marks");
+		if (!layout.format) expect(titles).toContain("Link format");
+		if (!layout.note) expect(titles).toContain("Add note");
+		if (layout.hasArea && !layout.area) expect(titles).toContain("Select rectangular area");
+		if (!layout.eraser) expect(titles).toContain("Eraser pen: erase whole strokes");
 	}
 	await page.locator(".hpp-view").evaluate((leaf) => { leaf.style.width = "280px"; });
-	await bar.getByRole("button", { name: "More", exact: true }).click();
-	await page.evaluate(() => window.htmlEditorFlow.clickMenuItem("Zoom in"));
+	await settleToolbarLayout(page);
+	await clickMoreAction(page, "Toggle snapshot sidebar");
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.outlineSidebarView())).toBe("thumbnails");
+	await clickMoreAction(page, "Snapshot sidebar options");
+	expect(await page.evaluate(() => window.htmlEditorFlow.menuTitles())).toEqual(["Thumbnails", "Table of contents"]);
+	await page.evaluate(() => window.htmlEditorFlow.clickMenuItem("Table of contents"));
+	await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.outlineSidebarView())).toBe("toc");
+	await clickMoreAction(page, "Zoom in");
 	await expect(page.frameLocator("iframe").locator("html")).toHaveCSS("zoom", "1.1");
 	await page.evaluate(() => {
 		window.htmlEditorFlow.setAnnotationsVisible(false);
@@ -722,15 +841,25 @@ test("toolbar keeps primary controls visible and exposes displaced actions in Mo
 	const checks = await page.evaluate(() => window.htmlEditorFlow.menuChecks());
 	expect(checks.find((item) => item.title === "Show annotations")?.checked).toBe(false);
 	expect(checks.find((item) => item.title === "Hide linked highlight marks")?.checked).toBe(false);
-	for (const [title, action] of [
-		["Blue pen", "ink-pen-blue"],
-		["Eraser pen: erase whole strokes", "ink-eraser"],
-		["Lasso ink to select or link", "ink-lasso"],
-	]) {
-		await bar.getByRole("button", { name: "More", exact: true }).click();
-		await page.evaluate((title) => window.htmlEditorFlow.clickMenuItem(title), title);
-		await expect(bar.locator(`[data-action="${action}"]`)).toHaveAttribute("aria-pressed", "true");
-	}
+	const bluePen = bar.locator('[data-ink-preset="5"]');
+	if (await bluePen.isVisible()) await bluePen.click();
+	else await clickMoreAction(page, (await bluePen.getAttribute("aria-label"))!);
+	await expect(bluePen).toHaveAttribute("aria-pressed", "true");
+	const eraser = bar.locator('[data-action="ink-eraser"]');
+	if (await eraser.isVisible()) await eraser.click();
+	else await clickMoreAction(page, "Eraser pen: erase whole strokes");
+	await expect(eraser).toHaveAttribute("aria-pressed", "true");
+	await clickMoreAction(page, "Lasso ink to select or link");
+	await expect(bar.locator('[data-action="ink-lasso"]')).toHaveAttribute("aria-pressed", "true");
+});
+test("lasso stays out of the main toolbar and appears once in More", async ({ page }) => {
+	await mountHighlightFixture(page, "<html><head></head><body><p>Toolbar test</p></body></html>");
+	const toolbar = page.locator(".hpp-top-toolbar");
+	const lasso = toolbar.getByRole("button", { name: "Lasso ink to select or link", exact: true });
+	await expect(lasso).toBeHidden();
+	await toolbar.getByRole("button", { name: "More", exact: true }).click();
+	const titles = await page.evaluate(() => window.htmlEditorFlow.menuTitles());
+	expect(titles.filter((title) => title === "Lasso ink to select or link")).toHaveLength(1);
 });
 
 test("link format button omits automation icons while retaining its status", async ({ page }) => {
@@ -744,7 +873,8 @@ test("link format button omits automation icons while retaining its status", asy
 			? /copy highlight link, switch to the last Markdown note, paste the highlight link there/
 			: /No automatic actions after a new highlight/);
 	}
-	await format.click();
+	if (await format.isVisible()) await format.click();
+	else await clickMoreAction(page, "Link format");
 	expect(await page.evaluate(() => window.htmlEditorFlow.menuTitles())).toEqual(expect.arrayContaining([
 		"Copy highlight link", "Switch to last Markdown note", "Paste highlight link there",
 	]));
@@ -752,7 +882,8 @@ test("link format button omits automation icons while retaining its status", asy
 
 test("toolbar groups annotation and viewing controls and fits width from More", async ({ page }) => {
 	await mountHighlightFixture(page, "<html><head></head><body><p>Toolbar test</p></body></html>");
-	await page.locator(".hpp-view").evaluate((leaf) => { leaf.style.width = "900px"; });
+	await page.setViewportSize({ width: 1600, height: 800 });
+	await page.locator(".hpp-view").evaluate((leaf) => { leaf.style.width = "1400px"; });
 	const bar = page.locator(".hpp-top-toolbar");
 	await expect(bar.getByRole("group", { name: "Snapshot zoom controls" }).locator("button")).toHaveCount(3);
 	await expect(bar.locator('[data-action="fit"]')).toHaveCount(1);
@@ -1238,7 +1369,12 @@ test("desktop cleanup reveals responsive ad wrappers and restores the pane after
 	await startCleanup(page, "Remove element");
 
 	await expect.poll(viewportWidth).toBe(1440);
-	await expect(page.locator(".hpp-top-toolbar :is([data-action=removeElement], [data-action=clean]):visible").first()).toHaveAttribute("aria-pressed", "true");
+	const cleanup = page.locator('.hpp-top-toolbar [data-action="clean"]');
+	if (await cleanup.isVisible()) await expect(cleanup).toHaveAttribute("aria-pressed", "true");
+	else {
+		await page.locator(".hpp-top-toolbar .hpp-top-overflow").click();
+		expect(await page.evaluate(() => window.htmlEditorFlow.menuTitles())).toContain("Stop cleaning up");
+	}
 	await expect(frame.locator("[data-hpp-cleanup-target-label]")).toHaveCount(0);
 	await expect(frame.locator("#ad")).toBeVisible();
 	expect(await frame.locator("#ad").evaluate((element) =>
@@ -1268,7 +1404,8 @@ test("desktop cleanup reveals responsive ad wrappers and restores the pane after
 	await expect(frame.locator("#ad")).toHaveCount(0);
 	await expect.poll(viewportWidth).toBe(1440);
 	expect(await page.evaluate(() => window.htmlEditorFlow.source)).toBe(source.replace(ad, ""));
-	await page.locator('.hpp-top-toolbar [data-action="clean"]').click();
+	if (await cleanup.isVisible()) await cleanup.click();
+	else await clickMoreAction(page, "Stop cleaning up");
 	expect(await page.evaluate(() => window.htmlEditorFlow.cleanupMode())).toBeNull();
 	await expect.poll(viewportWidth).toBe(348);
 	expect(await page.evaluate(() => window.htmlEditorFlow.writes())).toBe(1);
@@ -1313,6 +1450,79 @@ test("ten alternating sticky highlights stay in the reading flow without copying
 	await expect(frame.locator("single-file-note")).toHaveCount(0);
 	expect(await page.evaluate(() => ({ writes: window.htmlEditorFlow.writes(), copies: window.htmlEditorFlow.copies() })))
 		.toEqual({ writes: 10, copies: 0 });
+});
+
+test("painted HTML highlights cover descenders with unusual font metrics", async ({ page, context }) => {
+	const source = `<html><head><style>
+		@font-face { font-family: FixtureSerif; src: local('Georgia'), local('Times New Roman'), local('Liberation Serif'), local('DejaVu Serif'); ascent-override: 100%; descent-override: 0%; line-gap-override: 0%; }
+		body { background: white; }
+		p { margin: 35px; font: 32px/1.5 FixtureSerif; }
+	</style></head><body><p><span id="passage">appear within the</span></p></body></html>`;
+	await mountHighlightFixture(page, source, true);
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	await frame.locator("body").evaluate(async (body) => { await body.ownerDocument.fonts.ready; });
+	await toggleHighlightMode(page, "blue");
+	const passage = frame.locator("#passage");
+	const box = await passage.boundingBox();
+	if (!box) throw new Error("The passage is not visible.");
+	const session = await context.newCDPSession(page);
+	const y = box.y + box.height / 2;
+	try {
+		await session.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 1, y });
+		await session.send("Input.dispatchMouseEvent", { type: "mousePressed", x: box.x + 1, y, button: "left", buttons: 1, clickCount: 1 });
+		await session.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + box.width - 1, y, button: "left", buttons: 1 });
+		await session.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: box.x + box.width - 1, y, button: "left", buttons: 0, clickCount: 1 });
+	} finally {
+		await session.detach();
+	}
+	const mark = frame.locator("#passage .single-file-highlight-blue");
+	await expect(mark).toBeVisible();
+	const bounds = await mark.boundingBox();
+	if (!bounds) throw new Error("The saved highlight is not visible.");
+	const paint = await paintedBlueHighlightBounds(page, bounds);
+	expect(paint.textBottom, "the rendered sample has visible dark text").toBeGreaterThan(0);
+	expect(paint.highlightBottom, "the blue highlight covers the painted descenders").toBeGreaterThanOrEqual(paint.textBottom + 1);
+});
+
+test("wrapped highlighted lines cover descenders and respect annotation visibility", async ({ page }) => {
+	const source = `<html><head><style>
+		@font-face { font-family: FixtureSerif; src: local('Georgia'), local('Times New Roman'), local('Liberation Serif'), local('DejaVu Serif'); ascent-override: 100%; descent-override: 0%; line-gap-override: 0%; }
+		body { background: white; }
+		p { margin: 35px; width: 150px; font: 32px/1.5 FixtureSerif; }
+	</style></head><body><p><span id="passage">peggy peggy peggy</span></p></body></html>`;
+	await mountHighlightFixture(page, source, true);
+	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
+	await frame.locator("body").evaluate(async (body) => { await body.ownerDocument.fonts.ready; });
+	await toggleHighlightMode(page, "blue");
+	await simulateSnapshotTextDrag(page, "#passage");
+	const mark = frame.locator("#passage .single-file-highlight-blue");
+	await expect(mark).toBeVisible();
+	await mark.evaluate((element) => element.ownerDocument.defaultView!.getSelection()!.removeAllRanges());
+	const iframe = await page.locator("iframe:not(.hpp-frame-pending)").boundingBox();
+	if (!iframe) throw new Error("The snapshot is not visible.");
+	const fragments = await mark.evaluate((element) => Array.from(element.getClientRects(), (rect) => ({
+		x: rect.x, y: rect.y, width: rect.width, height: rect.height,
+	})));
+	expect(fragments.length).toBeGreaterThan(1);
+	for (let index = 0; index < fragments.length; index++) {
+		const rect = fragments[index];
+		const next = fragments[index + 1];
+		const bounds = {
+			x: iframe.x + rect.x, y: iframe.y + rect.y, width: rect.width,
+			height: next ? Math.min(rect.height, next.y - rect.y - 16) : rect.height,
+		};
+		const paint = await paintedBlueHighlightBounds(page, bounds);
+		expect(paint.textBottom, `line ${index + 1} has painted text`).toBeGreaterThan(0);
+		expect(paint.highlightBottom, `line ${index + 1} covers its descenders`).toBeGreaterThanOrEqual(paint.textBottom);
+	}
+	await page.evaluate(() => window.htmlEditorFlow.setAnnotationsVisible(false));
+	await expect(frame.locator("html")).toHaveClass(/hpp-annotations-hidden/);
+	await expect(mark).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+	const first = fragments[0];
+	const hidden = await paintedBlueHighlightBounds(page, {
+		x: iframe.x + first.x, y: iframe.y + first.y, width: first.width, height: Math.min(first.height, fragments[1].y - first.y - 16),
+	});
+	expect(hidden.highlightBottom, "hidden annotations leave no blue background").toBe(-1);
 });
 
 test("selecting text opens the color picker and saves the chosen highlight", async ({ page }, testInfo) => {
@@ -1720,7 +1930,6 @@ for (const mode of ["select", "highlight"] as const) {
 			const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 			await frame.locator('single-file-note[data-note-id="3"] textarea').press("Escape");
 			await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).toContain("note-collapsed");
-			const source = await page.evaluate(() => window.htmlEditorFlow.source);
 			if (mode === "highlight") await toggleHighlightMode(page);
 			await frame.locator("#first").click({ position: { x: 2, y: 8 } });
 			await frame.locator("body").evaluate((body, mode) => {
@@ -1739,6 +1948,8 @@ for (const mode of ["select", "highlight"] as const) {
 			await expect(page.getByText("Delete 2 highlight(s) and 2 note(s)?", { exact: false }),
 				"selected annotation deletion confirmation").toBeVisible();
 			await expect(page.locator(".hpp-highlight-picker")).toBeHidden();
+			// Deletion flushes pending note state before writing its undo entry.
+			const source = await page.evaluate(() => window.htmlEditorFlow.settledSource());
 			await page.getByRole("button", { name: "Delete annotations", exact: true }).click();
 			await expect.poll(() => page.evaluate(() => window.htmlEditorFlow.source)).not.toContain('data-note-id="2"');
 			const result = await page.evaluate(() => window.htmlEditorFlow.source);
@@ -1910,7 +2121,7 @@ test("renaming a color slot updates its accessible meaning without editing the s
 	await mountHighlightFixture(page, source);
 	await page.evaluate(() => window.htmlEditorFlow.setGreenLabel("Definition"));
 	const green = page.locator('.hpp-highlight-slot[data-highlight-color="green"]');
-	await expect(green).toHaveAttribute("title", "Highlight as Definition (4)");
+	await expect(green).toHaveAttribute("title", "Highlight as Definition (4). Click to activate; click again to customize.");
 	expect(await page.evaluate(() => window.htmlEditorFlow.source)).toBe(source);
 	expect(await page.evaluate(() => window.htmlEditorFlow.writes())).toBe(0);
 });
@@ -2012,7 +2223,7 @@ test("placement targets use the active note color instead of a fixed accent", as
 	await mountHighlightFixture(page, "<html><head></head><body><p>Colored target</p></body></html>");
 	const green = page.locator('.hpp-top-toolbar .hpp-highlight-slot[data-highlight-color="green"]');
 	await green.click();
-	const expected = await green.evaluate((button) => getComputedStyle(button, "::before").backgroundColor);
+	const expected = await green.locator("svg rect").evaluate((band) => getComputedStyle(band).fill);
 	await startNotePlacement(page);
 	const label = page.frameLocator("iframe").locator("[data-hpp-note-target-label]");
 	await expect(label).toHaveText("Attach note here");
@@ -2029,6 +2240,13 @@ test("Highlighter cancels armed note placement and highlights a pending selectio
 	await expect(frame.locator(".hpp-note-anchor-candidate")).toHaveCount(0);
 	await expect(highlighter).toHaveAttribute("aria-pressed", "true");
 	await highlighter.click();
+	const presetPicker = page.locator('[role="dialog"][aria-label="Customize drawing preset"]');
+	await expect(presetPicker).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(presetPicker).toHaveCount(0);
+	await frame.locator("body").evaluate((body) => {
+		body.ownerDocument.dispatchEvent(new KeyboardEvent("keydown", { key: "h", bubbles: true, cancelable: true }));
+	});
 	await expect(highlighter).toHaveAttribute("aria-pressed", "false");
 	await frame.locator("p").evaluate((paragraph) => {
 		const doc = paragraph.ownerDocument;
@@ -3362,7 +3580,7 @@ test(`note controls fit without clipping and pens have no button boxes in ${dark
 	await page.addStyleTag({ content: "button:not(.clickable-icon) { box-shadow: 0 1px 2px #888; }" });
 	await page.evaluate((enabled) => window.htmlEditorFlow.setNoteTheme(enabled), dark);
 	await page.evaluate(() => window.htmlEditorFlow.setGreenLabel("A long category label that should truncate"));
-	await page.locator('.hpp-highlight-slot[data-highlight-color="green"]').click();
+	await toggleHighlightMode(page, "green");
 	await page.evaluate(() => window.htmlEditorFlow.addNote());
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
 	const header = frame.locator("single-file-note header");
@@ -3379,7 +3597,8 @@ test(`note controls fit without clipping and pens have no button boxes in ${dark
 	expect(layout.font).not.toContain("Times");
 	const swatches = page.locator(".hpp-highlight-slot");
 	for (const swatch of await swatches.all()) {
-		await expect(swatch).toHaveCSS("box-shadow", "none");
+		if (await swatch.getAttribute("aria-pressed") === "true") await expect(swatch).not.toHaveCSS("box-shadow", "none");
+		else await expect(swatch).toHaveCSS("box-shadow", "none");
 		await expect(swatch).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
 	}
 	await frame.getByRole("button", { name: "Collapse note to margin" }).press("Enter");

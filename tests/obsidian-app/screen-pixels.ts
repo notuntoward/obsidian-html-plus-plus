@@ -1,7 +1,15 @@
 import { inflateSync } from "node:zlib";
 import type { Page } from "@playwright/test";
 
-export function decodePngPixel(png: Buffer, x: number, y: number): [number, number, number] {
+export type Rgb = [number, number, number];
+
+export interface Pixels {
+	width: number;
+	height: number;
+	at(x: number, y: number): Rgb;
+}
+
+export function decodePng(png: Buffer): Pixels {
 	let offset = 8;
 	let width = 0;
 	let height = 0;
@@ -50,11 +58,19 @@ export function decodePngPixel(png: Buffer, x: number, y: number): [number, numb
 		rows.push(row);
 		previous = row;
 	}
-	const clampedX = Math.max(0, Math.min(width - 1, Math.round(x)));
-	const clampedY = Math.max(0, Math.min(height - 1, Math.round(y)));
-	const row = rows[clampedY];
-	const base = clampedX * bytesPerPixel;
-	return [row[base], row[base + 1], row[base + 2]];
+	return {
+		width,
+		height,
+		at(x, y) {
+			const row = rows[Math.max(0, Math.min(height - 1, Math.round(y)))];
+			const base = Math.max(0, Math.min(width - 1, Math.round(x))) * bytesPerPixel;
+			return [row[base], row[base + 1], row[base + 2]];
+		},
+	};
+}
+
+export function decodePngPixel(png: Buffer, x: number, y: number): Rgb {
+	return decodePng(png).at(x, y);
 }
 
 /** Samples composited screen pixels at viewport coordinates (what the user sees). */
@@ -72,7 +88,8 @@ export async function sampleScreenPixels(
 	const height = png.readUInt32BE(20);
 	const scaleX = width / clip.width;
 	const scaleY = height / clip.height;
-	return points.map((point) => decodePngPixel(png, (point.x - clip.x) * scaleX, (point.y - clip.y) * scaleY));
+	const image = decodePng(png);
+	return points.map((point) => image.at((point.x - clip.x) * scaleX, (point.y - clip.y) * scaleY));
 }
 
 export function isDarkInk(pixel: readonly [number, number, number]): boolean {

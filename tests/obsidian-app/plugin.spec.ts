@@ -619,7 +619,8 @@ for (const popout of [false, true]) {
 			await expect(note.getByRole("button", { name: "Show linked highlight" }).locator(".lucide-highlighter")).toBeVisible();
 			await expect(note.getByRole("button", { name: "Collapse note to margin" }).locator(".lucide-arrow-right-to-line")).toBeVisible();
 			for (const swatch of await view.locator(".hpp-highlight-slot").all()) {
-				await expect(swatch).toHaveCSS("box-shadow", "none");
+				if (await swatch.getAttribute("aria-pressed") === "true") await expect(swatch).not.toHaveCSS("box-shadow", "none");
+				else await expect(swatch).toHaveCSS("box-shadow", "none");
 				await expect(swatch).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
 			}
 			await view.screenshot({ path: test.info().outputPath(`note-${dark ? "dark" : "light"}.png`) });

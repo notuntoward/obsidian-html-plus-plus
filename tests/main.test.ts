@@ -373,6 +373,39 @@ describe("HTML++ plugin", () => {
 		expect(plain.settings.linkTemplatePreset).toBe("destination");
 	});
 
+	it("migrates invalid saved ink presets and persists the shared configuration", async () => {
+		const plugin = new HtmlPlusPlusPlugin(new App(), { id: "html-plus-plus", name: "HTML++" } as any);
+		const saved = [
+			{ tool: "marker", color: "blue", width: 18 },
+			{ tool: "marker", color: "not-a-highlight", width: 8 },
+		];
+		vi.spyOn(plugin, "loadData").mockResolvedValue({ inkPresets: saved });
+		const persist = vi.spyOn(plugin, "saveData").mockResolvedValue();
+		await plugin.loadSettings();
+		expect(plugin.settings.inkPresets[0]).toEqual(saved[0]);
+		expect(plugin.settings.inkPresets[1]).toEqual(DEFAULT_SETTINGS.inkPresets[1]);
+		expect(persist).toHaveBeenCalledWith(plugin.settings);
+	});
+
+	it("synchronizes and saves preset edits from the shared toolbar callback", async () => {
+		const plugin = new HtmlPlusPlusPlugin(new App(), { id: "html-plus-plus", name: "HTML++" } as any);
+		plugin.settings = { ...DEFAULT_SETTINGS, inkPresets: DEFAULT_SETTINGS.inkPresets.map((preset) => ({ ...preset })) };
+		const persist = vi.spyOn(plugin, "saveData").mockResolvedValue();
+		const sync = vi.fn();
+		plugin["pdfInkPresetControls"].add(sync);
+		const next = { tool: "marker", color: "green", width: 18 } as const;
+		plugin.updateInkPreset(0, next);
+		await vi.waitFor(() => expect(persist).toHaveBeenCalledOnce());
+		expect(plugin.settings.inkPresets[0]).toEqual(next);
+		expect(sync).toHaveBeenCalledWith(plugin.settings.inkPresets);
+
+		const highlight = { tool: "highlight", color: "green" } as const;
+		plugin.updateInkPreset(1, highlight);
+		await vi.waitFor(() => expect(persist).toHaveBeenCalledTimes(2));
+		expect(plugin.settings.inkPresets[1]).toEqual(highlight);
+		expect(sync).toHaveBeenLastCalledWith(plugin.settings.inkPresets);
+	});
+
 	it("migrates the PDF output default from the previous auto-paste preference", async () => {
 		for (const [autoPasteHighlightLink, expected] of [[true, "note"], [false, "clipboard"]] as const) {
 			const plugin = new HtmlPlusPlusPlugin(new App(), { id: "html-plus-plus", name: "HTML++" } as any);

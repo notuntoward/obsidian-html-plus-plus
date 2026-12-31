@@ -20,6 +20,7 @@ import {
 } from "commons/color";
 import {
 	buildAnnotationSubpath,
+	HIGHLIGHT_TAP_EVENT,
 	collectLinkOccurrences,
 	installModifierHoverActivation,
 	parseAnnotationSubpath,
@@ -92,7 +93,7 @@ import { patchInfobarContent, readInfobarContentFromDocument } from "./infobar-p
 import { patchHtmlInk } from "./ink-source";
 import { HtmlInkSession } from "./html-ink";
 import { openInkWidthPopover } from "./ink-toolbar";
-import type { InkColorName } from "commons/ink";
+import type { InkColorName, InkStroke } from "commons/ink";
 import { init as initSingleFileNotes } from "single-file-core/core/notes.js";
 import { AnnotationWriteCancelledError, writeAnnotationPatch, type PreparedAnnotationWrite } from "./annotation-write";
 import { createDocumentTextIndex, type DocumentTextIndex } from "./document-text";
@@ -139,6 +140,7 @@ import {
 	revealNotePinInMargin, setNotePinIcon, updateNoteCategoryChip, type NoteClipboard, type NotePinLayoutItem,
 } from "./note-chrome";
 import { buildHtmlOutline, currentHtmlOutlineNode, navigateToHtmlOutlineNode } from "./outline";
+import type { InkPreset, InkToolbarState } from "./ink-presets";
 import { createHtmlThumbnails, type HtmlThumbnailsPanel } from "./html-thumbnails";
 import { createSandboxedDocumentHtml } from "./sandbox";
 import { applyResponsiveTitleRepair } from "./responsive-title";
@@ -163,12 +165,14 @@ interface HtmlViewSettings extends Partial<Record<HighlightSlotLabelSettingKey, 
 	noteHighlightFlash?: NoteHighlightFlash;
 	flashUnlinkedNoteOnHover?: boolean;
 	cleanupDesktopPreview?: boolean;
+	inkPresets?: readonly InkPreset[];
 }
 
 interface HtmlViewPlugin {
 	settings: HtmlViewSettings;
 	saveSettings?(): Promise<void>;
 	refreshCopyControls?(): void;
+	updateInkPreset?(index: number, preset: InkPreset): void;
 	/** The Markdown editor the user most recently worked in; the only target Auto-focus and Auto-paste use. */
 	recentMarkdownTarget?(): { leaf: WorkspaceLeaf; path: string } | null;
 	/** Persistent and held-key visibility of linked-highlight marks. */
@@ -444,7 +448,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 			this.toolbarState.activeHighlightColor = color;
 			this.setHighlightMode(true);
 		},
-		selectColor: (color) => {
+		selectColor: (color, keepArmed) => {
 			this.exitInkTool();
 			this.setAreaCaptureMode(false);
 			const hasSelection = !!this.selectedRange && !!this.selectedQuote;
@@ -458,7 +462,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 				})();
 				return;
 			}
-			if (this.toolbarState.highlightMode && this.toolbarState.activeHighlightColor === color) {
+			if (!keepArmed && this.toolbarState.highlightMode && this.toolbarState.activeHighlightColor === color) {
 				this.setHighlightMode(false);
 				return;
 			}
@@ -495,7 +499,10 @@ export class HtmlPlusPlusView extends EditableFileView {
 		editInfobar: () => void this.editSnapshotInfobar(),
 		linkedMarks: () => this.plugin.toggleLinkedHighlightMarks?.(),
 		selectInkPen: (name, anchor) => this.selectInkPen(name, anchor),
+		selectInkPreset: (preset, index) => this.selectInkPreset(preset, index),
+		updateInkPreset: (index, preset) => this.plugin.updateInkPreset?.(index, preset),
 		selectInkTool: (tool) => this.selectInkTool(tool),
+		toggleFingerDrawing: () => this.htmlInk?.toggleFingerDrawing(),
 	};
 	private cleanupTargeting: CleanupTargeting | null = null;
 	private cleanupPreviewFrame: HTMLIFrameElement | null = null;
@@ -1047,6 +1054,13 @@ export class HtmlPlusPlusView extends EditableFileView {
 				this.flashUnlinkedNoteForAnchor(anchor);
 			};
 			doc.addEventListener("click", onClick, true);
+			const onTap = (event: Event): void => {
+				const pointer = (event as CustomEvent<PointerEvent>).detail;
+				if (!findHighlight(pointer.target)) return;
+				onClick(pointer);
+				if (pointer.defaultPrevented) event.preventDefault();
+			};
+			doc.addEventListener(HIGHLIGHT_TAP_EVENT, onTap, true);
 			doc.addEventListener("mouseover", onMouseover, true);
 			doc.addEventListener("contextmenu", onContextMenu, true);
 			doc.addEventListener("keydown", onKeydown, true);
@@ -1060,6 +1074,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 			this.highlightDocuments.add(doc);
 			this.frameCleanups.push(() => {
 				doc.removeEventListener("click", onClick, true);
+				doc.removeEventListener(HIGHLIGHT_TAP_EVENT, onTap, true);
 				doc.removeEventListener("mouseover", onMouseover, true);
 				doc.removeEventListener("contextmenu", onContextMenu, true);
 				doc.removeEventListener("keydown", onKeydown, true);
@@ -2733,6 +2748,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 			note: () => this.annotationActions.attachedNote({ element, id }),
 			copyNote: attachedNoteId ? () => void this.copyNativeNoteLink(attachedNoteId) : undefined,
 			linkingNotes: linking.map((source) => ({
+				path: source.sourcePath,
 				label: linking.length === 1 ? "Open linking note" : `Open linking note: ${markdownReferenceLabel(source)}`,
 				open: () => this.openBacklink(source),
 			})),
@@ -3047,10 +3063,14 @@ export class HtmlPlusPlusView extends EditableFileView {
 
 	private updateTopToolbarState(): void {
 		if (this.htmlInk) {
-			this.toolbarState.inkTool = this.htmlInk.getTool();
-			this.toolbarState.inkColor = this.htmlInk.getColorName();
-			this.toolbarState.inkWidth = this.htmlInk.getWidth();
+			const inkState = this.htmlInk.getToolbarState();
+			this.toolbarState.inkState = inkState;
+			this.toolbarState.inkTool = inkState.tool;
+			this.toolbarState.inkColor = inkState.tool === "marker" ? undefined : inkState.color;
+			this.toolbarState.inkWidth = inkState.width;
+			this.toolbarState.fingerDrawing = inkState.fingerDrawing;
 		}
+		this.toolbar?.setInkPresets(this.plugin.settings.inkPresets ?? []);
 		this.toolbar?.update(!!this.notePlacement);
 		if (this.areaCaptureEnabled) {
 			this.toolbar?.element.querySelector<HTMLButtonElement>('[data-action="pointer"]')?.setAttribute("aria-pressed", "false");
@@ -3072,20 +3092,24 @@ export class HtmlPlusPlusView extends EditableFileView {
 				return frame && doc?.body && win ? { frame, doc, win } : null;
 			},
 			zoom: (factor, point) => this.snapshotZoomer.zoomBy(factor, point),
+			regionActive: () => this.areaCaptureEnabled,
+			textHighlightActive: () => this.toolbarState.highlightMode && !this.notePlacement && !this.toolbarState.cleanupMode,
+			cancelRegion: () => this.cancelAreaGesture(),
 			save: (records) => this.saveNativeEditor((source, recordPatches) => {
 				const doc = this.frame?.contentDocument;
 				if (!doc) throw new Error("The snapshot frame is unavailable.");
 				return patchHtmlInk(source, doc, records, recordPatches);
 			}, undefined, true, undefined, true),
-			copyLink: async (ids) => {
+			settings: this.plugin.settings,
+			annotationActions: (strokes) => this.htmlInkAnnotationActions(strokes),
+			copyLink: async (strokeIds, preset) => {
+				const ids = [...new Set(strokeIds)].sort();
 				const id = ids[0];
 				if (!id) return;
-				await this.copyAnnotationLink(buildAnnotationSubpath({ type: "ink", id }), "Ink annotation", DEFAULT_COLOR, id);
+				await this.copyAnnotationLink(buildAnnotationSubpath({ type: "ink", id, strokes: ids }), "Ink annotation", DEFAULT_COLOR, id, preset);
 			},
-			onToolState: (tool, colorName, width) => {
-				this.toolbarState.inkTool = tool;
-				this.toolbarState.inkColor = colorName;
-				this.toolbarState.inkWidth = width;
+			onToolState: (state: InkToolbarState) => {
+				this.toolbarState.inkState = state;
 				this.updateTopToolbarState();
 			},
 			onHistoryChange: () => this.updateTopToolbarState(),
@@ -3098,6 +3122,82 @@ export class HtmlPlusPlusView extends EditableFileView {
 		this.closeInkWidth?.();
 		this.closeInkWidth = null;
 		this.htmlInk?.setTool("select");
+	}
+
+	private async htmlInkAnnotationActions(strokes: readonly InkStroke[]): Promise<Pick<HighlightActions, "noteLabel" | "note" | "copyNote" | "linkingNotes">> {
+		const file = this.file;
+		const doc = this.frame?.contentDocument;
+		const ids = [...new Set(strokes.map((stroke) => stroke.id))].sort();
+		if (!file || !doc || !ids.length) throw new Error("The selected HTML drawing is unavailable.");
+		const findNote = (): HTMLElement | undefined => Array.from(doc.querySelectorAll<HTMLElement>("single-file-note[data-hpp-ink-ids]"))
+			.find((host) => host.dataset.hppInkIds?.split(/\s+/).some((id) => ids.includes(id)));
+		const noteId = findNote()?.dataset.noteId;
+		const linking = new Map<string, MarkdownReferenceSource>();
+		for (const link of collectLinkOccurrences(this.app, linkingMarkdownFiles(this.app, file))) {
+			if (link.destination?.path !== file.path) continue;
+			const parsed = parseAnnotationSubpath(link.subpath);
+			if (parsed?.type !== "ink" || ![parsed.id, ...(parsed.strokes ?? [])].some((id) => ids.includes(id))) continue;
+			if (!linking.has(link.source.path)) linking.set(link.source.path, {
+				sourcePath: link.source.path, reference: link.reference, occurrence: link.occurrence, matchCount: link.matchCount,
+			});
+		}
+		const addOrOpen = async (): Promise<void> => {
+			if (this.file !== file || this.frame?.contentDocument !== doc) throw new Error("The snapshot changed before the drawing note opened.");
+			const existing = findNote()?.dataset.noteId;
+			if (existing) {
+				await this.focusNativeNote(existing);
+				return;
+			}
+			const Parser = doc.defaultView?.DOMParser;
+			if (!Parser) throw new Error("The snapshot's containing window is unavailable.");
+			const saved = new Parser().parseFromString(this.sourceHtml, "text/html");
+			const svg = Array.from(saved.querySelectorAll<SVGSVGElement>("svg[data-hpp-ink-id]"))
+				.find((element) => element.dataset.hppInkId === ids[0]);
+			const anchorId = svg?.parentElement?.dataset.hppInkAnchor;
+			const anchor = Array.from(doc.querySelectorAll<HTMLElement>("[data-hpp-ink-anchor]"))
+				.find((element) => !!anchorId && element.dataset.hppInkAnchor === anchorId);
+			if (!anchor || !anchor.dataset.hppInkAnchor || anchor.closest("[data-hpp-ui]")) {
+				throw new Error("The selected drawing has no saved note anchor.");
+			}
+			let createdId = "";
+			const written = await this.saveNativeEditor(
+				(source, recordPatches) => patchNewNote(source, doc, undefined, recordPatches,
+					nativeNoteInitialPosition(anchor), anchor, (id) => { createdId = id; }, DEFAULT_COLOR, ids),
+				undefined, true, canRetryCreation,
+			);
+			if (!written) throw new Error("The drawing note could not be saved.");
+			await this.focusNativeNote(createdId);
+			new Notice("Note added to the drawing and saved.");
+		};
+		return {
+			noteLabel: noteId ? "Note" : "Add note",
+			note: () => { void addOrOpen().catch((error: unknown) => new Notice("HTML++ could not open the drawing note: " + String(error), 0)); },
+			copyNote: noteId ? () => void this.copyNativeNoteLink(noteId) : undefined,
+			linkingNotes: [...linking.values()].map((source) => ({
+				path: source.sourcePath,
+				label: linking.size === 1 ? "Open linking note" : `Open linking note: ${markdownReferenceLabel(source)}`,
+				open: () => openMarkdownReferenceSource(this.app, source, ownerWindow(this.contentEl)),
+			})),
+		};
+	}
+
+	private selectInkPreset(preset: InkPreset, index: number): void {
+		const ink = this.htmlInk;
+		if (!ink) return;
+		this.setAreaCaptureMode(false);
+		this.stopCleanupMode(false);
+		this.clearNotePlacement(false);
+		this.setHighlightMode(false);
+		this.clearSelectedHighlight();
+		this.setSelectionToolbarVisible(false);
+		this.closeInkWidth?.();
+		this.closeInkWidth = null;
+		if (preset.tool === "highlight") {
+			this.annotationActions.selectColor(preset.color, true);
+			return;
+		}
+		if (preset.tool === "pen") ink.setPen(preset.color, preset.width, index);
+		else ink.setMarker(preset.color, preset.width, index);
 	}
 
 	private selectInkPen(name: InkColorName, anchor: HTMLElement): void {
@@ -3126,7 +3226,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 		ink.setPen(name);
 	}
 
-	private selectInkTool(tool: "eraser" | "lasso"): void {
+	private selectInkTool(tool: "marker" | "eraser" | "lasso"): void {
 		const ink = this.htmlInk;
 		if (!ink) return;
 		this.setAreaCaptureMode(false);
@@ -3557,7 +3657,6 @@ export class HtmlPlusPlusView extends EditableFileView {
 				{ rect, layoutWidth, color: this.toolbarState.activeHighlightColor },
 				(area) => { created = area; }, recordPatches,
 			), undefined, true, canRetryCreation);
-			this.setAreaCaptureMode(false);
 			if (!saved || !created) return;
 			await this.waitForFrameReady();
 			const currentDocument = this.frame?.contentDocument;
@@ -4340,6 +4439,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 		this.applyCleanupPreview();
 		this.frameReady = true;
 		doc.documentElement.classList.toggle("hpp-annotations-hidden", !this.toolbarState.annotationsVisible);
+		doc.documentElement.classList.toggle("hpp-area-capture-active", this.areaCaptureEnabled);
 		this.applySnapshotZoom(doc);
 		this.renderedPath = this.file.path;
 		const textIndex = createDocumentTextIndex(doc.body);
@@ -4553,6 +4653,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 		let altSelection = false;
 		const onPointerDown = (event: PointerEvent): void => {
 			if (this.areaCaptureEnabled && event.button === 0) {
+				if (this.areaGesture) return;
 				event.preventDefault();
 				event.stopPropagation();
 				this.beginAreaGesture(doc, event);
@@ -4596,6 +4697,11 @@ export class HtmlPlusPlusView extends EditableFileView {
 		};
 		const onPointerUp = (event: PointerEvent): void => {
 			if (this.areaGesture?.doc === doc) void this.finishAreaGesture(doc, event);
+			else if (event.pointerType === "pen" && this.toolbarState.highlightMode && highlightDragDetected) {
+				updateSelection(true, true);
+				highlightDragStart = null; highlightDragDetected = false;
+			}
+			else if (event.pointerType === "touch" && doc.getSelection()?.isCollapsed === false) updateSelection(false, true);
 		};
 		const onKeyup = (event: KeyboardEvent): void => {
 			if (event.key !== "Escape" || event.isComposing) updateSelection();
@@ -4908,15 +5014,20 @@ export class HtmlPlusPlusView extends EditableFileView {
 		if (!annotation) return;
 		if (annotation.type === "ink") {
 			const doc = this.frame?.contentDocument;
-			const svg = Array.from(doc?.querySelectorAll<SVGSVGElement>("svg[data-hpp-ink-id]") ?? [])
-				.find((candidate) => candidate.dataset.hppInkId === annotation.id);
-			if (!svg) {
-				new Notice("HTML++ could not find this saved ink stroke in the snapshot.");
+			const ids = annotation.strokes ?? [annotation.id];
+			const saved = Array.from(doc?.querySelectorAll<SVGSVGElement>("svg[data-hpp-ink-id]") ?? []);
+			const svgs = ids.map((id) => saved.find((candidate) => candidate.dataset.hppInkId === id));
+			if (svgs.some((svg) => !svg)) {
+				new Notice("HTML++ could not find every saved stroke in this ink drawing.");
 				return;
 			}
-			const anchor = svg.parentElement ?? svg;
+			const targets = svgs.filter((svg): svg is SVGSVGElement => !!svg);
+			const anchor = targets[0].parentElement ?? targets[0];
 			anchor.scrollIntoView({ block: "center", inline: "center" });
-			anchor.animate([{ outline: "3px solid currentColor" }, { outline: "none" }], { duration: FLASH_DURATION });
+			this.htmlInk?.selectDrawing(ids);
+			for (const element of new Set(targets.map((svg) => svg.parentElement ?? svg))) {
+				element.animate([{ outline: "3px solid currentColor" }, { outline: "none" }], { duration: FLASH_DURATION });
+			}
 			return;
 		}
 		if (annotation.type === "area") {

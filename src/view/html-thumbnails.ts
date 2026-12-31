@@ -117,6 +117,8 @@ export function createHtmlThumbnails(parent: HTMLElement, options: HtmlThumbnail
 	scroll.className = "hpp-html-thumbnail-scroll";
 	const stage = doc.createElement("div");
 	stage.className = "hpp-html-thumbnail-stage";
+	const sheet = doc.createElement("div");
+	sheet.className = "hpp-html-thumbnail-page";
 	const clone = doc.createElement("iframe");
 	clone.className = "hpp-html-thumbnail-clone";
 	clone.setAttribute("sandbox", "allow-same-origin");
@@ -125,7 +127,13 @@ export function createHtmlThumbnails(parent: HTMLElement, options: HtmlThumbnail
 	const indicator = doc.createElement("div");
 	indicator.className = "hpp-html-thumbnail-viewport";
 	indicator.setAttribute("aria-hidden", "true");
-	stage.append(clone, indicator);
+	// Like PDF thumbnails, the tints frame the opaque page: accent is current, gray is pointed at.
+	const candidate = doc.createElement("div");
+	candidate.className = "hpp-html-thumbnail-candidate";
+	candidate.setAttribute("aria-hidden", "true");
+	candidate.hidden = true;
+	sheet.append(clone);
+	stage.append(candidate, indicator, sheet);
 	scroll.append(stage);
 	element.append(scroll);
 	parent.append(element);
@@ -190,6 +198,18 @@ export function createHtmlThumbnails(parent: HTMLElement, options: HtmlThumbnail
 		applyIndicator(next.top, next.height);
 	};
 
+	const showCandidate = (clientY: number): void => {
+		const frame = options.sourceFrame();
+		if (!metrics || !frame) return;
+		const position = sourceScroll(frame);
+		const top = thumbnailScrollTop(metrics, clientY - stage.getBoundingClientRect().top, position.viewportHeight);
+		const next = thumbnailIndicator(metrics, top, position.viewportHeight);
+		candidate.style.top = `${next.top}px`;
+		candidate.style.height = `${next.height}px`;
+		candidate.hidden = false;
+	};
+	const hideCandidate = (): void => { candidate.hidden = true; };
+
 	const scrollSourceTo = (scrollTop: number): void => {
 		const frame = options.sourceFrame();
 		const win = frame?.contentWindow;
@@ -223,6 +243,7 @@ export function createHtmlThumbnails(parent: HTMLElement, options: HtmlThumbnail
 	};
 	const onPointerMove = (event: PointerEvent): void => {
 		if (dragging) jumpToPointer(event.clientY);
+		if (event.pointerType !== "touch") showCandidate(event.clientY);
 	};
 	const onPointerUp = (event: PointerEvent): void => {
 		if (!dragging) return;
@@ -233,6 +254,7 @@ export function createHtmlThumbnails(parent: HTMLElement, options: HtmlThumbnail
 	stage.addEventListener("pointermove", onPointerMove);
 	stage.addEventListener("pointerup", onPointerUp);
 	stage.addEventListener("pointercancel", onPointerUp);
+	stage.addEventListener("pointerleave", hideCandidate);
 
 	const refresh = (): void => {
 		if (destroyed) return;
@@ -271,8 +293,9 @@ export function createHtmlThumbnails(parent: HTMLElement, options: HtmlThumbnail
 		builtViewportHeight = position.viewportHeight;
 		stage.classList.remove("is-empty");
 		metrics = computeThumbnailMetrics(contentWidth, contentHeight, HTML_THUMBNAIL_STRIPE_WIDTH);
-		stage.style.width = `${metrics.stripeWidth}px`;
+		sheet.style.width = `${metrics.stripeWidth}px`;
 		stage.style.height = `${Math.max(1, contentHeight * metrics.scale)}px`;
+		sheet.style.height = stage.style.height;
 		clone.style.width = `${contentWidth}px`;
 		clone.style.height = `${contentHeight}px`;
 		clone.style.transform = `scale(${metrics.scale})`;

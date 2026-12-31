@@ -13,11 +13,18 @@ import {
 import type { PdfViewerHandle } from "commons/pdf";
 import type { PdfInkOp, PdfInkStrokeRecord } from "commons/pdf/direct-edit";
 import { InkPointerController, type InkPointerCallbacks, type InkPointerPoint } from "./ink-input";
-import { findInkStrokeAt, inkSelectionContains } from "./ink-geometry";
-import { createInkSelectionBar, type InkSelectionBar } from "./ink-toolbar";
+import type { HighlightColorName } from "commons/color";
+import { inkPresetRgb, type InkToolbarState } from "./ink-presets";
+import { drawInkSelection, findInkStrokeAt, inkSelectionContains, selectInkDrawingAt } from "./ink-geometry";
+import { clearSelectedHighlightRegion } from "./highlight-region";
+import { inkKeyCommand } from "./ink-keys";
+import { targetHighlightColor } from "./navigation";
+import { createInkSelectionBar, type InkSelectionBar, type InkSelectionBarCallbacks } from "./ink-toolbar";
+import type { CopyPresetSettings, LinkTemplatePreset } from "./copy-presets";
 import { InkAutosave } from "./ink-autosave";
 import { createGestureZoomer, type SnapshotZoomer } from "./snapshot-gestures";
-
+import { inkBlendMode } from "./ink-blend";
+type PdfInkAddStroke = Extract<PdfInkOp, { kind: "add" }>["strokes"][number];
 interface PdfInkViewport {
 	width?: number;
 	height?: number;
@@ -76,11 +83,16 @@ export interface PdfInkCallbacks {
 	viewer(): PdfInkViewer | null;
 	documentToken?(): object | null;
 	enabled(): boolean;
+	regionActive?(): boolean;
+	cancelRegion?(): void;
+	textHighlightActive?(): boolean;
 	readStoredInk(): Promise<PdfInkStrokeRecord[]>;
 	readDocumentBytes(): Promise<Uint8Array>;
 	save(ops: PdfInkOp[], options?: { refresh?: boolean }): Promise<{ ids?: Record<string, string> } | null>;
-	copyLink(page: number, ids: string[]): Promise<void>;
-	onToolState(tool: InkTool, colorName: InkColorName, width: number): void;
+	copyLink(page: number, ids: string[], preset?: LinkTemplatePreset): Promise<void>;
+	annotationActions?(strokes: readonly InkStroke[]): ReturnType<NonNullable<InkSelectionBarCallbacks["annotationActions"]>>;
+	settings?: CopyPresetSettings;
+	onToolState(state: InkToolbarState): void;
 	onHistoryChange(): void;
 }
 
@@ -216,7 +228,9 @@ export class PdfInkSession {
 	private callbacks: PdfInkCallbacks;
 	private pointer: InkPointerController | null = null;
 	private selectionBar: InkSelectionBar | null = null;
+	private strokePicking = false;
 	private canvases = new Map<number, HTMLCanvasElement>();
+	private markerCanvases = new Map<number, HTMLCanvasElement>();
 	private cleanCovers = new Map<number, CleanCover>();
 	private coveredPages = new Set<number>();
 	private cleanRetryTimer: number | null = null;
@@ -246,6 +260,9 @@ export class PdfInkSession {
 	private savePromise: Promise<boolean> | null = null;
 	private flushAgain = false;
 	private loaded = false;
+	private markerColor: HighlightColorName = "yellow";
+	private markerWidth = 12;
+	private activePresetIndex: number | null = null;
 
 	constructor(leaf: WorkspaceLeaf, file: TFile, callbacks: PdfInkCallbacks) {
 		this.leaf = leaf;
@@ -287,27 +304,50 @@ export class PdfInkSession {
 	}
 
 	getTool(): InkTool { return this.editor.getTool(); }
+	getFingerDrawing(): boolean { return this.editor.getFingerDrawing(); }
+	toggleFingerDrawing(): void { this.editor.setFingerDrawing(!this.getFingerDrawing()); this.notifyTool(); }
 	getColorName(): InkColorName { return this.editor.getColorName(); }
-	getWidth(): number { return this.editor.getWidth(); }
+	getWidth(): number { return this.editor.getTool() === "marker" ? this.markerWidth : this.editor.getWidth(); }
+	getToolbarState(): InkToolbarState {
+		const tool = this.editor.getTool();
+		if (tool === "marker") return { tool, color: this.markerColor, width: this.markerWidth, activePresetIndex: this.activePresetIndex, fingerDrawing: this.getFingerDrawing() };
+		return { tool, color: this.editor.getColorName(), width: this.editor.getWidth(), activePresetIndex: tool === "pen" ? this.activePresetIndex : null, fingerDrawing: this.getFingerDrawing(), highlightColor: null };
+	}
 
 	setTool(tool: InkTool): void {
+		this.strokePicking = false;
 		const previous = this.editor.getTool();
 		if (tool !== previous) this.lassoPoints = null;
 		this.editor.setTool(tool);
+		this.activePresetIndex = null;
 		this.movingSelection = null;
-		if (tool !== "select") this.hideSelectionBar();
+		this.hideSelectionBar();
 		this.notifyTool();
 		this.render();
 	}
 
-	setPen(colorName: InkColorName): void {
-		this.editor.setPen(colorName, this.editor.getWidth());
+	setPen(colorName: InkColorName, width?: number, presetIndex: number | null = null): void {
+		this.activePresetIndex = presetIndex;
+		this.editor.setPen(colorName, width ?? this.editor.getWidth());
+		this.notifyTool();
+		this.render();
+	}
+
+	setMarker(colorName: HighlightColorName, width: number, presetIndex: number | null = null): void {
+		this.markerColor = colorName;
+		this.markerWidth = width;
+		this.activePresetIndex = presetIndex;
+		this.editor.setMarker(inkPresetRgb({ tool: "marker", color: colorName, width }), width);
 		this.notifyTool();
 		this.render();
 	}
 
 	setWidth(width: number): void {
-		this.editor.setWidth(width);
+		if (this.editor.getTool() === "marker") {
+			this.markerWidth = width;
+			this.editor.setMarker(inkPresetRgb({ tool: "marker", color: this.markerColor, width }), width);
+		} else this.editor.setWidth(width);
+		this.activePresetIndex = null;
 		this.notifyTool();
 	}
 
@@ -315,7 +355,7 @@ export class PdfInkSession {
 		const armed = this.editor.getTool() !== "select";
 		this.host?.classList.toggle("hpp-ink-armed", armed);
 		this.host?.classList.toggle("hpp-ink-navigable", true);
-		this.callbacks.onToolState(this.editor.getTool(), this.editor.getColorName(), this.editor.getWidth());
+		this.callbacks.onToolState(this.getToolbarState());
 	}
 
 	selectColorForSelection(colorName: InkColorName): void {
@@ -324,6 +364,7 @@ export class PdfInkSession {
 	}
 
 	deselect(): void {
+		this.strokePicking = false;
 		this.lassoPoints = null;
 		this.lassoPage = null;
 		this.movingSelection = null;
@@ -340,16 +381,32 @@ export class PdfInkSession {
 		}
 	}
 
-	async copySelectionLink(): Promise<void> {
+	async copySelectionLink(preset?: LinkTemplatePreset): Promise<void> {
 		const page = this.editor.getSelectedStrokes()[0]?.page;
 		if (page === undefined) return;
-		await this.flush();
+		if (!await this.flush()) throw new Error("The selected ink could not be saved.");
 		const strokes = this.editor.getSelectedStrokes();
 		if (!strokes.length) return;
-		await this.callbacks.copyLink(page, strokes.map((stroke) => stroke.linkId ?? stroke.id));
+		await this.callbacks.copyLink(page, strokes.map((stroke) => stroke.id), preset);
 	}
 
 	canUndo(): boolean { return this.editor.canUndo(); }
+	selectDrawing(page: number, ids: readonly string[]): boolean {
+		// The pointer already picked from this drawing; keep that refinement.
+		if (this.editor.getSelectedStrokes().some((stroke) => stroke.page === page && ids.includes(stroke.id))) {
+			this.showSelectionBar();
+			return true;
+		}
+		const strokes = [...this.editor.strokes.values()].filter((stroke) =>
+			stroke.page === page && ids.includes(stroke.id));
+		if (strokes.length !== ids.length) return false;
+		this.editor.clearSelection();
+		for (const stroke of strokes) this.editor.selectStroke(stroke.id, true);
+		this.strokePicking = false;
+		this.render(); this.showSelectionBar();
+		return true;
+	}
+
 	canRedo(): boolean { return this.editor.canRedo(); }
 
 	async undo(): Promise<boolean> {
@@ -379,9 +436,16 @@ export class PdfInkSession {
 		const generation = this.generation;
 		this.selectionBar = createInkSelectionBar(doc, {
 			onColor: (name) => this.selectColorForSelection(name),
-			onCopyLink: () => void this.copySelectionLink(),
+			onCopyLink: (preset) => void this.copySelectionLink(preset).catch((error: unknown) => new Notice("HTML++ could not copy ink: " + String(error), 0)),
 			onDelete: () => this.deleteSelection(),
 			onDeselect: () => this.deselect(),
+			settings: this.callbacks.settings,
+			onSelectStrokes: () => { this.strokePicking = !this.strokePicking; this.showSelectionBar(); },
+			strokePicking: () => this.strokePicking,
+			annotationActions: this.callbacks.annotationActions ? async () => {
+				if (!await this.flush()) throw new Error("The selected ink could not be saved.");
+				return this.callbacks.annotationActions!(this.editor.getSelectedStrokes());
+			} : undefined,
 		});
 		this.pointer = new InkPointerController(this.pointerCallbacks(host));
 		this.rendered.clear();
@@ -422,6 +486,7 @@ export class PdfInkSession {
 	}
 
 	private disposeDom(): void {
+		this.clearSelectionOutline();
 		this.attached = false;
 		this.generation++;
 		this.host?.classList.remove("hpp-ink-armed", "hpp-ink-navigable");
@@ -442,12 +507,13 @@ export class PdfInkSession {
 		this.visibilityListener = null;
 		this.blurListener = null;
 		this.scrollListener = null;
-		for (const canvas of this.canvases.values()) {
+		for (const canvas of [...this.canvases.values(), ...this.markerCanvases.values()]) {
 			canvas.width = 0;
 			canvas.height = 0;
 			canvas.remove();
 		}
 		this.canvases.clear();
+		this.markerCanvases.clear();
 		this.disposeCleanCovers();
 		this.rendered.clear();
 		this.outlineCache.clear();
@@ -493,6 +559,11 @@ export class PdfInkSession {
 			host,
 			inkEnabled: () => this.callbacks.enabled() && this.callbacks.viewer() !== null,
 			getTool: () => this.editor.getTool(),
+			fingerDrawing: () => this.getFingerDrawing(),
+			textHighlightActive: () => this.callbacks.textHighlightActive?.() ?? false,
+			touchRegion: () => this.callbacks.regionActive?.() ?? false,
+			cancelRegion: () => this.callbacks.cancelRegion?.(),
+			strokeCancel: () => { this.editor.cancelStroke(); this.render(); },
 			pointFor: (event) => this.pointFor(event),
 			canSelectAt: (point) => this.canSelectAt(point),
 			strokeStart: (point) => {
@@ -576,7 +647,7 @@ export class PdfInkSession {
 			},
 			selectStart: (point) => {
 				this.selectAt(point);
-				if (this.editor.selection.size) {
+				if (this.editor.selection.size && !this.strokePicking) {
 					this.movingSelection = { startX: point.x, startY: point.y };
 					this.editor.beginMove();
 				}
@@ -635,7 +706,7 @@ export class PdfInkSession {
 		const geometry = this.geometry(point.page);
 		if (!geometry) return;
 		const hit = this.strokeAt(point.x, point.y, point.page, this.pdfRadius(geometry, 6));
-		if (hit && !this.editor.selection.has(hit.id)) this.editor.selectStroke(hit.id);
+		if (hit) selectInkDrawingAt(this.editor, hit, this.strokePicking);
 		this.render();
 	}
 
@@ -758,12 +829,14 @@ export class PdfInkSession {
 		if (adds.length) {
 			ops.push({
 				kind: "add",
-				strokes: adds.map((add) => ({
+				strokes: adds.map((add): PdfInkAddStroke => ({
 					key: add.key, page: add.stroke.page ?? 1,
 					lines: add.stroke.lines.map((line) => line.map((point) => ({ ...point }))),
 					color: [...add.stroke.color] as [number, number, number],
 					width: add.stroke.width,
+					opacity: add.stroke.opacity,
 					...(add.stroke.colorName ? { colorName: add.stroke.colorName } : {}),
+					...(add.stroke.blendMode ? { blendMode: add.stroke.blendMode } : {}),
 				})),
 			});
 		}
@@ -907,7 +980,6 @@ export class PdfInkSession {
 			live.add(page);
 			let canvas = this.canvases.get(page);
 			if (!canvas || !canvas.isConnected || canvas.parentElement !== pageElement) {
-				if (canvas?.parentElement) this.resizeObserver?.unobserve(canvas.parentElement);
 				canvas?.remove();
 				canvas = host.ownerDocument.createElement("canvas");
 				canvas.className = "hpp-pdf-ink-canvas";
@@ -915,16 +987,26 @@ export class PdfInkSession {
 				canvas.dataset.hppUi = "";
 				pageElement.append(canvas);
 				this.canvases.set(page, canvas);
-				this.resizeObserver?.observe(pageElement);
 			}
+			let markerCanvas = this.markerCanvases.get(page);
+			if (!markerCanvas || !markerCanvas.isConnected || markerCanvas.parentElement !== pageElement) {
+				markerCanvas?.remove();
+				markerCanvas = host.ownerDocument.createElement("canvas");
+				markerCanvas.className = "hpp-pdf-ink-canvas hpp-pdf-ink-marker-canvas";
+				markerCanvas.setAttribute("aria-hidden", "true");
+				markerCanvas.dataset.hppUi = "";
+				pageElement.append(markerCanvas);
+				this.markerCanvases.set(page, markerCanvas);
+			}
+			this.resizeObserver?.observe(pageElement);
 		}
-		for (const [page, canvas] of [...this.canvases]) {
-			if (!live.has(page)) {
-				if (canvas.parentElement) this.resizeObserver?.unobserve(canvas.parentElement);
+		for (const canvases of [this.canvases, this.markerCanvases]) {
+			for (const [page, canvas] of [...canvases]) {
+				if (live.has(page)) continue;
 				canvas.width = 0;
 				canvas.height = 0;
 				canvas.remove();
-				this.canvases.delete(page);
+				canvases.delete(page);
 			}
 		}
 		for (const [page, entry] of this.cleanCovers) {
@@ -1129,6 +1211,8 @@ export class PdfInkSession {
 		});
 	}
 
+	private outlined = false;
+
 	private render(): void {
 		const host = this.host;
 		const viewer = this.callbacks.viewer();
@@ -1140,23 +1224,32 @@ export class PdfInkSession {
 		const visibleStrokes = active
 			? [...this.editor.strokes.values(), active]
 			: [...this.editor.strokes.values()];
+		let outlined = false;
 		for (const [page, canvas] of this.canvases) {
+			const markerCanvas = this.markerCanvases.get(page);
 			const geometry = geometryForPage(host, viewer, page);
-			if (!geometry) continue;
+			if (!geometry || !markerCanvas) continue;
 			const cssWidth = geometry.pageWidth;
 			const cssHeight = geometry.pageHeight;
 			canvas.style.width = `${cssWidth}px`;
 			canvas.style.height = `${cssHeight}px`;
+			markerCanvas.style.width = `${cssWidth}px`;
+			markerCanvas.style.height = `${cssHeight}px`;
 			const win = host.ownerDocument.defaultView;
 			const dpr = Math.min(2, win?.devicePixelRatio || 1);
 			const pixelWidth = Math.max(1, Math.round(cssWidth * dpr));
 			const pixelHeight = Math.max(1, Math.round(cssHeight * dpr));
-			if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
-			if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+			for (const layer of [canvas, markerCanvas]) {
+				if (layer.width !== pixelWidth) layer.width = pixelWidth;
+				if (layer.height !== pixelHeight) layer.height = pixelHeight;
+			}
 			const context = canvas.getContext("2d");
-			if (!context) continue;
-			context.setTransform(dpr, 0, 0, dpr, 0, 0);
-			context.clearRect(0, 0, cssWidth, cssHeight);
+			const markerContext = markerCanvas.getContext("2d");
+			if (!context || !markerContext) continue;
+			for (const layer of [context, markerContext]) {
+				layer.setTransform(dpr, 0, 0, dpr, 0, 0);
+				layer.clearRect(0, 0, cssWidth, cssHeight);
+			}
 			const map = (point: InkPoint): { x: number; y: number } => {
 				const viewport = geometry.viewport;
 				if (typeof viewport.convertToViewportPoint === "function") {
@@ -1184,19 +1277,24 @@ export class PdfInkSession {
 					cached = { stroke, pointCount, polygons: outlineInkStroke(stroke) };
 					this.outlineCache.set(stroke.id, cached);
 				}
-				context.fillStyle = `rgb(${stroke.color.map((value) => Math.round(Math.min(1, Math.max(0, value)) * 255)).join(", ")})`;
-				const previousAlpha = context.globalAlpha;
-				context.globalAlpha = previousAlpha * Math.min(1, Math.max(0, stroke.opacity ?? 1));
+				const blend = inkBlendMode(stroke) === "multiply";
+				const target = blend ? markerContext : context;
+				target.fillStyle = `rgb(${stroke.color.map((value) => Math.round(Math.min(1, Math.max(0, value)) * 255)).join(", ")})`;
+				const previousAlpha = target.globalAlpha;
+				const previousComposite = target.globalCompositeOperation;
+				target.globalAlpha = previousAlpha * Math.min(1, Math.max(0, stroke.opacity ?? 1));
+				target.globalCompositeOperation = blend ? "multiply" : "source-over";
 				for (const polygon of cached.polygons) {
 					if (!polygon.points.length) continue;
 					const mapped = polygon.points.map(map);
-					context.beginPath();
-					context.moveTo(mapped[0].x, mapped[0].y);
-					for (let index = 1; index < mapped.length; index++) context.lineTo(mapped[index].x, mapped[index].y);
-					context.closePath();
-					context.fill();
+					target.beginPath();
+					target.moveTo(mapped[0].x, mapped[0].y);
+					for (let index = 1; index < mapped.length; index++) target.lineTo(mapped[index].x, mapped[index].y);
+					target.closePath();
+					target.fill();
 				}
-				context.globalAlpha = previousAlpha;
+				target.globalAlpha = previousAlpha;
+				target.globalCompositeOperation = previousComposite;
 			}
 			if (this.lassoPoints && this.lassoPage === page && this.lassoPoints.length > 1) {
 				context.save();
@@ -1213,48 +1311,33 @@ export class PdfInkSession {
 				context.stroke();
 				context.restore();
 			}
-			this.drawSelection(context, page, map);
+			outlined = this.drawSelection(canvas, page, map) || outlined;
 		}
+		if (outlined) this.outlined = true;
+		else this.clearSelectionOutline();
 	}
 
 	private drawSelection(
-		context: CanvasRenderingContext2D,
+		canvas: HTMLCanvasElement,
 		page: number,
 		map: (point: InkPoint) => { x: number; y: number },
-	): void {
+	): boolean {
 		const selected = this.editor.getSelectedStrokes().filter((stroke) => stroke.page === page);
-		if (!selected.length) return;
-		let left = Infinity;
-		let top = Infinity;
-		let right = -Infinity;
-		let bottom = -Infinity;
-		for (const stroke of selected) {
-			for (const polygon of outlineInkStroke(stroke)) {
-				for (const point of polygon.points) {
-					const mapped = map(point);
-					left = Math.min(left, mapped.x);
-					top = Math.min(top, mapped.y);
-					right = Math.max(right, mapped.x);
-					bottom = Math.max(bottom, mapped.y);
-				}
-			}
-		}
-		if (![left, top, right, bottom].every(Number.isFinite)) return;
-		const pad = 5;
-		context.save();
-		context.fillStyle = "rgba(100, 120, 220, 0.14)";
-		context.strokeStyle = "rgba(70, 95, 210, 0.75)";
-		context.lineWidth = 1.5;
-		context.beginPath();
-		const x = left - pad;
-		const y = top - pad;
-		const w = Math.max(1, right - left + pad * 2);
-		const h = Math.max(1, bottom - top + pad * 2);
-		if (typeof context.roundRect === "function") context.roundRect(x, y, w, h, Math.min(w, h) / 2);
-		else context.rect(x, y, w, h);
-		context.fill();
-		context.stroke();
-		context.restore();
+		if (!selected.length || !this.host) return false;
+		const rect = canvas.getBoundingClientRect();
+		return drawInkSelection(this.host.ownerDocument, selected, (point) => {
+			const { x, y } = map(point);
+			return { x: x + rect.left, y: y + rect.top };
+		}, targetHighlightColor(this.host));
+	}
+
+	redrawSelection(): void {
+		this.render();
+	}
+
+	private clearSelectionOutline(): void {
+		if (this.outlined && this.host) clearSelectedHighlightRegion(this.host.ownerDocument);
+		this.outlined = false;
 	}
 
 	private showSelectionBar(): void {
@@ -1291,10 +1374,15 @@ export class PdfInkSession {
 	}
 
 	private onKeyDown(event: KeyboardEvent): void {
-		if (event.key !== "Escape" || event.isComposing) return;
-		const target = event.target as Element | null;
-		if (target && typeof target.closest === "function" &&
-			target.closest("input, textarea, select, [contenteditable]")) return;
+		const command = inkKeyCommand(event, this.host);
+		if (!command) return;
+		if (command === "delete") {
+			if (!this.editor.selection.size) return;
+			event.preventDefault();
+			event.stopPropagation();
+			this.deleteSelection();
+			return;
+		}
 		if (!this.editor.selection.size && !this.lassoPoints && this.editor.getTool() === "select" && !this.editor.isDrawing()) return;
 		event.preventDefault();
 		event.stopPropagation();

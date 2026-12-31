@@ -9,6 +9,12 @@ class PdfNoteModal extends Modal {
 	}
 
 	onOpen(): void {
+		if (this.containerEl.ownerDocument !== this.owner && this.owner.defaultView && !this.owner.defaultView.closed) {
+			// PDF.js can leave its hidden frame active when native Modal.open chooses a window.
+			this.shouldRestoreSelection = false;
+			this.owner.body.appendChild(this.containerEl);
+		}
+
 		if (this.containerEl.ownerDocument !== this.owner) {
 			new Notice("HTML++ could not open the PDF note in its window. Focus the PDF and try again.", 0);
 			this.complete(null);

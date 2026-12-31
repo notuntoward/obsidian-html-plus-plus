@@ -16,7 +16,7 @@ function fixture(disk: Uint8Array, loaded = disk) {
 		{ id: "3R", subtype: "Highlight", contentsObj: { str: "Original highlight" } },
 		{ id: "4R", subtype: "Square", rect: [10, 20, 30, 40], color: [1, 2, 3], contentsObj: { str: "Rectangle note" } },
 		{ id: "5R", subtype: "FreeText", rect: [10, 20, 40, 80], color: [0, 0, 0], contentsObj: { str: "Text box contents" } },
-		{ id: "6R", subtype: "Ink", contentsObj: { str: "Unsupported" } },
+		{ id: "6R", subtype: "Ink", contentsObj: { str: "Drawing note" } },
 		{ id: "7R", subtype: "Link" },
 	] }) };
 	return { app, win, file, document, fs };
@@ -37,7 +37,7 @@ describe("editing existing PDF annotation contents", () => {
 		});
 	});
 
-	it.each([["2R", "Original note"], ["3R", "Original highlight"], ["4R", "Rectangle note"], ["40R1", "Generation one"]])("reads actual contents for %s", async (id, contents) => {
+	it.each([["2R", "Original note"], ["3R", "Original highlight"], ["4R", "Rectangle note"], ["40R1", "Generation one"], ["6R", "Drawing note"]])("reads actual contents for %s", async (id, contents) => {
 		const { app, win, file, document } = fixture(Uint8Array.from([1, 2, 3]));
 		expect(await readPdfAnnotationForEdit(app, win, file, document, 1, id)).toEqual({ contents, expectedHash: crypto.createHash("sha256").update(Uint8Array.from([1, 2, 3])).digest("hex") });
 	});
@@ -45,7 +45,7 @@ describe("editing existing PDF annotation contents", () => {
 		const stale = fixture(Uint8Array.from([1]), Uint8Array.from([2]));
 		await expect(readPdfAnnotationForEdit(stale.app, stale.win, stale.file, stale.document, 1, "2R")).rejects.toThrow("changed");
 		const current = fixture(Uint8Array.from([1]));
-		await expect(readPdfAnnotationForEdit(current.app, current.win, current.file, current.document, 1, "6R")).rejects.toThrow("not supported");
+		await expect(readPdfAnnotationForEdit(current.app, current.win, current.file, current.document, 1, "7R")).rejects.toThrow("not supported");
 		expect(await readPdfAnnotationForDelete(current.app, current.win, current.file, current.document, 1, "6R")).toEqual({ expectedHash: crypto.createHash("sha256").update(Uint8Array.from([1])).digest("hex") });
 		expect(await readPdfAnnotationForDelete(current.app, current.win, current.file, current.document, 1, "5R")).toEqual({ expectedHash: crypto.createHash("sha256").update(Uint8Array.from([1])).digest("hex") });
 		await expect(readPdfAnnotationForDelete(current.app, current.win, current.file, current.document, 1, "7R").then(() => "unsupported deletion accepted")).rejects.toThrow("not supported");

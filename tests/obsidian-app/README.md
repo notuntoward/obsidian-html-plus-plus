@@ -15,6 +15,8 @@ Status: the user accepted the evidence-first procedure and disposable test safet
 
 It is deliberately outside `test`, `test:browser` and `build` (separate `playwright.obsidian.config.ts`), so commons consumer checks, which run this repository's `npm run build`, never launch Obsidian. Never run automated tests against a real vault or through `Obsidian.com`.
 
+Mouse-only Area toolbar-drag checks request `finePointer: true`, which sets Chromium's pointer/hover capabilities for that disposable process and verifies the real coarse-pointer media query is false before interacting. Touch toolbars and pen/touch annotation tests retain their own input paths; the fine-pointer fixture is not physical-tablet acceptance. Tool activation completes an open Pen picker by choosing its current width before drawing.
+
 The hidden-desktop launcher normally disables Chromium background throttling.
 For capture regressions that must use native background behavior, set
 `HPP_OBSIDIAN_NATIVE_THROTTLING=1`; this omits those process flags without

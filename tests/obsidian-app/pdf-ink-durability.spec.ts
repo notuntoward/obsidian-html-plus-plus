@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { applyPdfInkOps, readPdfInkRecords } from "commons/pdf/direct-edit";
 import { launchObsidian } from "./harness";
+import { activateAnnotationTool } from "./toolbar-actions";
 import { buildSyntheticPdf } from "./fixtures/build-synthetic-pdf";
 import { patchHasDarkInk, sampleScreenPatch } from "./screen-pixels";
 
@@ -15,7 +16,10 @@ async function openPdf(page: Page, bytes: Uint8Array, name: string): Promise<voi
 		await leaf.openFile(app.vault.getFileByPath(name));
 		app.workspace.setActiveLeaf(leaf, { focus: true });
 	}, { bytes: Array.from(bytes), name });
-	await expect(page.locator(".workspace-leaf.mod-active .hpp-pdf-ink-canvas")).toBeAttached({ timeout: 15000 });
+	await expect(page.locator(".workspace-leaf.mod-active .hpp-pdf-ink-canvas:not(.hpp-pdf-ink-marker-canvas)")).toBeAttached({ timeout: 15000 });
+	const markerCanvas = page.locator(".workspace-leaf.mod-active .hpp-pdf-ink-marker-canvas");
+	await expect(markerCanvas).toBeAttached({ timeout: 15000 });
+	await expect(markerCanvas).toHaveCSS("mix-blend-mode", "multiply");
 }
 
 async function pdfPoint(page: Page, x: number, y: number): Promise<{ x: number; y: number }> {
@@ -76,7 +80,7 @@ test("ink reaches disk without blur and reopens from those bytes in a fresh Obsi
 	let persisted: Uint8Array;
 	try {
 		await openPdf(first.page, bytes, "durable-ink.pdf");
-		await first.page.locator('.workspace-leaf.mod-active .hpp-pdf-toolbar [data-action="ink-pen-black"]').click();
+		await activateAnnotationTool(first.page, "ink-pen-black");
 		const start = await pdfPoint(first.page, 100, 650);
 		const end = await pdfPoint(first.page, 200, 650);
 		const client = await first.page.context().newCDPSession(first.page);

@@ -7,6 +7,7 @@ import {
 	Plugin,
 	PluginSettingTab,
 	setIcon,
+	loadPdfJs,
 	TFile,
 	type App,
 	type SettingDefinitionItem,
@@ -14,8 +15,8 @@ import {
 	type WorkspaceLeaf,
 } from "obsidian";
 import { forEachWindow, onEachDocument, ownerWindow, readClipboardIn, setTimeoutIn, writeClipboardIn } from "commons/windows";
-import { buildPdfAnnotationSubpath, buildPdfInkOutline, buildPdfNoteSubpath, buildPdfPageSubpath, buildPdfOutline, buildPdfRectSubpath, buildPdfSelectionSubpath, buildPdfViewSubpath, capturePdfAnnotationGeometry, capturePdfRectSubpath, capturePdfTextSelection, capturePdfViewPosition, flashPdfTarget, installPdfBacklinkHighlights, isHighlighterInk, pdfAnnotationKindForSection, pdfNativeHighlightsAtPoint, installPdfRectEmbeds, isPdfView, installPdfSubpathNavigation, installReadingPdfPreview, isPdfPlusLoaded, parsePdfSubpath, PDF_NOTE_OPEN_EVENT, queryPdfAnnotationSections, readPdfAnnotationText, readPdfOutlineLinkForElement, registerPdfFeatureOwner, registerPdfSharedFeature, resolvePdfInkGroup, resolvePdfViewerForView, revealPdfOutlinePage, scrollToPdfViewPosition, setPdfSidebarView, type PdfBacklinkOccurrence, type PdfOutlineBuildResult, type PdfOutlineLink, type PdfOutlineTarget, type PdfTextSelection, type PdfViewerHandle } from "commons/pdf";
-import { createOutlineActiveTracker, createOutlinePanel, createOutlineSidebarController, type OutlineActiveTracker, type OutlineNode, type OutlinePanel } from "commons/outline";
+import { buildPdfAnnotationSubpath, buildPdfInkOutline, buildPdfNoteSubpath, buildPdfPageSubpath, buildPdfOutline, buildPdfRectSubpath, buildPdfSelectionSubpath, buildPdfViewSubpath, capturePdfAnnotationGeometry, capturePdfRectSubpath, capturePdfTextSelection, capturePdfViewPosition, flashPdfTarget, installPdfBacklinkHighlights, isHighlighterInk, pdfAnnotationKindForSection, pdfNativeHighlightsAtPoint, installPdfRectEmbeds, isPdfView, installPdfSubpathNavigation, installReadingPdfPreview, isPdfPlusLoaded, parsePdfSubpath, PDF_NOTE_OPEN_EVENT, queryPdfAnnotationSections, readPdfAnnotationText, readPdfOutlineLinkForElement, registerPdfFeatureOwner, registerPdfSharedFeature, resolvePdfInkGroup, resolvePdfViewerForView, revealPdfOutlinePage, scrollToPdfViewPosition, setPdfOutlineCurrent, setPdfSidebarView, type PdfBacklinkOccurrence, type PdfOutlineBuildResult, type PdfOutlineLink, type PdfOutlineTarget, type PdfTextSelection, type PdfViewerHandle } from "commons/pdf";
+import { createOutlineActiveTracker, createOutlinePanel, createOutlineSidebarController, flattenOutline, type OutlineActiveTracker, type OutlineNode, type OutlinePanel } from "commons/outline";
 import { HIGHLIGHT_PALETTE, getHighlightColor, type HighlightColorName } from "commons/color";
 import { focusLeafAndWindow, getActiveLeafInFocusedWindow, getRegisteredViewType, isLeafAttached, openFileInLeaf, registerHighlightLinkRouting, registerOpenLinkReuse } from "commons/workspace";
 import { registerHotkeyPolicy, trackModifierHold, type HotkeyPolicyRegistration } from "commons/keyboard";
@@ -36,8 +37,10 @@ import {
 import { HtmlPlusPlusView } from "./view/html-view";
 import { mountPdfToolbar, type PdfLinkOutputMode } from "./view/pdf-toolbar";
 import { openInkWidthPopover } from "./view/ink-toolbar";
+import { DEFAULT_INK_PRESETS, isInkPreset, normalizeInkPresets, type InkPreset, type InkToolbarState } from "./view/ink-presets";
 import { PdfInkSession, type PdfInkCallbacks, type PdfInkViewer } from "./view/pdf-ink";
-import type { InkColorName, InkTool } from "commons/ink";
+import { inkPen, type InkColorName, type InkStroke } from "commons/ink";
+import { discoverPdfBacklinks } from "commons/pdf";
 import { confirmPdfAnnotationDeletion, requestPdfNote } from "./view/pdf-note-modal";
 import { PdfNotesController, pdfAnnotationColor, pdfColorName, type PdfNotesDocument, type PdfNotesHost, type PdfNotesViewer } from "./view/pdf-notes";
 import { createPdfAnnotationPane, type PdfAnnotationPane } from "./view/pdf-annotation-pane";
@@ -92,6 +95,7 @@ export interface HtmlPlusPlusSettings
 	linkTemplatePreset: LinkTemplatePreset;
 	linkDisplayTemplates: Partial<Record<LinkTemplatePreset, string>>;
 	defaultHighlightColor: HighlightColorName;
+	inkPresets: InkPreset[];
 	autoCopyHighlightLink: boolean;
 	autoFocusPasteTarget: boolean;
 	autoPasteHighlightLink: boolean;
@@ -118,6 +122,7 @@ export const DEFAULT_SETTINGS: HtmlPlusPlusSettings = {
 	linkTemplatePreset: "destination",
 	linkDisplayTemplates: {},
 	defaultHighlightColor: "yellow",
+	inkPresets: DEFAULT_INK_PRESETS.map((preset) => ({ ...preset })),
 	highlightLabelPink: DEFAULT_HIGHLIGHT_SLOT_LABELS.pink,
 	highlightLabelYellow: DEFAULT_HIGHLIGHT_SLOT_LABELS.yellow,
 	highlightLabelBlue: DEFAULT_HIGHLIGHT_SLOT_LABELS.blue,
@@ -223,6 +228,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 	private pdfMenuAdditions = new WeakMap<MouseEvent, (menu: Menu) => void>();
 	private pdfLinkFormatControls = new Set<(label: string) => void>();
 	private pdfLinkedMarksControls = new Set<(shown: boolean) => void>();
+	private pdfInkPresetControls = new Set<(presets: readonly InkPreset[]) => void>();
 	private activePdfRectangleModes = new WeakMap<Document, () => void>();
 	private pdfBacklinkStatus = "";
 
@@ -234,9 +240,19 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 	refreshCopyControls(): void {
 		const label = COPY_PRESETS[activePreset(this.settings)].label;
 		for (const setLabel of this.pdfLinkFormatControls) setLabel(label);
+		for (const setPresets of this.pdfInkPresetControls) setPresets(this.settings.inkPresets);
 		for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
 			if (leaf.view instanceof HtmlPlusPlusView) leaf.view.refreshCopyControls();
 		}
+	}
+
+	updateInkPreset(index: number, preset: InkPreset): void {
+		if (!Number.isInteger(index) || index < 0 || index >= this.settings.inkPresets.length || !isInkPreset(preset)) return;
+		this.settings.inkPresets[index] = { ...preset };
+		this.refreshCopyControls();
+		void this.saveSettings().catch((error: unknown) => {
+			new Notice("HTML++ could not save the ink preset: " + String(error), 0);
+		});
 	}
 
 	private pdfLeafForDocument(doc: Document): WorkspaceLeaf | null {
@@ -525,12 +541,23 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				currentFromTop,
 			});
 		};
+		// The sidebar shows either our repaired-outline panel or Obsidian's native outline.
 		const updateOutlineActive = (): void => {
-			if (!outlinePanel?.visible || !outlineResult) return;
+			const native = Number(view.contentEl.querySelector<HTMLElement>(".pdf-sidebar-container")?.dataset.view) === 2;
+			if (!outlinePanel?.visible && !native) return;
+			if (!outlineResult) {
+				if (native) void loadOutline().catch(() => undefined);
+				return;
+			}
+			const nodes = outlineResult.nodes;
 			const generation = ++outlineUpdateGeneration;
 			void resolveOutlineActiveNode().then((node) => {
-				if (disposed || generation !== outlineUpdateGeneration || !outlinePanel?.visible) return;
-				outlineActiveTracker?.sync(node);
+				if (disposed || generation !== outlineUpdateGeneration) return;
+				if (outlinePanel?.visible) outlineActiveTracker?.sync(node);
+				else if (node) {
+					const namesakes = flattenOutline(nodes).filter((other) => other.label === node.label);
+					setPdfOutlineCurrent(view, node.label, namesakes.indexOf(node));
+				}
 			}).catch(() => undefined);
 		};
 		const showOutlineResult = (result: PdfOutlineBuildResult): OutlinePanel<PdfOutlineTarget> => {
@@ -662,6 +689,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				}
 				const entry = await revealPdfOutlinePage(view);
 				if (!entry) new Notice("This PDF has no navigable table of contents entry.");
+				updateOutlineActive();
 				return;
 			}
 			if (activeNativePdfSidebar() !== 0) setPdfSidebarView(view, 0);
@@ -733,6 +761,20 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				}
 				void this.restorePdfHistory(view, "redo");
 			},
+			inkPresets: this.settings.inkPresets,
+			updateInkPreset: (index, preset) => this.updateInkPreset(index, preset),
+			selectInkPreset: (preset, index) => {
+				if (!inkSession) return;
+				deactivate();
+				stopNotePlacement();
+				this.dismissPdfHighlightActions?.();
+				this.pdfArmedColors.delete(leaf);
+				toolbar.setTool(null);
+				closeInkWidth?.();
+				closeInkWidth = null;
+				if (preset.tool === "pen") inkSession.setPen(preset.color, preset.width, index);
+				else if (preset.tool === "marker") inkSession.setMarker(preset.color, preset.width, index);
+			},
 			selectInkPen: (name: InkColorName, anchor: HTMLElement) => {
 				if (!inkSession) return;
 				deactivate();
@@ -756,7 +798,8 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				closeInkWidth = null;
 				inkSession.setPen(name);
 			},
-			selectInkTool: (tool: "eraser" | "lasso") => {
+			toggleFingerDrawing: () => inkSession?.toggleFingerDrawing(),
+			selectInkTool: (tool: "marker" | "eraser" | "lasso") => {
 				if (!inkSession) return;
 				deactivate();
 				stopNotePlacement();
@@ -778,7 +821,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				closeInkWidth = null;
 				inkSession?.setTool("select");
 			},
-			selectColor: (color) => {
+			selectColor: (color, keepArmed) => {
 				deactivate();
 				stopNotePlacement();
 				this.dismissPdfHighlightActions?.();
@@ -786,7 +829,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				closeInkWidth = null;
 				inkSession?.setTool("select");
 				const selection = this.captureActivePdfSelection(doc) ?? this.cachedPdfSelection(doc);
-				const next = !selection && this.pdfArmedColors.get(leaf) === color ? null : color;
+				const next = !selection && !keepArmed && this.pdfArmedColors.get(leaf) === color ? null : color;
 				noteColor = color;
 				notes.refreshToolbarTint(toolbar.note);
 				if (next) this.pdfArmedColors.set(leaf, next);
@@ -872,6 +915,9 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 					};
 				},
 				documentToken: () => resolvePdfViewerForView(view)?.pdfDocument ?? null,
+				regionActive: () => selecting,
+				textHighlightActive: () => this.pdfArmedColors.has(leaf),
+				cancelRegion: () => { drag?.overlay.remove(); drag = null; },
 				enabled: () => this.settings.pdfDirectEditing && !Platform.isMobile &&
 					leaf.view === view && view.file === inkFile,
 				readStoredInk: async () => {
@@ -901,17 +947,20 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 					if (!result) return null;
 					return { ids: result.ids };
 				},
-				copyLink: async (page, ids) => {
+				settings: this.settings,
+				annotationActions: (strokes) => this.pdfInkAnnotationActions(leaf, strokes),
+				copyLink: async (page, strokeIds, preset) => {
+					const ids = [...new Set(strokeIds)].sort();
 					const text = await this.pdfDrawingLinkText(view, page, ids);
 					const subpath = buildPdfAnnotationSubpath(page, ids[0], ids);
 					if (!subpath) {
 						new Notice("HTML++ could not build a link to the selected ink.");
 						return;
 					}
-					await this.copyPdfHighlightLink(doc, inkFile, subpath, text);
+					await this.copyPdfHighlightLink(doc, inkFile, subpath, text, preset);
 				},
-				onToolState: (tool: InkTool, color: InkColorName, width: number) => {
-					toolbar.setInkState(tool, color, width);
+				onToolState: (state: InkToolbarState) => {
+					toolbar.setInkState(state);
 					refreshHistory();
 				},
 				onHistoryChange: refreshHistory,
@@ -954,6 +1003,8 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		const stopNotePlacement = (): void => notes.stopPlacement();
 
 		this.pdfLinkFormatControls.add(toolbar.setFormatLabel);
+		const setPdfInkPresets = (presets: readonly InkPreset[]): void => toolbar.setInkPresets(presets);
+		this.pdfInkPresetControls.add(setPdfInkPresets);
 		toolbar.setFormatLabel(COPY_PRESETS[activePreset(this.settings)].label);
 		this.pdfLinkedMarksControls.add(toolbar.setLinkedMarksShown);
 		toolbar.setLinkedMarksShown(this.settings.showLinkedHighlightMarks);
@@ -1124,7 +1175,6 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			};
 			selected.overlay.remove();
 			drag = null;
-			deactivate();
 			void this.copyPdfRectangleLink(leaf, view, selected.page, rect);
 		};
 
@@ -1228,6 +1278,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			releaseInkReloadGuard?.();
 			inkSession?.detach();
 			this.pdfLinkFormatControls.delete(toolbar.setFormatLabel);
+			this.pdfInkPresetControls.delete(setPdfInkPresets);
 			this.pdfLinkedMarksControls.delete(toolbar.setLinkedMarksShown);
 			this.pdfArmedColors.delete(leaf);
 			annotationPane.destroy();
@@ -1558,14 +1609,79 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		return `Drawing, page ${page}`;
 	}
 
-	private async editPdfAnnotationContents(leaf: WorkspaceLeaf, page: number, id: string): Promise<void> {
+	private async readPdfInkAnnotationContents(leaf: WorkspaceLeaf, page: number, id: string): Promise<{ contents: string; expectedHash: string }> {
+		const view = leaf.view;
+		if (!(view instanceof FileView) || !view.file) throw new Error("The selected PDF drawing is unavailable.");
+		const file = view.file;
+		const win = view.contentEl.ownerDocument.defaultView;
+		if (!win) throw new Error("The PDF drawing's window is unavailable.");
+		const bytes = new Uint8Array(await this.app.vault.readBinary(file));
+		const pdfjs = await loadPdfJs() as {
+			getDocument(options: { data: Uint8Array }): {
+				promise: Promise<Parameters<typeof readPdfAnnotationForEdit>[3]>;
+				destroy(): Promise<void>;
+			};
+		};
+		const task = pdfjs.getDocument({ data: bytes });
+		try {
+			const current = await task.promise;
+			const annotations = await (await current.getPage(page)).getAnnotations();
+			const primary = annotations.find((annotation): annotation is { id: string; subtype?: unknown } =>
+				!!annotation && typeof annotation === "object" && "id" in annotation && annotation.id === id);
+			if (!primary || primary.subtype !== "Ink") throw new Error("The selected PDF ink annotation is no longer available.");
+			const snapshot = await readPdfAnnotationForEdit(this.app, win, file, current, page, id);
+			if (leaf.view !== view || view.file !== file) throw new Error("The PDF changed before the drawing note opened.");
+			return snapshot;
+		} finally {
+			await task.destroy();
+		}
+	}
+
+	async pdfInkAnnotationActions(leaf: WorkspaceLeaf, strokes: readonly Pick<InkStroke, "id" | "page">[]): Promise<Pick<HighlightActions, "noteLabel" | "note" | "copyNote" | "linkingNotes">> {
+		const view = leaf.view;
+		if (!(view instanceof FileView) || !view.file || !strokes.length) throw new Error("The selected PDF drawing is unavailable.");
+		const file = view.file;
+		const doc = view.contentEl.ownerDocument;
+		const pdf = resolvePdfViewerForView(view)?.pdfDocument;
+		const page = strokes[0].page;
+		const ids = [...new Set(strokes.map((stroke) => stroke.id))].sort();
+		if (!pdf || typeof pdf.getPage !== "function" || !page || strokes.some((stroke) => stroke.page !== page)) throw new Error("The selected PDF drawing has no readable page.");
+		const { contents } = await this.readPdfInkAnnotationContents(leaf, page, ids[0]);
+		if (leaf.view !== view || view.file !== file || resolvePdfViewerForView(view)?.pdfDocument !== pdf) throw new Error("The PDF changed before the drawing note opened.");
+		const linking = new Map<string, PdfBacklinkOccurrence>();
+		for (const match of discoverPdfBacklinks(this.app, file).resolved) {
+			const parsed = parsePdfSubpath(match.subpath);
+			if (parsed.page !== page || ![parsed.annotation, ...(parsed.strokes ?? [])].some((id) => id && ids.includes(id))) continue;
+			if (!linking.has(match.sourcePath)) linking.set(match.sourcePath, match);
+		}
+		return {
+			noteLabel: contents.trim() ? "Note" : "Add note",
+			note: () => {
+				if (leaf.view !== view || view.file !== file) { new Notice("The PDF drawing is no longer available."); return; }
+				void this.editPdfAnnotationContents(leaf, page, ids[0], true);
+			},
+			copyNote: contents.trim() ? () => {
+				const subpath = buildPdfAnnotationSubpath(page, ids[0], ids);
+				if (!subpath) { new Notice("HTML++ could not build a link to the drawing note."); return; }
+				void this.copyPdfHighlightLink(doc, file, subpath, contents.trim())
+					.catch((error: unknown) => new Notice("HTML++ could not copy the drawing note: " + String(error), 0));
+			} : undefined,
+			linkingNotes: [...linking.values()].map((match) => ({
+				path: match.sourcePath,
+				label: linking.size === 1 ? "Open linking note" : `Open linking note: ${markdownReferenceLabel(match)}`,
+				open: () => openMarkdownReferenceSource(this.app, match, doc.defaultView),
+			})),
+		};
+	}
+
+	private async editPdfAnnotationContents(leaf: WorkspaceLeaf, page: number, id: string, ink = false): Promise<void> {
 		const view = leaf.view;
 		if (!(view instanceof FileView) || !view.file) return;
 		if (!this.settings.pdfDirectEditing || Platform.isMobile) {
 			new Notice("Enable Direct PDF editing on desktop to edit annotation contents.");
 			return;
 		}
-		if (await this.pdfNotes.get(leaf)?.editNote(id)) return;
+		if (!ink && await this.pdfNotes.get(leaf)?.editNote(id)) return;
 		const file = view.file;
 		const doc = view.contentEl.ownerDocument;
 		const win = doc.defaultView;
@@ -1575,8 +1691,9 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			return;
 		}
 		try {
-			const snapshot = await readPdfAnnotationForEdit(this.app, win, file,
-				pdf as Parameters<typeof readPdfAnnotationForEdit>[3], page, id);
+			const snapshot = ink ? await this.readPdfInkAnnotationContents(leaf, page, id)
+				: await readPdfAnnotationForEdit(this.app, win, file,
+					pdf as Parameters<typeof readPdfAnnotationForEdit>[3], page, id);
 			if (leaf.view !== view || view.file !== file || resolvePdfViewerForView(view)?.pdfDocument !== pdf) throw new Error("The PDF changed before the annotation editor opened.");
 			focusLeafAndWindow(this.app, leaf);
 			const contents = await requestPdfNote(this.app, doc, snapshot.contents);
@@ -1747,6 +1864,8 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		const color = HIGHLIGHT_PALETTE.find((entry) => entry.name === parsed.color)?.name;
 		let areaSubpath = parsed.rect ? target.subpath : "";
 		let selectedStrokes: string[] = parsed.strokes?.length ? [...parsed.strokes] : id ? [id] : [];
+		if (kind === "drawing" && parsed.strokes?.length &&
+			this.pdfInkSessions.get(leaf)?.session.selectDrawing(page, selectedStrokes)) return true;
 		let strokePicking = false;
 		let appearanceContents: string | undefined;
 		const strokeLabel = (): string => "Select strokes";
@@ -1781,10 +1900,10 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			},
 			noteLabel: "Add note",
 			note: () => {
-				if (kind !== undefined && kind !== "area") return;
+				if (kind !== undefined && kind !== "area" && kind !== "drawing") return;
 				if (!id) { unsupported("Editing this highlight"); return; }
 				this.dismissPdfHighlightActions?.();
-				if (kind === "area") void this.editPdfAnnotationContents(leaf, page, id);
+				if (kind === "area" || kind === "drawing") void this.editPdfAnnotationContents(leaf, page, kind === "drawing" ? selectedStrokes[0] : id);
 				else void this.openPdfHighlightNote(leaf, page, id, false, actions.color);
 			},
 			remove: () => {
@@ -1800,6 +1919,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				else void this.deletePdfAnnotation(leaf, page, id);
 			},
 			linkingNotes: target.backlinks.map((match) => ({
+				path: match.sourcePath,
 				label: target.backlinks.length === 1 ? "Open linking note" : `Open linking note: ${markdownReferenceLabel(match)}`,
 				open: () => openMarkdownReferenceSource(this.app, match, doc.defaultView),
 			})),
@@ -1894,7 +2014,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			const colored = kind === undefined || kind === "area";
 			actions.kind = kind;
 			actions.showColors = colored;
-			actions.showNote = colored;
+			actions.showNote = colored || kind === "drawing";
 			actions.color = colored ? actions.color : undefined;
 			if (kind === "textbox") {
 				actions.editText = () => {
@@ -1909,6 +2029,17 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				actions.editText = undefined;
 			}
 			if (kind === "drawing") {
+				actions.clearSelection = () => { this.pdfInkSessions.get(leaf)?.session.deselect(); this.dismissPdfHighlightActions?.(); };
+				actions.inkColors = { pick: (name) => {
+					const ids = [...selectedStrokes], pen = inkPen(name);
+					void (async () => {
+						const expectedHash = await this.pdfViewRevision(leaf, view, file);
+						this.dismissPdfHighlightActions?.();
+						await this.savePdfDirectMutation(file, doc, { kind: "ink", expectedHash, ops: [
+							{ kind: "recolor", ids, color: [...pen.rgb], colorName: name },
+						] });
+					})().catch((error: unknown) => new Notice("HTML++ could not recolor ink: " + String(error), 0));
+				} };
 				if (!actions.strokePicker) {
 					actions.strokePicker = {
 						label: strokeLabel(),
@@ -1923,6 +2054,8 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 					actions.strokePicker.pressed = strokePicking;
 				}
 			} else {
+				actions.inkColors = undefined;
+				actions.clearSelection = undefined;
 				actions.strokePicker = undefined;
 			}
 		};
@@ -2071,6 +2204,10 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				}
 				if (!selectedStrokes.length && id) selectedStrokes = [id];
 				if (selectedStrokes.length) target.subpath = buildPdfAnnotationSubpath(page, selectedStrokes[0], selectedStrokes) ?? target.subpath;
+				const session = this.pdfInkSessions.get(leaf)?.session;
+				// Closing this toolbar clears the shared outline, so the session draws it again.
+				if (session?.selectDrawing(page, selectedStrokes)) { close(); session.redrawSelection(); return; }
+				Object.assign(actions, await this.pdfInkAnnotationActions(leaf, selectedStrokes.map((id) => ({ id, page }))));
 				actions.color = undefined;
 			} else if (appearance.subtype === "FreeText") {
 				kind = "textbox";
@@ -2591,7 +2728,9 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			},
 			defer: (file) => file.extension.toLowerCase() === "pdf" && isPdfPlusLoaded(this.app),
 		}));
-		this.register(registerOpenLinkReuse(this.app, (_file, leaf) => leaf.view instanceof HtmlPlusPlusView));
+		this.register(registerOpenLinkReuse(this.app, (file, leaf) =>
+			file.extension.toLowerCase() === "html" &&
+			(leaf.view instanceof HtmlPlusPlusView || leaf.getViewState().type === VIEW_TYPE)));
 		this.register(registerPdfSharedFeature(this.app, "navigation", () => installPdfSubpathNavigation(this.app)));
 		this.register(registerPdfSharedFeature(this.app, "embed", () => installPdfRectEmbeds(this.app)));
 		this.register(() => this.dismissPdfHighlightActions?.());
@@ -2672,8 +2811,9 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 
 	async loadSettings(): Promise<void> {
 		const saved = (await this.loadData()) as (Partial<HtmlPlusPlusSettings> & Record<string, unknown>) | null;
-		this.settings = { ...DEFAULT_SETTINGS, ...saved };
-		let shouldSave = false;
+		const normalizedInkPresets = normalizeInkPresets(saved?.inkPresets);
+		this.settings = { ...DEFAULT_SETTINGS, ...saved, inkPresets: normalizedInkPresets.presets };
+		let shouldSave = normalizedInkPresets.changed;
 		for (const key of [
 			"slotCopyPresetPink", "slotCopyPresetYellow", "slotCopyPresetBlue", "slotCopyPresetGreen",
 			"slotAutoCopyPink", "slotAutoCopyYellow", "slotAutoCopyBlue", "slotAutoCopyGreen",

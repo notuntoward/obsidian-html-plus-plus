@@ -161,6 +161,9 @@ async function observe(surface: Surface) {
 			path.ownerDocument.defaultView!.getComputedStyle(path).fill),
 	};
 
+	// A toast left by an earlier step can cover the toolbar; a user would let it fade first.
+	await page.evaluate(() => document.querySelectorAll(".notice").forEach((notice) => notice.remove()));
+
 	// Drag the toolbar note icon onto the second paragraph.
 	const button = await box(surface.toolbarNote);
 	const start = { x: button.x + button.width / 2, y: button.y + button.height / 2 };

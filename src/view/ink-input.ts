@@ -1,4 +1,5 @@
 import type { InkPoint, InkTool } from "commons/ink";
+import { HIGHLIGHT_TAP_EVENT } from "commons/links";
 
 export interface InkPointerPoint extends InkPoint {
 	page: number;
@@ -13,6 +14,11 @@ export interface InkPointerCallbacks {
 	readonly host: HTMLElement;
 	inkEnabled(): boolean;
 	getTool(): InkTool;
+	touchRegion?(): boolean;
+	cancelRegion?(): void;
+	fingerDrawing?(): boolean;
+	textHighlightActive?(): boolean;
+	strokeCancel?(): void;
 	pointFor(event: PointerEvent): InkPointerPoint | null;
 	canSelectAt(point: InkPointerPoint): boolean;
 	strokeStart(point: InkPointerPoint): void;
@@ -45,20 +51,21 @@ const TOUCH_ZOOM_EPSILON = 0.01;
 
 /**
  * Classifies a pointer contact before calling canSelectAt, which knows whether
- * an ink stroke is under the pointer. The eraser end and barrel button are
- * temporary overrides, so the selected pen resumes after the contact.
+ * an ink stroke is under the pointer. A physical eraser temporarily overrides
+ * the selected tool; holding the pen barrel button temporarily selects lasso.
  */
 export function classifyInkPointer(event: PointerEvent, activeTool: InkTool, inkEnabled: boolean): PointerKind {
 	if (!inkEnabled) return "ignore";
 	if (event.pointerType === "pen") {
 		if ((event.buttons & 32) !== 0 || event.button === 5) return "eraser";
 		if ((event.buttons & 2) !== 0 || event.button === 2) return "lasso";
-		if (activeTool === "pen") return "pen";
+		if (activeTool === "pen" || activeTool === "marker") return "pen";
 		if (activeTool === "eraser") return "eraser";
 		if (activeTool === "lasso") return "lasso";
 		return event.button === 0 ? "select" : "ignore";
 	}
 	if (event.pointerType === "touch") return "touch";
+	if (activeTool === "marker") return event.button === 0 ? "pen" : "ignore";
 	if (activeTool === "pen" || activeTool === "eraser" || activeTool === "lasso") {
 		return event.button === 0 ? activeTool : "ignore";
 	}
@@ -84,6 +91,7 @@ function eventPoints(event: PointerEvent, callback: InkPointerCallbacks, out: In
 }
 
 interface TouchContact {
+	started: number;
 	x: number;
 	y: number;
 	startX: number;
@@ -93,20 +101,25 @@ interface TouchContact {
 }
 
 interface ActiveGesture {
+	pointerType: string;
 	pointerId: number;
 	kind: InkPointerGesture;
 	target: EventTarget | null;
+	barrel?: boolean;
 }
 
 /** Shared pointer, pen, eraser, lasso and touch navigation driver for PDF and HTML ink. */
 export class InkPointerController {
 	private gesture: ActiveGesture | null = null;
+	private textGesture: { pointerId: number; start: Range } | null = null;
 	private readonly touches = new Map<number, TouchContact>();
 	private lastTouchPoint: { x: number; y: number } | null = null;
 	private pinchDistance: number | null = null;
 	private destroyed = false;
+	private barrelContext: { x: number; y: number; at: number } | null = null;
 	private lastPenAt = 0;
 	private lastZoomAt = 0;
+	private handledTap: { x: number; y: number; at: number } | null = null;
 	private supervisorDocument: Document | null = null;
 	private zoomSettleTimer: number | null = null;
 	private zoomSettleWindow: Window | null = null;
@@ -119,6 +132,7 @@ export class InkPointerController {
 		doc.addEventListener("pointercancel", this.onPointerCancel, true);
 		doc.addEventListener("lostpointercapture", this.onLostPointerCapture, true);
 		doc.addEventListener("contextmenu", this.onContextMenu, true);
+		doc.addEventListener("click", this.onCompatibilityClick, true);
 		for (const type of ["touchstart", "touchmove", "touchend", "touchcancel"]) {
 			doc.addEventListener(type, this.onNativeTouch, { capture: true, passive: false });
 		}
@@ -140,6 +154,7 @@ export class InkPointerController {
 		doc.removeEventListener("pointercancel", this.onPointerCancel, true);
 		doc.removeEventListener("lostpointercapture", this.onLostPointerCapture, true);
 		doc.removeEventListener("contextmenu", this.onContextMenu, true);
+		doc.removeEventListener("click", this.onCompatibilityClick, true);
 		for (const type of ["touchstart", "touchmove", "touchend", "touchcancel"]) {
 			doc.removeEventListener(type, this.onNativeTouch, true);
 		}
@@ -149,12 +164,13 @@ export class InkPointerController {
 			supervisor.removeEventListener("pointerup", this.onSupervisorPointerUp, true);
 			supervisor.removeEventListener("pointercancel", this.onSupervisorPointerCancel, true);
 		}
-		this.finishGesture(null);
-		this.clearTouches();
+		this.cancel();
 	}
 
 	cancel(): void {
-		this.finishGesture(null);
+		if (this.textGesture) this.callbacks.ownerDocument.getSelection()?.removeAllRanges();
+		this.textGesture = null;
+		this.finishGesture(null, this.gesture, this.gesture?.pointerType === "touch");
 		this.clearTouches();
 	}
 
@@ -163,6 +179,7 @@ export class InkPointerController {
 	}
 
 	private isPalmTouch(event: PointerEvent): boolean {
+		if (this.gesture?.pointerType === "pen" || this.textGesture) return true;
 		const size = Math.max(event.width || 0, event.height || 0);
 		if (size > PALM_CONTACT_SIZE) return true;
 		if (size === 0 && Date.now() - this.lastPenAt < PEN_TOUCH_SUPPRESSION_MS) return true;
@@ -216,14 +233,23 @@ export class InkPointerController {
 	}
 
 	private onLostPointerCapture = (event: PointerEvent): void => {
+		if (this.textGesture?.pointerId === event.pointerId) { this.cancel(); return; }
 		const gesture = this.gesture;
 		if (!gesture || gesture.pointerId !== event.pointerId) return;
-		this.finishGesture(null, gesture);
+		this.finishGesture(null, gesture, gesture.pointerType === "touch");
 	};
 
 	private onWindowBlur = (): void => {
-		this.finishGesture(null);
-		this.clearTouches();
+		this.cancel();
+	};
+
+	private onCompatibilityClick = (event: MouseEvent): void => {
+		const tap = this.handledTap;
+		if (!tap || event.detail === 0 || Date.now() - tap.at > 700) return;
+		if (Math.hypot(event.clientX - tap.x, event.clientY - tap.y) > TOUCH_TAP_SLOP) return;
+		this.handledTap = null;
+		event.preventDefault();
+		event.stopImmediatePropagation();
 	};
 
 	private onNativeTouch = (event: Event): void => {
@@ -232,30 +258,50 @@ export class InkPointerController {
 		const win = this.callbacks.ownerDocument.defaultView;
 		if (!win || !(target instanceof win.Element) || !this.callbacks.host.contains(target)) return;
 		if (target.closest("[data-hpp-ui], input, textarea, select, button")) return;
+		if (event.type === "touchend" && this.callbacks.ownerDocument.getSelection()?.isCollapsed === false) {
+			event.stopImmediatePropagation();
+			return;
+		}
+		if (event.type === "touchstart" && this.touches.size <= 1) {
+			event.stopImmediatePropagation();
+			return;
+		}
 		// PDF.js also handles TouchEvents; it must not zoom or scroll a second time.
 		event.preventDefault();
 		event.stopImmediatePropagation();
 	};
 
 	private onSupervisorPointerUp = (event: PointerEvent): void => {
+		if (this.textGesture?.pointerId === event.pointerId) { this.cancel(); return; }
 		if (!this.gesture) return;
 		if (event.pointerType === "touch") return;
 		this.finishGesture(null);
 	};
 
 	private onSupervisorPointerCancel = (event: PointerEvent): void => {
+		if (this.textGesture?.pointerId === event.pointerId) { this.cancel(); return; }
 		if (!this.gesture) return;
-		if (this.gesture.pointerId === event.pointerId || event.pointerType !== "touch") this.finishGesture(null);
+		if (this.gesture.pointerId === event.pointerId || event.pointerType !== "touch") this.cancel();
 	};
 
 	private onContextMenu = (event: MouseEvent): void => {
 		const callbacks = this.callbacks;
 		if (!callbacks.inkEnabled()) return;
 		const tool = callbacks.getTool();
-		const penEvent = (event as PointerEvent).pointerType === "pen" || tool !== "select";
-		if (!penEvent) return;
 		const target = event.target instanceof callbacks.ownerDocument.defaultView!.Element ? event.target : null;
 		if (!target || !callbacks.host.contains(target) || target.closest("[data-hpp-ui]")) return;
+		const barrel = this.barrelContext;
+		const barrelMenu = event.button === 2 && barrel !== null && Date.now() - barrel.at < 1000 &&
+			Math.hypot(event.clientX - barrel.x, event.clientY - barrel.y) < 20 &&
+			(!(event as PointerEvent).pointerType || (event as PointerEvent).pointerType === "pen");
+		if (barrelMenu) {
+			this.barrelContext = null;
+			event.preventDefault();
+			event.stopPropagation();
+			return;
+		}
+		const penEvent = (event as PointerEvent).pointerType !== "pen" && tool !== "select";
+		if (!penEvent) return;
 		event.preventDefault();
 		event.stopPropagation();
 	};
@@ -269,18 +315,31 @@ export class InkPointerController {
 		if (!(target instanceof callbacks.ownerDocument.defaultView!.Element)) return;
 		if (!callbacks.host.contains(target)) return;
 		if (target.closest("[data-hpp-ui], input, textarea, select, button")) return;
-		const kind = classifyInkPointer(event, callbacks.getTool(), true);
+		if (event.pointerType === "pen" && event.button === 0 && !(event.buttons & 34) &&
+			!event.altKey && callbacks.textHighlightActive?.()) {
+			const start = callbacks.ownerDocument.caretRangeFromPoint(event.clientX, event.clientY);
+			if (start && callbacks.host.contains(start.startContainer)) {
+				this.textGesture = { pointerId: event.pointerId, start };
+				event.preventDefault();
+				return;
+			}
+		}
+		let kind = classifyInkPointer(event, callbacks.getTool(), true);
+		if (event.pointerType !== "pen") this.barrelContext = null;
+		if (event.pointerType !== "touch") callbacks.host.classList.remove("hpp-finger-reading");
 		if (kind === "ignore") return;
 		if (kind === "touch") {
 			if (event.pointerType !== "touch") return;
 			const armed = callbacks.getTool() !== "select";
-			if (armed) {
+			if (armed && callbacks.fingerDrawing?.() && !callbacks.touchRegion?.()) {
 				event.preventDefault();
 				event.stopPropagation();
 			}
 			if (this.isPalmTouch(event)) return;
+			callbacks.host.classList.toggle("hpp-finger-reading", !callbacks.fingerDrawing?.());
 			this.cancelZoomSettle();
 			this.touches.set(event.pointerId, {
+				started: Date.now(),
 				x: event.clientX, y: event.clientY,
 				startX: event.clientX, startY: event.clientY,
 				moved: false, changed: false,
@@ -288,17 +347,22 @@ export class InkPointerController {
 			if (this.touches.size === 1) {
 				this.lastTouchPoint = { x: event.clientX, y: event.clientY };
 			} else {
+				for (const contact of this.touches.values()) contact.moved = true;
+				if (this.gesture?.pointerType === "touch") this.finishGesture(null, this.gesture, true);
+				callbacks.cancelRegion?.();
 				event.preventDefault();
-				event.stopPropagation();
+				event.stopImmediatePropagation();
 				this.pinchDistance = this.touchDistance() || null;
 				this.lastTouchPoint = this.touchCenter();
 				this.lastZoomAt = 0;
 			}
-			return;
+			if (this.touches.size === 1 && callbacks.fingerDrawing?.() &&
+				(callbacks.getTool() === "pen" || callbacks.getTool() === "marker")) kind = "pen";
+			else return;
 		}
 		// A fresh pen/mouse down means a previous gesture lost its pointerup (for example,
 		// a snapshot iframe crossing): finish that stroke instead of ignoring all later ink.
-		if (this.gesture) this.finishGesture(null);
+		if (this.gesture) this.finishGesture(null, this.gesture, this.gesture.pointerType === "touch");
 		const point = callbacks.pointFor(event);
 		if (!point) {
 			if (kind === "select" || kind === "lasso") callbacks.clearSelection?.();
@@ -310,7 +374,9 @@ export class InkPointerController {
 		}
 		event.preventDefault();
 		event.stopPropagation();
-		this.gesture = { pointerId: event.pointerId, kind, target };
+		const barrel = event.pointerType === "pen" && kind === "lasso" && ((event.buttons & 2) !== 0 || event.button === 2);
+		if (barrel) this.barrelContext = { x: event.clientX, y: event.clientY, at: Date.now() };
+		this.gesture = { pointerType: event.pointerType, pointerId: event.pointerId, kind, target, barrel };
 		try {
 			if (typeof target.setPointerCapture === "function") {
 				target.setPointerCapture(event.pointerId);
@@ -329,9 +395,23 @@ export class InkPointerController {
 		if (this.destroyed) return;
 		this.notePen(event);
 		const callbacks = this.callbacks;
+		const gesture = this.gesture;
+		if (gesture?.barrel && gesture.pointerId === event.pointerId) {
+			this.barrelContext = { x: event.clientX, y: event.clientY, at: Date.now() };
+			if ((event.buttons & 2) === 0) {
+				event.preventDefault();
+				event.stopPropagation();
+				const points = eventPoints(event, callbacks);
+				this.finishGesture(points[points.length - 1] ?? null, gesture);
+				return;
+			}
+		}
+		if (this.textGesture?.pointerId === event.pointerId) { this.updatePenTextSelection(event); return; }
+		if (event.pointerType === "touch" && this.gesture?.pointerId === event.pointerId) { this.moveGesture(event); return; }
 		if (event.pointerType === "touch") {
 			const contact = this.touches.get(event.pointerId);
 			if (!contact) return;
+			if (this.touches.size === 1 && callbacks.touchRegion?.() && !contact.moved) return;
 			const armed = callbacks.getTool() !== "select";
 			const moved = contact.moved || Math.hypot(event.clientX - contact.startX, event.clientY - contact.startY) > TOUCH_TAP_SLOP;
 			contact.x = event.clientX;
@@ -362,6 +442,21 @@ export class InkPointerController {
 			}
 			return;
 		}
+		this.moveGesture(event);
+	};
+
+	private updatePenTextSelection(event: PointerEvent): void {
+		const gesture = this.textGesture;
+		const doc = this.callbacks.ownerDocument;
+		const caret = doc.caretRangeFromPoint(event.clientX, event.clientY);
+		if (!gesture || !caret || !this.callbacks.host.contains(caret.startContainer)) return;
+		doc.getSelection()?.setBaseAndExtent(gesture.start.startContainer, gesture.start.startOffset,
+			caret.startContainer, caret.startOffset);
+		event.preventDefault();
+	}
+
+	private moveGesture(event: PointerEvent): void {
+		const callbacks = this.callbacks;
 		const gesture = this.gesture;
 		if (!gesture || gesture.pointerId !== event.pointerId) return;
 		event.preventDefault();
@@ -372,18 +467,38 @@ export class InkPointerController {
 		else if (gesture.kind === "eraser") callbacks.eraseMove(points);
 		else if (gesture.kind === "lasso") callbacks.lassoMove(points);
 		else callbacks.selectMove(points[points.length - 1]);
-	};
+	}
 
 	private onPointerUp = (event: PointerEvent): void => {
 		if (this.destroyed) return;
+		if (this.textGesture?.pointerId === event.pointerId) {
+			this.updatePenTextSelection(event);
+			this.textGesture = null;
+			if (this.callbacks.ownerDocument.getSelection()?.isCollapsed && event.target instanceof this.callbacks.ownerDocument.defaultView!.Element) {
+				event.target.dispatchEvent(new this.callbacks.ownerDocument.defaultView!.CustomEvent(HIGHLIGHT_TAP_EVENT, {
+					bubbles: true, cancelable: true, detail: event,
+				}));
+			}
+			return;
+		}
 		this.notePen(event);
+		if (event.pointerType === "touch" && this.gesture?.pointerId === event.pointerId) {
+			event.preventDefault(); event.stopPropagation();
+			const points = eventPoints(event, this.callbacks);
+			this.finishGesture(points[points.length - 1] ?? null);
+			this.clearTouches();
+			return;
+		}
 		if (event.pointerType === "touch") {
 			const contact = this.touches.get(event.pointerId);
 			if (!contact) return;
+			const region = this.callbacks.touchRegion?.() && !contact.moved && this.touches.size === 1;
+			if (region) { this.clearTouches(); return; }
 			const armed = this.callbacks.getTool() !== "select";
 			const wasMultiple = this.touches.size > 1;
 			const moved = contact.moved || Math.hypot(event.clientX - contact.startX, event.clientY - contact.startY) > TOUCH_TAP_SLOP;
-			if (armed || wasMultiple || moved) {
+			const shortTap = Date.now() - contact.started < 400;
+			if ((armed && shortTap) || wasMultiple || moved) {
 				event.preventDefault();
 				event.stopPropagation();
 			}
@@ -395,11 +510,30 @@ export class InkPointerController {
 			for (const remaining of this.touches.values()) remaining.changed = false;
 			const remaining = this.touches.size === 1 ? [...this.touches.values()][0] : null;
 			this.lastTouchPoint = remaining ? { x: remaining.x, y: remaining.y } : this.touches.size ? this.touchCenter() : null;
-			if (!wasMultiple && !moved) this.callbacks.clearSelection?.();
+			if (!wasMultiple && !moved && shortTap) {
+				const tap = new this.callbacks.ownerDocument.defaultView!.CustomEvent(HIGHLIGHT_TAP_EVENT, {
+					bubbles: true, cancelable: true, detail: event,
+				});
+				const target = event.target;
+				if (target instanceof this.callbacks.ownerDocument.defaultView!.Element) target.dispatchEvent(tap);
+				if (tap.defaultPrevented) {
+					event.preventDefault();
+					this.handledTap = { x: event.clientX, y: event.clientY, at: Date.now() };
+				} else {
+					const point = this.callbacks.pointFor(event);
+					if (point && this.callbacks.canSelectAt(point)) {
+						this.callbacks.selectStart(point);
+						this.callbacks.selectEnd(point);
+						event.preventDefault();
+						this.handledTap = { x: event.clientX, y: event.clientY, at: Date.now() };
+					} else this.callbacks.clearSelection?.();
+				}
+			}
 			return;
 		}
 		const gesture = this.gesture;
 		if (!gesture || gesture.pointerId !== event.pointerId) return;
+		if (gesture.barrel) this.barrelContext = { x: event.clientX, y: event.clientY, at: Date.now() };
 		event.preventDefault();
 		event.stopPropagation();
 		const points = eventPoints(event, this.callbacks);
@@ -409,8 +543,12 @@ export class InkPointerController {
 
 	private onPointerCancel = (event: PointerEvent): void => {
 		if (this.destroyed) return;
+		if (this.textGesture?.pointerId === event.pointerId) { this.cancel(); return; }
 		this.notePen(event);
 		if (event.pointerType === "touch") {
+			if (this.gesture?.pointerId === event.pointerId) {
+				this.finishGesture(null, this.gesture, true);
+			}
 			if (!this.touches.has(event.pointerId)) return;
 			this.cancelZoomSettle();
 			this.touches.delete(event.pointerId);
@@ -426,7 +564,7 @@ export class InkPointerController {
 		this.finishGesture(null, gesture);
 	};
 
-	private finishGesture(last: InkPointerPoint | null, gesture = this.gesture): void {
+	private finishGesture(last: InkPointerPoint | null, gesture = this.gesture, cancelled = false): void {
 		if (!gesture) return;
 		this.gesture = null;
 		const callbacks = this.callbacks;
@@ -438,7 +576,8 @@ export class InkPointerController {
 		} catch {
 			// Capture may already be gone.
 		}
-		if (gesture.kind === "pen") callbacks.strokeEnd(last);
+		if (gesture.kind === "pen" && cancelled && callbacks.strokeCancel) callbacks.strokeCancel();
+		else if (gesture.kind === "pen") callbacks.strokeEnd(last);
 		else if (gesture.kind === "eraser") callbacks.eraseEnd(last);
 		else if (gesture.kind === "lasso") callbacks.lassoEnd(last);
 		else callbacks.selectEnd(last);

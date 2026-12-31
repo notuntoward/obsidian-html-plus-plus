@@ -77,6 +77,24 @@ describe("HTML ink source format", () => {
 		expect(read.anchors.get("ink-1")?.anchorId).toBe("hpp-ink-anchor-1");
 	});
 
+	it("persists marker multiply blending and restores it when reopening saved HTML", () => {
+		const displayDoc = parse(SOURCE);
+		const anchor = displayDoc.getElementById("first")!;
+		stubAnchor(anchor, { left: 20, top: 30, width: 200, height: 30 });
+		const marker = stroke([documentLine], {
+			width: 12, opacity: 0.35,
+			...( { blendMode: "multiply" } as object ),
+		});
+		const updated = patchHtmlInk(SOURCE, displayDoc, [{ stroke: marker, anchor }]);
+		const reopened = parse(updated);
+		const svg = reopened.querySelector<SVGSVGElement>("svg.hpp-ink")!;
+		expect(svg.getAttribute("data-hpp-ink-blend-mode")).toBe("multiply");
+		expect(svg.querySelector("path")?.getAttribute("style")).toContain("mix-blend-mode:multiply");
+		stubAnchor(reopened.getElementById("first")!, { left: 20, top: 30, width: 200, height: 30 });
+		const restored = readHtmlInkDocument(reopened, window).strokes[0];
+		expect((restored as InkStroke & { blendMode?: string }).blendMode).toBe("multiply");
+	});
+
 	it("replaces prior SVG ink without touching unrelated markup", () => {
 		const displayDoc = parse(SOURCE);
 		const first = displayDoc.getElementById("first")!;

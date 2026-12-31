@@ -108,11 +108,20 @@ test("link format button uses the link icon without automation icons", async ({}
 					document.body.classList.toggle("theme-light", value === "light");
 					document.body.classList.toggle("theme-dark", value === "dark");
 				}, theme);
-				await expect(format.locator(".hpp-link-format-icon svg")).toBeVisible();
 				await expect(format.locator(".hpp-toolbar-auto-icon")).toHaveCount(0);
-				await format.screenshot({ path: testInfo.outputPath(`link-format-${width}-${theme}.png`) });
+				// A narrow toolbar moves the control into the overflow menu; it must stay reachable there.
+				if (await format.isVisible()) {
+					await expect(format.locator(".hpp-link-format-icon svg")).toBeVisible();
+					await format.screenshot({ path: testInfo.outputPath(`link-format-${width}-${theme}.png`) });
+				} else {
+					await view.locator(".hpp-toolbar-overflow").click();
+					await expect(run.page.locator(".menu:visible").getByText("Link format", { exact: true })).toBeVisible();
+					await run.page.keyboard.press("Escape");
+				}
 			}
 		}
+		await view.evaluate((element) => { element.style.width = "1400px"; });
+		await expect(format.locator(".hpp-link-format-icon svg")).toBeVisible();
 		await format.click();
 		const menu = run.page.locator(".menu:visible");
 		await expect(menu.getByText("Copy highlight link", { exact: true })).toBeVisible();
@@ -131,7 +140,7 @@ test("Escape closes snapshot context menus without changing the snapshot", async
 			const file = await app.vault.create("Menu fixture.html", html);
 			await app.workspace.getLeaf(false).openFile(file);
 		}, source);
-		const frame = run.page.frameLocator("iframe:not(.hpp-frame-pending)");
+		const frame = run.page.frameLocator("iframe.hpp-frame:not(.hpp-frame-pending)");
 		const paragraph = frame.locator("#selection");
 		await expect(paragraph).toBeVisible();
 		await paragraph.evaluate((element) => {

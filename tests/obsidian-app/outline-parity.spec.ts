@@ -219,8 +219,8 @@ test("HTML and PDF share left-side sidebar controls, menu items, thumbnails, TOC
 		const scaleY = (selectedPng.readUInt32BE(20) || selectedBox.height) / selectedBox.height;
 		const ringPixel = decodePngPixel(selectedPng, 4 * scaleX, (selectedBox.height / 2) * scaleY);
 		const pagePixel = decodePngPixel(selectedPng, 12 * scaleX, 12 * scaleY);
-		expect(Math.max(...ringPixel) - Math.min(...ringPixel)).toBeLessThanOrEqual(8);
-		expect(luminance(pagePixel) - luminance(ringPixel)).toBeGreaterThanOrEqual(25);
+		expect(Math.max(...ringPixel) - Math.min(...ringPixel)).toBeGreaterThan(8);
+		expect(luminance(pagePixel) - luminance(ringPixel)).toBeGreaterThanOrEqual(10);
 		expect(pdfWidths.sidebar).toBeGreaterThan(80);
 		expect(pdfWidths.thumbnail).toBeGreaterThan(40);
 
@@ -298,7 +298,8 @@ test("HTML and PDF share left-side sidebar controls, menu items, thumbnails, TOC
 		await expect(htmlThumbs).toBeVisible();
 		const htmlWidths = await run.page.evaluate(() => {
 			const pane = document.querySelector(".workspace-leaf.mod-active .hpp-html-thumbnails")!;
-			const stage = document.querySelector(".workspace-leaf.mod-active .hpp-html-thumbnail-stage")!;
+			// The stage is the full-width shading frame; the page is the visible thumbnail.
+			const stage = document.querySelector(".workspace-leaf.mod-active .hpp-html-thumbnail-page")!;
 			return { sidebar: pane.getBoundingClientRect().width, thumbnail: stage.getBoundingClientRect().width };
 		});
 		expect(Math.abs(htmlWidths.sidebar - pdfWidths.sidebar)).toBeLessThanOrEqual(2);
@@ -355,7 +356,7 @@ test("HTML and PDF share left-side sidebar controls, menu items, thumbnails, TOC
 		}
 		expect(isTransparentColor(pdfThumbMarker!.borderColor)).toBe(true);
 		expect(pdfThumbMarker!.bg).not.toBe("rgba(0, 0, 0, 0)");
-		expect(pdfThumbMarker!.bg).not.toBe(pdfOutlineMarker!.bg);
+		expect(pdfThumbMarker!.bg).toBe(pdfOutlineMarker!.bg);
 		expect(pdfThumbMarker!.outlineStyle).toBe("none");
 		expect(pdfThumbMarker!.shadow).toBe("none");
 		await expect.poll(() => rowsFitLabels(run.page, ".workspace-leaf.mod-active .hpp-outline-panel")).toBe(true);

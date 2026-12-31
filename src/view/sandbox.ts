@@ -74,6 +74,11 @@ export function createSandboxedDocumentHtml(
 	if (options.snapshotPreview) detachBlockedContent(parsed);
 	if (options.snapshotPreview && parsed.querySelector(".single-file-highlight")) insertHighlightsStylesheet(parsed);
 
+	// Some fonts paint descenders below their reported inline background box.
+	const highlightGeometry = parsed.createElement("style");
+	highlightGeometry.dataset.hppHighlightGeometry = "";
+	highlightGeometry.textContent = "span.single-file-highlight { padding-block-end: 0.3em !important; }";
+	parsed.head.append(highlightGeometry);
 	if (noteStyle) {
 		// Style notes inside their declarative shadow roots so the first paint never shows SingleFile's look.
 		parsed.querySelectorAll<HTMLTemplateElement>("single-file-note > template[shadowrootmode]").forEach((template) => {

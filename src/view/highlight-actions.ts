@@ -1,5 +1,6 @@
 import { Menu, setIcon } from "obsidian";
 import { getHighlightColor, type HighlightColorName } from "commons/color";
+import { INK_PENS, type InkColorName } from "commons/ink";
 import { createHighlightSwatch, HIGHLIGHT_SLOT_ORDER } from "./annotation-toolbar";
 import { activePreset, CHOOSER_PRESETS, COPY_PRESETS, type CopyPresetSettings, type LinkTemplatePreset } from "./copy-presets";
 
@@ -22,7 +23,7 @@ export interface HighlightActions {
 	noteLabel: string;
 	note(): void;
 	copyNote?: () => void;
-	linkingNotes?: { label: string; open(): void }[];
+	linkingNotes?: { path?: string; label: string; open(): void }[];
 	copy(preset?: LinkTemplatePreset): void;
 	copyText(): void;
 	remove(): void;
@@ -31,6 +32,8 @@ export interface HighlightActions {
 	showNote?: boolean;
 	editText?: () => void;
 	strokePicker?: HighlightActionStrokePicker;
+	inkColors?: { pick(name: InkColorName): void };
+	clearSelection?: () => void;
 }
 
 function copyLinkLabel(actions: HighlightActions): string {
@@ -97,6 +100,12 @@ export function showHighlightMenu(doc: Document, settings: CopyPresetSettings, a
 		menu.addSeparator();
 	}
 	if (actions.editText) menu.addItem((item) => item.setTitle("Edit text").setIcon("pencil").onClick(() => actions.editText?.()));
+	if (actions.inkColors) {
+		for (const pen of INK_PENS) menu.addItem((item) =>
+			item.setTitle(`Recolor ink ${pen.name}`).setIcon("pencil").onClick(() => actions.inkColors?.pick(pen.name)));
+		menu.addSeparator();
+	}
+	if (actions.clearSelection) menu.addItem((item) => item.setTitle("Clear selection").setIcon("x").onClick(() => actions.clearSelection?.()));
 	if (actions.strokePicker) {
 		menu.addItem((item) => item.setTitle(actions.strokePicker?.label ?? "Select strokes")
 			.setIcon("pen-tool").setChecked(actions.strokePicker?.pressed ?? false)
@@ -131,7 +140,7 @@ export function showHighlightToolbar(toolbar: HTMLElement, host: HTMLElement, vi
 			cls: `hpp-popup-button ${extra}`, attr: { type: "button", "aria-label": label },
 		});
 		setIcon(el, icon);
-		if (text) el.createSpan({ text: label });
+		if (text) el.createSpan({ text: label.startsWith("Copy ") && label.endsWith(" link") ? "Copy link" : label === "Open attached note" ? "Note" : label });
 		el.addEventListener("click", () => click(el));
 		return el;
 	};
@@ -155,6 +164,15 @@ export function showHighlightToolbar(toolbar: HTMLElement, host: HTMLElement, vi
 		separator();
 	}
 	const split = toolbar.createDiv({ cls: "hpp-popup-split" });
+	if (actions.inkColors) {
+		const colors = toolbar.createDiv({ cls: "hpp-annotation-action-group hpp-ink-colors" });
+		toolbar.insertBefore(colors, split);
+		for (const pen of INK_PENS) {
+			const color = button(colors, `Recolor ink ${pen.name}`, "circle", () => actions.inkColors?.pick(pen.name), "hpp-ink-selection-color");
+			color.dataset.inkColor = pen.name;
+			color.style.setProperty("--hpp-ink-color", pen.hex);
+		}
+	}
 	button(split, copyLinkLabel(actions), "link", () => actions.copy(), "", true);
 	button(split, "Copy link as", "chevron-down", (el) => {
 		const rect = el.getBoundingClientRect();
@@ -171,8 +189,25 @@ export function showHighlightToolbar(toolbar: HTMLElement, host: HTMLElement, vi
 		control.classList.toggle("is-active", picker.pressed);
 	}
 	if (actions.showNote !== false) button(toolbar, actions.noteLabel, "sticky-note", () => actions.note(), "", true);
+	const linking = (actions.linkingNotes ?? []).filter((note, index, notes) =>
+		!note.path || notes.findIndex((other) => other.path === note.path) === index);
+	if (linking.length) {
+		const linked = button(toolbar, linking.length === 1 ? "Linked note" : "Linked notes", "file-symlink", (el) => {
+			if (linking.length === 1) { linking[0].open(); return; }
+			const menu = new Menu();
+			for (const note of linking) menu.addItem((item) => item.setTitle(note.label).setIcon("file-text").onClick(() => note.open()));
+			const rect = el.getBoundingClientRect();
+			show(menu, { x: rect.left, y: rect.bottom });
+		}, "hpp-linked-note-action", true);
+		linked.dataset.action = "linked-note";
+		if (linking.length > 1) linked.setAttribute("aria-haspopup", "menu");
+	}
 	separator();
 	button(toolbar, deleteLabel(actions), "trash-2", () => actions.remove(), "hpp-annotation-delete");
+	if (actions.clearSelection) {
+		button(toolbar, "Clear selection", "x", () => actions.clearSelection?.(), "hpp-ink-selection-deselect")
+			.dataset.action = "ink-deselect";
+	}
 	toolbar.show();
 	positionHighlightToolbar(toolbar, host, viewport, target);
 }

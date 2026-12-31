@@ -162,7 +162,8 @@ async function readPdfAnnotation(
 		if (typeof annotation.subtype !== "string" || !isDeletablePdfAnnotationSubtype(annotation.subtype)) {
 			throw new Error("Deleting this PDF annotation is not supported.");
 		}
-	} else if (annotation.subtype !== "Text" && annotation.subtype !== "Highlight" && annotation.subtype !== "Square") {
+	} else if (annotation.subtype !== "Text" && annotation.subtype !== "Highlight" &&
+		annotation.subtype !== "Square" && annotation.subtype !== "Ink") {
 		throw new Error("Editing this PDF annotation is not supported.");
 	}
 	return { annotation, expectedHash };

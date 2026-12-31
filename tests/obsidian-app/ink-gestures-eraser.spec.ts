@@ -1,5 +1,10 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { INK_PENS } from "commons/ink";
+import { createRequire } from "node:module";
+import { buildAnnotationSubpath } from "../../../obsidian-commons/src/links/annotation";
+import { buildPdfAnnotationSubpath } from "../../../obsidian-commons/src/pdf/pdf-plus-format";
 import { launchObsidian } from "./harness";
+import { activateAnnotationTool } from "./toolbar-actions";
 import { buildSyntheticPdf } from "./fixtures/build-synthetic-pdf";
 import { patchHasDarkInk, patchIsPageBackground, sampleScreenPatch } from "./screen-pixels";
 import { applyPdfInkOps, readPdfInkRecords } from "commons/pdf/direct-edit";
@@ -141,12 +146,12 @@ test("ink selection clears with a pen or touch gesture without changing the ink"
 				const view: any = (window as any).app.workspace.activeLeaf?.view;
 				return !!view?.frameReady && !!view.htmlInk;
 			}, undefined, { timeout: 15000 });
-			await run.page.locator(".workspace-leaf.mod-active .hpp-top-toolbar [data-action='ink-pen-black']").click();
+			await activateAnnotationTool(run.page, "ink-pen-black");
 			return run.page.evaluate(() => (window as any).app.workspace.activeLeaf.view.frame.getBoundingClientRect().toJSON());
 		})();
 		const pen = makePenClient(run.page, frameBox);
 		await pen(line(55));
-		await run.page.locator(".workspace-leaf.mod-active .hpp-top-toolbar [data-action='ink-lasso']").click();
+		await activateAnnotationTool(run.page, "ink-lasso");
 		const lasso: Array<[number, number]> = [[20, 25], [200, 25], [220, 80], [200, 125], [60, 125], [20, 95], [20, 25]];
 		await pen(lasso);
 		await expect.poll(() => run.page.evaluate(() => {
@@ -184,11 +189,11 @@ test("ink selection clears with a pen or touch gesture without changing the ink"
 		const bytes = buildSyntheticPdf([[{ text: "A page to select ink on", size: 18, x: 72, y: 760 }]]);
 		await openPdfVaultFile(run.page, "selection-clear.pdf", Array.from(bytes));
 		await run.page.waitForTimeout(1600);
-		await run.page.locator(".workspace-leaf.mod-active .hpp-pdf-toolbar [data-action='ink-pen-black']").click();
+		await activateAnnotationTool(run.page, "ink-pen-black");
 		let rect = (await run.page.locator(".workspace-leaf.mod-active .page[data-page-number='1']").boundingBox())!;
 		const pdfPen = makePenClient(run.page, rect);
 		await pdfPen(line(160));
-		await run.page.locator(".workspace-leaf.mod-active .hpp-pdf-toolbar [data-action='ink-lasso']").click();
+		await activateAnnotationTool(run.page, "ink-lasso");
 		await pdfPen([[30, 130], [180, 130], [190, 195], [40, 200], [30, 130]]);
 		await expect.poll(() => run.page.evaluate(() => {
 			const plugin: any = (window as any).app.plugins.plugins["html-plus-plus"];
@@ -544,7 +549,7 @@ test("pen eraser removes reopened PDF ink immediately without refresh, specks, o
 		const bytes = buildSyntheticPdf([[{ text: "A page to erase stored ink from", size: 18, x: 72, y: 760 }]]);
 		await openPdfVaultFile(run.page, "reopen-erase.pdf", Array.from(bytes));
 		await run.page.waitForTimeout(1700);
-		await run.page.locator(".workspace-leaf.mod-active .hpp-pdf-toolbar [data-action='ink-pen-black']").click();
+		await activateAnnotationTool(run.page, "ink-pen-black");
 		const rect = (await run.page.locator(".workspace-leaf.mod-active .page[data-page-number='1']").boundingBox())!;
 		const pen = makePenClient(run.page, rect);
 		for (const points of [line(150), line(180), line(210)]) await pen(points, 0.65);
@@ -651,3 +656,307 @@ test("pen eraser removes reopened PDF ink immediately without refresh, specks, o
 		await run.close();
 	}
 });
+
+for (const format of ["html", "pdf"] as const) {
+	test(`${format} touch ink drawing notes and linked sources persist after reopening`, async () => {
+		const run = await launchObsidian();
+		const file = `ink-note-actions.${format}`;
+		const sourcePath = `Ink drawing references ${format}.md`;
+		const noteText = `Persistent ${format} whole drawing note`;
+		try {
+			if (format === "html") {
+				await run.page.evaluate(async (file) => {
+					const app = (window as any).app;
+					await app.vault.create(file, '<!doctype html><html><head></head><body style="margin:40px;font:20px/2 Arial;background:white;color:black"><h1>Ink notes</h1><div id="ink-note-pad" style="width:620px;height:1000px">Drawing pad</div></body></html>');
+				}, file);
+				await open(run.page, file);
+			} else {
+				await openPdfVaultFile(run.page, file, Array.from(buildSyntheticPdf([[{ text: "Ink drawing notes", size: 18, x: 72, y: 760 }]])));
+			}
+			const view = run.page.locator(".workspace-leaf.mod-active");
+			const frame = view.frameLocator("iframe.hpp-frame:not(.hpp-frame-pending)");
+			const surface = format === "html" ? frame.locator("#ink-note-pad") : view.locator(".page[data-page-number='1']");
+			await expect(surface).toBeVisible();
+			await expect.poll(() => run.page.evaluate((format) => {
+				const app = (window as any).app;
+				const leaf = app.workspace.activeLeaf;
+				const session = format === "html" ? leaf.view.htmlInk : app.plugins.plugins["html-plus-plus"].pdfInkSessions.get(leaf)?.session;
+				return format === "html" ? !!leaf.view.frameReady && !!session
+					: session?.loaded === true && !!leaf.view.contentEl.querySelector(".page canvas");
+			}, format)).toBe(true);
+			await activateAnnotationTool(run.page, "ink-pen-black");
+			const picker = run.page.locator(".hpp-ink-width-popover:visible");
+			if (await picker.count()) {
+				await picker.locator('.hpp-ink-width-choice[aria-checked="true"]').click();
+			}
+			await expect(view.locator('[data-ink-preset-tool="pen"][data-ink-preset-color="black"]')).toHaveAttribute("aria-pressed", "true");
+			await expect(picker).toHaveCount(0);
+			const origin = await surface.boundingBox();
+			if (!origin) throw new Error("The drawing pad has no screen bounds.");
+			const pen = makePenClient(run.page, origin);
+			await pen(line(120));
+			await pen(line(134));
+			const savedIds = async (): Promise<string[]> => format === "html"
+				? [...(await readVault(run.page, file)).matchAll(/data-hpp-ink-id="([^"]+)"/g)].map((match) => match[1]).sort()
+				: (await readPdfInkRecords(Uint8Array.from(await readVaultBytes(run.page, file)))).map((record) => record.id).sort();
+			await expect.poll(savedIds, { timeout: 10000 }).toHaveLength(2);
+			const ids = await savedIds();
+			const subpath = format === "html" ? buildAnnotationSubpath({ type: "ink", id: ids[0], strokes: ids })
+				: buildPdfAnnotationSubpath(1, ids[0], ids);
+			if (!subpath) throw new Error("The saved drawing has no link destination.");
+			const link = `[[${file}${subpath}]]`;
+			const selectedCount = () => run.page.evaluate((format) => {
+				const app = (window as any).app;
+				const leaf = app.workspace.activeLeaf;
+				const session = format === "html" ? leaf.view.htmlInk : app.plugins.plugins["html-plus-plus"].pdfInkSessions.get(leaf)?.session;
+				return session?.editor.selection.size ?? 0;
+			}, format);
+			const tapStroke = async () => {
+				await expect.poll(() => run.page.evaluate((format) => {
+					const app = (window as any).app;
+					const leaf = app.workspace.activeLeaf;
+					const session = format === "html" ? leaf.view.htmlInk : app.plugins.plugins["html-plus-plus"].pdfInkSessions.get(leaf)?.session;
+					return session?.editor.strokes.size ?? 0;
+				}, format)).toBe(2);
+				const point = await run.page.evaluate((format) => {
+					const app = (window as any).app;
+					const leaf = app.workspace.activeLeaf;
+					const session = format === "html" ? leaf.view.htmlInk : app.plugins.plugins["html-plus-plus"].pdfInkSessions.get(leaf)?.session;
+					const stroke = [...session.editor.strokes.values()][0] as any;
+					if (!stroke) throw new Error("No saved stroke is available to tap.");
+					const line = stroke.lines[0];
+					const point = line[Math.floor(line.length / 2)];
+					if (format === "html") {
+						const rect = leaf.view.frame.getBoundingClientRect();
+						const win = leaf.view.frame.contentWindow;
+						return { x: rect.left + point.x - win.scrollX, y: rect.top + point.y - win.scrollY };
+					}
+					const geometry = session.geometry(stroke.page);
+					const converted = geometry.viewport.convertToViewportPoint(point.x, point.y);
+					return { x: geometry.pageLeft + converted[0] * geometry.pageWidth / geometry.viewport.width,
+						y: geometry.pageTop + converted[1] * geometry.pageHeight / geometry.viewport.height };
+				}, format);
+				await touchTap(run.page, point);
+				await expect.poll(selectedCount).toBe(2);
+			};
+			const actions = run.page.locator(".hpp-ink-selection-bar:visible, .hpp-saved-highlight-actions:visible");
+			const touchAction = async (button: Locator) => {
+				await expect(button).toBeVisible();
+				const box = await button.boundingBox();
+				if (!box) throw new Error("The drawing action has no screen bounds.");
+				await touchTap(run.page, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+			};
+			const assertActions = async (noteLabel: "Add note" | "Note", linked: boolean) => {
+				await expect(actions).toHaveCount(1);
+				expect(await actions.locator("[data-ink-color]").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("data-ink-color"))))
+					.toEqual(INK_PENS.map((pen) => pen.name));
+				await expect(actions.getByRole("button", { name: "Copy drawing link", exact: true })).toHaveText("Copy link");
+				await expect(actions.getByRole("button", { name: "Copy link as", exact: true })).toHaveAttribute("aria-haspopup", "menu");
+				await expect(actions.getByRole("button", { name: noteLabel, exact: true })).toBeVisible();
+				await expect(actions.getByRole("button", { name: "Select strokes", exact: true })).toHaveAttribute("aria-pressed", "false");
+				await expect(actions.getByRole("button", { name: "Clear selection", exact: true })).toBeVisible();
+				await expect(actions.locator('[data-action="linked-note"]')).toHaveCount(linked ? 1 : 0);
+				if (linked) await expect(actions.locator('[data-action="linked-note"]')).toHaveText("Linked note");
+			};
+			const persistedNote = async (): Promise<string> => {
+				if (format === "html") return readVault(run.page, file);
+				const { PDFDict, PDFDocument, PDFHexString, PDFName, PDFRef, PDFString } =
+					createRequire(require.resolve("commons/pdf/direct-edit"))("@cantoo/pdf-lib");
+				const pdf = await PDFDocument.load(Uint8Array.from(await readVaultBytes(run.page, file)));
+				const reference = /^(\d+)R(\d+)?$/.exec(ids[0]);
+				if (!reference) throw new Error("The primary saved ink ID is not a PDF reference.");
+				const annotation = pdf.context.lookup(PDFRef.of(Number(reference[1]), Number(reference[2] ?? 0)), PDFDict);
+				return annotation.lookupMaybe(PDFName.of("Contents"), PDFString, PDFHexString)?.decodeText() ?? "";
+			};
+			await run.page.waitForTimeout(750);
+			await tapStroke();
+			await assertActions("Add note", false);
+			await touchAction(actions.getByRole("button", { name: "Add note", exact: true }));
+			if (format === "html") {
+				const input = frame.locator("single-file-note textarea:visible");
+				await expect(input).toBeFocused();
+				await input.fill(noteText);
+				await input.press("Escape");
+			} else {
+				const input = run.page.locator(".modal").getByRole("textbox", { name: "PDF note", exact: true });
+				await expect(input).toBeFocused();
+				await input.fill(noteText);
+				await run.page.locator(".modal").getByRole("button", { name: "Save note", exact: true }).click();
+			}
+			await expect.poll(persistedNote, { timeout: 10000 }).toContain(noteText);
+			if (format === "html") {
+				const saved = await readVault(run.page, file);
+				expect(saved).toContain(`data-hpp-ink-ids="${ids.join(" ")}"`);
+				expect(saved).toContain("data-single-file-note-refs=");
+			}
+			await run.page.evaluate(async ({ sourcePath, link }) => {
+				await (window as any).app.vault.create(sourcePath, `# Exact drawing source\n\n${link}\n\nRepeated reference: ${link}\n`);
+			}, { sourcePath, link });
+			await expect.poll(() => run.page.evaluate(({ sourcePath, file }) => {
+				const app = (window as any).app;
+				if ((app.metadataCache.resolvedLinks[sourcePath]?.[file] ?? 0) < 2) return 0;
+				return app.metadataCache.getFileCache(app.vault.getFileByPath(sourcePath))?.links?.length ?? 0;
+			}, { sourcePath, file })).toBe(2);
+			await tapStroke();
+			await assertActions("Note", true);
+			await touchAction(actions.getByRole("button", { name: "Copy link as", exact: true }));
+			await expect(run.page.locator(".menu:visible").getByText("Link only", { exact: true })).toBeVisible();
+			await run.page.locator(".menu:visible").getByText("Link only", { exact: true }).click();
+			await expect(run.page.locator(".menu:visible")).toHaveCount(0);
+			await open(run.page, sourcePath, true);
+			await open(run.page, file, true);
+			await expect(surface).toBeVisible();
+			await expect.poll(savedIds).toEqual(ids);
+			await tapStroke();
+			await assertActions("Note", true);
+			await touchAction(actions.getByRole("button", { name: "Note", exact: true }));
+			const reopenedInput = format === "html" ? frame.locator("single-file-note textarea:visible")
+				: run.page.locator(".modal").getByRole("textbox", { name: "PDF note", exact: true });
+			await expect(reopenedInput).toHaveValue(noteText);
+			if (format === "html") await reopenedInput.press("Escape");
+			else await run.page.locator(".modal").getByRole("button", { name: "Cancel", exact: true }).click();
+			await tapStroke();
+			await assertActions("Note", true);
+			await touchAction(actions.locator('[data-action="linked-note"]'));
+			await expect.poll(() => run.page.evaluate(() => (window as any).app.workspace.getActiveFile()?.path)).toBe(sourcePath);
+			await expect.poll(() => run.page.evaluate(() => (window as any).app.workspace.activeLeaf.view.editor?.getSelection() ?? "")).toBe(link);
+			expect(run.errors).toEqual([]);
+		} finally { await run.close(); }
+	});
+
+	test(`${format} touch opens complete actions and creates persistent Marker ink and regions`, async () => {
+		const run = await launchObsidian();
+		const file = `touch-tools.${format}`;
+		try {
+			if (format === "html") {
+				await run.page.evaluate(async ({ file }) => {
+					const app = (window as typeof window & { app: import("obsidian").App }).app;
+					await app.vault.create(file, `<!doctype html><html><body style="margin:40px;font:20px/2 Arial;background:white;color:black">
+						<p><span class="single-file-highlight single-file-highlight-yellow" data-singlefile-highlight-id="1">Saved touch highlight</span></p>
+						<p id="touch-text">Ordinary pen highlighting remains selectable.</p>
+						<div id="touch-pad" style="width:620px;height:1200px">Annotation pad</div></body></html>`);
+				}, { file });
+				await open(run.page, file);
+			} else {
+				const bytes = buildSyntheticPdf([[
+					{ text: "Saved touch highlight", size: 18, x: 72, y: 760 },
+					{ text: "Ordinary pen highlighting remains selectable.", size: 18, x: 72, y: 720 },
+				]], {
+					1: [{ rect: [72, 756, 310, 778], quad: [72, 778, 310, 778, 72, 756, 310, 756] }],
+				});
+				await openPdfVaultFile(run.page, file, Array.from(bytes));
+			}
+			const view = run.page.locator(".workspace-leaf.mod-active");
+			const frame = view.frameLocator("iframe.hpp-frame:not(.hpp-frame-pending)");
+			const highlight = format === "html" ? frame.locator('[data-singlefile-highlight-id="1"]')
+				: view.locator("section.highlightAnnotation").first();
+			await expect(highlight).toBeVisible();
+			const tapHighlight = async () => {
+				const box = await highlight.boundingBox();
+				if (!box) throw new Error("The saved highlight has no screen bounds.");
+				await touchTap(run.page, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+			};
+			await tapHighlight();
+			const actions = run.page.locator(".hpp-saved-highlight-actions:visible");
+			await expect(actions).toBeVisible();
+			await expect(actions.getByRole("button", { name: "Copy highlight link", exact: true })).toHaveText("Copy link");
+			await expect(actions.locator('[data-action="linked-note"]')).toHaveCount(0);
+			const subpath = format === "html" ? "#hl=1" : `#page=1&annotation=${await highlight.getAttribute("data-annotation-id")}`;
+			await run.page.evaluate(async ({ file, subpath }) => {
+				const app = (window as typeof window & { app: import("obsidian").App }).app;
+				await app.vault.create("Touch references.md", `# References\n\n[[${file}${subpath}]]\n\n[[${file}${subpath}]]\n`);
+			}, { file, subpath });
+			const marks = format === "html" ? frame.locator(".commons-linked-mark") : view.locator(".commons-linked-mark");
+			await expect(marks.first()).toBeAttached();
+			await tapHighlight();
+			const linked = actions.locator('[data-action="linked-note"]');
+			await expect(linked).toHaveText("Linked note");
+			const linkedBox = await linked.boundingBox();
+			if (!linkedBox) throw new Error("The linking-note action has no screen bounds.");
+			await touchTap(run.page, { x: linkedBox.x + linkedBox.width / 2, y: linkedBox.y + linkedBox.height / 2 });
+			await expect.poll(() => run.page.evaluate(() => {
+				const app = (window as typeof window & { app: import("obsidian").App }).app;
+				return app.workspace.getActiveFile()?.path;
+			})).toBe("Touch references.md");
+			await open(run.page, file);
+
+			const toolbar = view.locator(".hpp-top-toolbar");
+			const tool = (action: string, label: string) => activateAnnotationTool(run.page, action, label);
+			const origin = async () => {
+				const box = await (format === "html" ? frame.locator("#touch-pad") : view.locator(".page").first()).boundingBox();
+				if (!box) throw new Error("The annotation pad has no screen bounds.");
+				return box;
+			};
+			const savedInk = async () => {
+				if (format === "pdf") return readPdfInkRecords(Uint8Array.from(await readVaultBytes(run.page, file)));
+				const html = await readVault(run.page, file);
+				return [...html.matchAll(/data-hpp-ink-id="/g)];
+			};
+			await tool("ink-marker", "Marker: translucent freehand ink");
+			const pad = await origin();
+			await touchDrag(run.page, [{ start: { x: pad.x + 180, y: pad.y + 250 }, end: { x: pad.x + 180, y: pad.y + 230 } }]);
+			expect(await savedInk(), "fingers navigate by default, even with Marker armed").toHaveLength(0);
+			const penOrigin = await origin();
+			await makePenClient(run.page, penOrigin)([[140, 230], [220, 230], [300, 230]]);
+			await expect.poll(savedInk).toHaveLength(1);
+			if (format === "pdf") {
+				const records = await readPdfInkRecords(Uint8Array.from(await readVaultBytes(run.page, file)));
+				expect(records[0].opacity).toBeCloseTo(0.35, 3);
+			} else {
+				expect(await readVault(run.page, file)).toContain('fill-opacity="0.35"');
+				await expect(frame.locator("svg.hpp-html-ink-overlay path").first()).toHaveAttribute("fill-opacity", "0.35");
+			}
+			await expect(toolbar.locator('[data-ink-preset-tool="marker"]').first()).toHaveAttribute("aria-pressed", "true");
+			await tool("ink-finger", "Draw with finger");
+			await expect(toolbar.locator('[data-ink-preset-tool="marker"]').first()).toHaveAttribute("aria-pressed", "true");
+			const fingerOrigin = await origin();
+			const start = { x: fingerOrigin.x + 140, y: fingerOrigin.y + 300 };
+			await touchDrag(run.page, [{ start, end: { x: start.x + 150, y: start.y } }]);
+			await expect.poll(savedInk).toHaveLength(2);
+			const client = await run.page.context().newCDPSession(run.page);
+			try {
+				const contact = (id: number, x: number) => ({ id, x, y: start.y + 50, radiusX: 25, radiusY: 25, force: 1 });
+				await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [contact(1, start.x)] });
+				await client.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [contact(1, start.x + 30)] });
+				await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [contact(1, start.x + 30), contact(2, start.x + 100)] });
+				await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+			} finally { await client.detach(); }
+			await run.page.waitForTimeout(1000);
+			expect(await savedInk(), "a second finger must discard unfinished finger ink").toHaveLength(2);
+
+			await tool(format === "html" ? "area" : "pdf-rectangle", format === "html" ? "Capture area" : "Select rectangle");
+			const regionOrigin = await origin();
+			await touchDrag(run.page, [{
+				start: { x: regionOrigin.x + 160, y: regionOrigin.y + 400 },
+				end: { x: regionOrigin.x + 290, y: regionOrigin.y + 470 },
+			}]);
+			if (format === "html") {
+				await expect.poll(() => readVault(run.page, file)).toContain("data-hpp-area-id=");
+				await expect(frame.locator("[data-hpp-area-overlay]")).toHaveCount(1);
+			} else await expect(view.locator("section.squareAnnotation")).toHaveCount(1);
+			await expect(toolbar.locator(`[data-action="${format === "html" ? "area" : "pdf-rectangle"}"]`)).toHaveAttribute("aria-pressed", "true");
+			await toolbar.locator('.hpp-highlight-slot[data-highlight-color="pink"]').click();
+			const text = format === "html" ? frame.locator("#touch-text") : view.locator(".textLayer span").filter({ hasText: "Ordinary pen highlighting" });
+			const textBox = await text.boundingBox();
+			if (!textBox) throw new Error("The ordinary text has no screen bounds.");
+			await makePenClient(run.page, textBox)([
+				[2, textBox.height / 2], [textBox.width / 3, textBox.height / 2],
+				[2 * textBox.width / 3, textBox.height / 2], [textBox.width - 2, textBox.height / 2],
+			]);
+			if (format === "html") {
+				await expect.poll(async () => new Set([...((await readVault(run.page, file)).matchAll(/data-singlefile-highlight-id="([^"]+)"/g))].map((match) => match[1])).size).toBe(2);
+			} else await expect(view.locator("section.highlightAnnotation")).toHaveCount(2);
+			await open(run.page, "Touch references.md");
+			await open(run.page, file);
+			if (format === "html") {
+				await expect(frame.locator("svg[data-hpp-ink-id]")).toHaveCount(2);
+				await expect(frame.locator("svg[data-hpp-ink-id] path").first()).toHaveAttribute("fill-opacity", "0.35");
+				await expect(frame.locator("[data-hpp-area-overlay]")).toHaveCount(1);
+			} else {
+				await expect(view.locator("section.inkAnnotation")).toHaveCount(2);
+				await expect(view.locator("section.squareAnnotation")).toHaveCount(1);
+			}
+			expect(run.errors).toEqual([]);
+		} finally { await run.close(); }
+	});
+}

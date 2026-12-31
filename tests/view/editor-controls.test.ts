@@ -20,6 +20,35 @@ function menuTitle(item: { title: unknown }): string {
 }
 
 describe("editor controls in a second document", () => {
+	it("does not re-arm Area after the user changes tools during its save", async () => {
+		const frame = document.createElement("iframe");
+		document.body.append(frame);
+		const doc = frame.contentDocument!;
+		const view = new HtmlPlusPlusView(new App().workspace.getLeaf("tab"), {
+			settings: { linkTemplate: "{{link}}" },
+		});
+		view["frame"] = frame;
+		view["frameReady"] = true;
+		view["areaCaptureEnabled"] = true;
+		Object.defineProperty(doc.documentElement, "clientWidth", { configurable: true, value: 800 });
+		view["areaGesture"] = {
+			doc, anchor: doc.body, pointerId: 1, start: { x: 10, y: 10 },
+			current: { x: 10, y: 10 }, overlay: doc.createElement("div"),
+		};
+		let finishSave!: (saved: boolean) => void;
+		view["saveNativeEditor"] = vi.fn(() => new Promise<boolean>((resolve) => { finishSave = resolve; }));
+		try {
+			const pending = view["finishAreaGesture"](doc, new PointerEvent("pointerup", {
+				pointerId: 1, clientX: 100, clientY: 100, cancelable: true,
+			}));
+			expect(view["saveNativeEditor"]).toHaveBeenCalledOnce();
+			view["setAreaCaptureMode"](false);
+			finishSave(true);
+			await pending;
+			expect(view["areaCaptureEnabled"], "a completed area save must preserve the newer tool choice").toBe(false);
+		} finally { frame.remove(); }
+	});
+
 	it("dismisses a snapshot menu on Escape and removes its iframe listener when hidden", () => {
 		const frame = document.createElement("iframe");
 		document.body.append(frame);

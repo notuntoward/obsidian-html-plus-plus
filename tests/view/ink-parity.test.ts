@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PdfInkOp } from "commons/pdf/direct-edit";
 import {
-	INK_PENS,
 	InkEditor,
 	inkPen,
+	type InkColorName,
 	inkStrokePathData,
 	type InkPoint,
 	type InkStroke,
@@ -16,7 +16,9 @@ import {
 	patchHtmlInk,
 	readHtmlInkDocument,
 } from "../../src/view/ink-source";
-import { openInkWidthPopover } from "../../src/view/ink-toolbar";
+import { createInkControls, openInkWidthPopover } from "../../src/view/ink-toolbar";
+import { MockMenu } from "commons/testing/obsidian-mock";
+import { DEFAULT_INK_PRESETS, type InkPreset, type InkToolbarState } from "../../src/view/ink-presets";
 import { mountPdfToolbar, type PdfToolbarActions } from "../../src/view/pdf-toolbar";
 import { mountAnnotationToolbar, type AnnotationActions, type AnnotationToolbarState } from "../../src/view/annotation-toolbar";
 
@@ -111,7 +113,7 @@ describe("PDF and HTML ink parity", () => {
 			{ x: 120, y: 60, pressure: 1 },
 		];
 		const pdfStroke: InkStroke = {
-			id: "1R", lines: [pressureLine], color: inkPen("blue").rgb, width: 2, colorName: "blue", page: 1, saved: true,
+			id: "1R", lines: [pressureLine], color: inkPen("blue").rgb, width: 2, opacity: 0.35, colorName: "blue", page: 1, saved: true,
 		};
 		const source = "<!doctype html><html><body><p id=\"p\">Feature extraction</p></body></html>";
 		const doc = new DOMParser().parseFromString(source, "text/html");
@@ -123,6 +125,8 @@ describe("PDF and HTML ink parity", () => {
 		stubLayout(savedAnchor, { left: 0, top: 0, width: 300, height: 40 });
 		const htmlDoc = readHtmlInkDocument(reparsed, window);
 		const htmlStroke = htmlDoc.strokes[0];
+		expect(htmlStroke.opacity, "saved HTML Marker ink must retain PDF-equivalent opacity").toBeCloseTo(0.35);
+		expect(reparsed.querySelector("svg.hpp-ink path")?.getAttribute("fill-opacity")).toBe("0.35");
 		expect(htmlStroke.color).toEqual(expect.arrayContaining([expect.closeTo(pdfStroke.color[0], 2)]));
 		expect(htmlStroke.width).toBeCloseTo(pdfStroke.width, 2);
 		expect(htmlStroke.lines[0].map((point) => [Math.round(point.x), Math.round(point.y)]))
@@ -177,48 +181,48 @@ describe("PDF and HTML ink parity", () => {
 		expect(run("pdf")).toBe(run("html"));
 	});
 
-	it("keeps the same pen, eraser and lasso controls in both toolbars", () => {
+	it("keeps seven shared preset slots and overflow tools in both toolbar families", () => {
+		const pdfPreset = vi.fn();
+		const pdfHighlight = vi.fn();
 		const pdfActions: PdfToolbarActions = {
-			undo: vi.fn(), redo: vi.fn(), selectText: vi.fn(), selectColor: vi.fn(),
+			undo: vi.fn(), redo: vi.fn(), selectText: vi.fn(), selectColor: pdfHighlight,
 			colorLabel: (color) => color, toggleNote: vi.fn(), toggleRectangle: vi.fn(),
 			showFormat: vi.fn(), showSidebar: vi.fn(), toggleSidebar: vi.fn(), fitWidth: vi.fn(), fitPage: vi.fn(),
 			actualSize: vi.fn(), toggleLinkedMarks: vi.fn(), toggleAnnotationSidebar: vi.fn(),
 			annotationSidebarVisible: () => false, selectInkPen: vi.fn(), selectInkTool: vi.fn(),
+			selectInkPreset: pdfPreset,
 		};
 		const pdfHost = document.createElement("div");
 		const pdfToolbar = mountPdfToolbar(pdfHost, pdfActions);
+		const htmlPreset = vi.fn();
+		const htmlHighlight = vi.fn();
+		const htmlActions = new Proxy({} as AnnotationActions, {
+			get: (target, key) => typeof key === "symbol" ? undefined : key in target ? (target as Record<PropertyKey, unknown>)[key]
+				: key === "selectInkPreset" ? htmlPreset : key === "selectColor" ? htmlHighlight : () => {},
+		});
 		const state: AnnotationToolbarState = {
 			highlightMode: false, activeHighlightColor: "yellow", annotationsVisible: true, zoomPercent: 100,
 			selectedHighlight: null, cleanupMode: null, infobarEditable: false,
 			inkTool: "select", inkColor: "black", inkWidth: 1.25,
 		};
-		const htmlActions = new Proxy({} as AnnotationActions, {
-			get: (target, key) => typeof key === "symbol" ? undefined : key in target ? (target as Record<PropertyKey, unknown>)[key]
-				: key === "selectInkPen" ? (name: "blue") => htmlPen.mock.calls.push([name])
-					: key === "selectInkTool" ? (tool: string) => htmlTool.mock.calls.push([tool])
-						: () => {},
-		});
-		const htmlPen = { mock: { calls: [] as unknown[][] } };
-		const htmlTool = { mock: { calls: [] as unknown[][] } };
 		const htmlHost = document.createElement("div");
 		const htmlToolbar = mountAnnotationToolbar(htmlHost, state, htmlActions, {}, () => {});
 		for (const toolbar of [pdfToolbar.element, htmlToolbar.element]) {
-			expect(toolbar.querySelectorAll('[data-action^="ink-pen-"]')).toHaveLength(INK_PENS.length);
+			expect(toolbar.querySelectorAll("[data-ink-preset]")).toHaveLength(7);
+			expect(Array.from(toolbar.querySelectorAll<HTMLElement>("[data-ink-preset]"), (button) => button.dataset.inkPresetTool))
+				.toEqual(["highlight", "highlight", "highlight", "highlight", "pen", "pen", "marker"]);
+			expect(toolbar.querySelectorAll(".hpp-highlight-slot")).toHaveLength(4);
 			expect(toolbar.querySelector('[data-action="ink-eraser"]')).not.toBeNull();
-			expect(toolbar.querySelector('[data-action="ink-lasso"]')).not.toBeNull();
+			expect(toolbar.querySelector('[data-action="ink-lasso"]')?.parentElement?.hidden).toBe(false);
 		}
-		const pdfBlue = pdfToolbar.element.querySelector<HTMLButtonElement>('[data-action="ink-pen-blue"]')!;
-		pdfToolbar.setInkState("pen", "blue", 2);
-		expect(pdfBlue.getAttribute("aria-pressed")).toBe("true");
-		expect(pdfBlue.dataset.inkActive).toBe("true");
-		pdfBlue.click();
-		expect(pdfActions.selectInkPen).toHaveBeenCalledWith("blue", pdfBlue);
-		pdfToolbar.element.querySelector<HTMLButtonElement>('[data-action="ink-eraser"]')?.click();
-		expect(pdfActions.selectInkTool).toHaveBeenCalledWith("eraser");
-		htmlToolbar.element.querySelector<HTMLButtonElement>('[data-action="ink-pen-red"]')?.click();
-		htmlToolbar.element.querySelector<HTMLButtonElement>('[data-action="ink-lasso"]')?.click();
-		expect(htmlPen.mock.calls).toEqual([["red"]]);
-		expect(htmlTool.mock.calls).toEqual([["lasso"]]);
+		pdfToolbar.element.querySelector<HTMLButtonElement>('[data-ink-preset="0"]')!.click();
+		htmlToolbar.element.querySelector<HTMLButtonElement>('[data-ink-preset="0"]')!.click();
+		expect(pdfHighlight).toHaveBeenCalledWith("pink", true);
+		expect(htmlHighlight).toHaveBeenCalledWith("pink", true);
+		pdfToolbar.element.querySelector<HTMLButtonElement>('[data-ink-preset="5"]')!.click();
+		htmlToolbar.element.querySelector<HTMLButtonElement>('[data-ink-preset="5"]')!.click();
+		expect(pdfPreset).toHaveBeenCalledWith({ tool: "pen", color: "blue", width: 1.25 }, 5);
+		expect(htmlPreset).toHaveBeenCalledWith({ tool: "pen", color: "blue", width: 1.25 }, 5);
 		pdfToolbar.destroy();
 		htmlToolbar.destroy();
 	});
@@ -236,6 +240,18 @@ describe("PDF and HTML ink parity", () => {
 		expect(document.querySelector(".hpp-ink-width-popover")).toBeNull();
 		close();
 		anchor.remove();
+	});
+
+	it("does not change width when a desktop pen picker is dismissed", () => {
+		const host = document.createElement("div");
+		document.body.append(host);
+		const controls = createInkControls(host, { onPen: () => {}, onEraser: () => {}, onLasso: () => {} });
+		const picked = vi.fn();
+		const close = openInkWidthPopover(controls.pens.get("black")!, 1.25, picked);
+		close();
+		expect(picked).not.toHaveBeenCalled();
+		controls.destroy();
+		host.remove();
 	});
 
 
@@ -408,7 +424,7 @@ describe("HTML ink session", () => {
 				return true;
 			},
 			copyLink: async (ids) => { copiedLinks.push(ids); },
-			onToolState: (tool, color) => states.push(`${tool}:${color}`),
+			onToolState: (state: InkToolbarState) => states.push(`${state.tool}:${state.color}`),
 			onHistoryChange: () => {},
 		});
 		session.attach();
@@ -630,3 +646,280 @@ describe("PDF ink session", () => {
 		host.remove();
 		HTMLCanvasElement.prototype.getContext = originalGetContext;
 	});
+
+describe("shared configurable ink presets", () => {
+	it("uses matching point widths for new HTML and PDF pen and marker strokes", () => {
+		const html = new HtmlInkSession({
+			enabled: () => true,
+			frame: () => null,
+			zoom: () => {},
+			save: async () => true,
+			onToolState: () => {},
+			onHistoryChange: () => {},
+		});
+		const pdf = new PdfInkSession({} as never, { path: "doc.pdf" } as never, {
+			viewer: () => null,
+			enabled: () => true,
+			readStoredInk: async () => [],
+			readDocumentBytes: async () => new Uint8Array(),
+			save: async () => null,
+			copyLink: async () => {},
+			onToolState: () => {},
+			onHistoryChange: () => {},
+		});
+		try {
+			for (const [tool, width] of [["pen", 2.5], ["marker", 12]] as const) {
+				if (tool === "pen") {
+					html.setPen("blue", width);
+					pdf.setPen("blue", width);
+				} else {
+					html.setMarker("yellow", width);
+					pdf.setMarker("yellow", width);
+				}
+				expect(html.getWidth(), `${tool} HTML control width`).toBe(width);
+				expect(pdf.getWidth(), `${tool} PDF control width`).toBe(width);
+				expect(html.editor.beginStroke({ x: 10, y: 10 })).toBe(true);
+				expect(pdf.editor.beginStroke({ x: 10, y: 10 })).toBe(true);
+				expect(html.editor.getActiveStroke()!.width, `${tool} HTML CSS-pixel width`).toBeCloseTo(width * 96 / 72);
+				expect(pdf.editor.getActiveStroke()!.width, `${tool} PDF point width`).toBe(width);
+				html.editor.cancelStroke();
+				pdf.editor.cancelStroke();
+			}
+		} finally {
+			html.dispose();
+			pdf.dispose();
+		}
+	});
+
+	describe.each(["html", "pdf"] as const)("actual %s ink session marker refresh", (kind) => {
+		it("keeps the selected duplicate marker preset active and opens its second-click picker", () => {
+			const host = document.createElement("div");
+			document.body.append(host);
+			const presets = DEFAULT_INK_PRESETS.map((preset) => ({ ...preset }));
+			presets[0] = { tool: "marker", color: "yellow", width: 12 };
+			let controls: ReturnType<typeof createInkControls>;
+			let setMarker = (_color: import("commons/color").HighlightColorName, _width: number, _index: number): void => {};
+			controls = createInkControls(host, {
+				presets,
+				onPreset: (index, preset) => { if (preset.tool === "marker") setMarker(preset.color, preset.width, index); },
+				onEraser: () => {}, onLasso: () => {},
+			});
+			const htmlCallbacks = {
+				enabled: () => true,
+				frame: () => null,
+				zoom: () => {},
+				save: async () => true,
+				onToolState: (state: InkToolbarState) => controls.update(state),
+				onHistoryChange: () => {},
+			};
+			const pdfCallbacks = {
+				viewer: () => null,
+				enabled: () => true,
+				readStoredInk: async () => [],
+				readDocumentBytes: async () => new Uint8Array(),
+				save: async () => null,
+				copyLink: async () => {},
+				onToolState: (state: InkToolbarState) => controls.update(state),
+				onHistoryChange: () => {},
+			};
+			const session = kind === "html"
+				? new HtmlInkSession(htmlCallbacks)
+				: new PdfInkSession({} as never, { path: "doc.pdf" } as never, pdfCallbacks);
+			setMarker = (color, width, index) => session.setMarker(color, width, index);
+			try {
+				const selected = controls.element.querySelector<HTMLButtonElement>('[data-ink-preset="6"]')!;
+				selected.click();
+				expect(selected.getAttribute("aria-pressed")).toBe("true");
+				expect(controls.element.querySelector<HTMLButtonElement>('[data-ink-preset="0"]')!.getAttribute("aria-pressed")).toBe("false");
+				selected.click();
+				expect(document.querySelector('[role="dialog"][aria-label="Customize drawing preset"]')).not.toBeNull();
+			} finally {
+				session.dispose();
+				controls.destroy();
+				host.remove();
+			}
+		});
+	});
+
+	it("orders accessible swatches, width dots and segmented type controls and applies choices", () => {
+		const host = document.createElement("div");
+		document.body.append(host);
+		const edited: Array<{ index: number; preset: InkPreset }> = [];
+		const controls = createInkControls(host, {
+			onPresetChange: (index, preset) => edited.push({ index, preset }),
+			onEraser: () => {}, onLasso: () => {},
+		});
+		try {
+			const slot = controls.element.querySelector<HTMLButtonElement>('[data-ink-preset="0"]')!;
+			slot.click();
+			slot.click();
+			const picker = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Customize drawing preset"]')!;
+			const rows = Array.from(picker.children, (row) => row.getAttribute("data-preset-row"));
+			expect(rows).toEqual(["color", "width", "type"]);
+			const colorRow = picker.querySelector<HTMLElement>('[data-preset-row="color"]')!;
+			expect(colorRow.getAttribute("role")).toBe("group");
+			expect(colorRow.getAttribute("aria-label")).toBe("Color");
+			picker.querySelector<HTMLButtonElement>('[data-preset-type="pen"]')!.click();
+			picker.querySelector<HTMLButtonElement>('[data-preset-color="blue"]')!.click();
+			const width = picker.querySelector<HTMLButtonElement>('[data-preset-width="2.5"]')!;
+			width.click();
+			expect(width.getAttribute("aria-pressed")).toBe("true");
+			expect(edited.at(-1)).toEqual({ index: 0, preset: { tool: "pen", color: "blue", width: 2.5 } });
+		} finally {
+			controls.destroy();
+			host.remove();
+		}
+	});
+	it("activates an inactive slot once and persists edits from its anchored picker", () => {
+		const host = document.createElement("div");
+		document.body.append(host);
+		const selected: Array<{ index: number; preset: InkPreset }> = [];
+		const edited: typeof selected = [];
+		let controls: ReturnType<typeof createInkControls>;
+		const apply = (index: number, preset: InkPreset): void => {
+			selected.push({ index, preset });
+			const state: InkToolbarState = preset.tool === "highlight"
+				? { tool: "select", color: "black", width: 1.25, activePresetIndex: index, fingerDrawing: false, highlightColor: preset.color }
+				: preset.tool === "marker"
+					? { tool: "marker", color: preset.color, width: preset.width, activePresetIndex: index, fingerDrawing: false }
+					: { tool: "pen", color: preset.color, width: preset.width, activePresetIndex: index, fingerDrawing: false, highlightColor: null };
+			controls.update(state);
+		};
+		controls = createInkControls(host, {
+			onPreset: apply,
+			onPresetChange: (index, preset) => edited.push({ index, preset }),
+			onEraser: () => {}, onLasso: () => {},
+		});
+		try {
+			const slot = controls.element.querySelector<HTMLButtonElement>('[data-ink-preset="0"]')!;
+			slot.click();
+			expect(selected[0]).toEqual({ index: 0, preset: { tool: "highlight", color: "pink" } });
+			expect(slot.getAttribute("aria-pressed")).toBe("true");
+			expect(document.querySelector(".hpp-ink-preset-popover")).toBeNull();
+			slot.click();
+			const picker = document.querySelector<HTMLElement>('[role="dialog"][aria-label="Customize drawing preset"]')!;
+			expect(picker).not.toBeNull();
+			const penType = picker.querySelector<HTMLButtonElement>('[data-preset-type="pen"]')!;
+			penType.click();
+			picker.querySelector<HTMLButtonElement>('[data-preset-color="blue"]')!.click();
+			const width = picker.querySelector<HTMLButtonElement>('[data-preset-width="2.5"]')!;
+			width.click();
+			expect(edited.at(-1)).toEqual({ index: 0, preset: { tool: "pen", color: "blue", width: 2.5 } });
+			expect(selected.at(-1)).toEqual({ index: 0, preset: { tool: "pen", color: "blue", width: 2.5 } });
+			expect(slot.dataset.inkPresetTool).toBe("pen");
+			expect(slot.dataset.inkPresetColor).toBe("blue");
+			picker.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+			expect(document.querySelector(".hpp-ink-preset-popover")).toBeNull();
+			const hidden = controls.element.querySelector<HTMLButtonElement>('[data-ink-preset="1"]')!;
+			hidden.hidden = true;
+			const menu = new MockMenu();
+			controls.addOverflowItems(menu as never, slot);
+			const menuItems = menu.items as Array<{ title: string; click: () => void }>;
+			expect(menuItems.map((item) => item.title)).toContain("Preset 2: Yellow highlight");
+			expect(menuItems.map((item) => item.title)).toContain("Lasso ink to select or link");
+			expect(menuItems.map((item) => item.title)).toContain("Draw with finger");
+			menuItems.find((item) => item.title === "Preset 2: Yellow highlight")!.click();
+			expect(selected.at(-1)).toEqual({ index: 1, preset: { tool: "highlight", color: "yellow" } });
+		} finally {
+			controls.destroy();
+			host.remove();
+		}
+	});
+
+	it("keeps toolbar state valid when customization removes a preset kind", () => {
+		const host = document.createElement("div");
+		const controls = createInkControls(host, { onEraser: () => {}, onLasso: () => {} });
+		try {
+			const penOnly = Array.from({ length: 7 }, () => ({ tool: "pen" as const, color: "black" as const, width: 1.25 }));
+			controls.setPresets(penOnly);
+			controls.update({ tool: "marker", color: "yellow", width: 12, activePresetIndex: null, fingerDrawing: false });
+			expect(controls.element.querySelectorAll('[data-ink-active="true"]')).toHaveLength(0);
+			controls.update({ tool: "pen", color: "black", width: 1.25, activePresetIndex: null, fingerDrawing: false, highlightColor: null });
+			expect(controls.element.querySelectorAll('[data-ink-active="true"]')).toHaveLength(1);
+		} finally {
+			controls.destroy();
+			host.remove();
+		}
+	});
+});
+
+
+describe("PDF marker blend rendering", () => {
+	it("renders markers through a multiply-blended layer and sends blend metadata while pen ink stays source-over", async () => {
+		const host = document.createElement("div");
+		document.body.append(host);
+		const page = document.createElement("div");
+		page.className = "page";
+		page.dataset.pageNumber = "1";
+		stubLayout(page, { left: 0, top: 0, width: 300, height: 400 });
+		host.append(page);
+		const viewport = {
+			width: 300, height: 400,
+			convertToPdfPoint: (x: number, y: number) => [x, 400 - y],
+			convertToViewportPoint: (x: number, y: number) => [x, 400 - y],
+		};
+		const viewer = {
+			pdfViewer: { currentScale: 1, getPageView: (index: number) => index === 0 ? { div: page, viewport } : undefined },
+			scrollContainer: host,
+		};
+		const originalGetContext = HTMLCanvasElement.prototype.getContext;
+		const modes: Record<"marker" | "pen", string[]> = { marker: [], pen: [] };
+		const savedOps: PdfInkOp[] = [];
+		HTMLCanvasElement.prototype.getContext = function () {
+			const kind = this.classList.contains("hpp-pdf-ink-marker-canvas") ? "marker" : "pen";
+			let composite = "source-over";
+			return {
+				setTransform: () => {}, clearRect: () => {}, beginPath: () => {}, moveTo: () => {}, lineTo: () => {},
+				closePath: () => {}, fill: () => modes[kind].push(composite), save: () => {}, restore: () => {},
+				stroke: () => {}, setLineDash: () => {},
+				set globalCompositeOperation(value: string) { composite = value; },
+				get globalCompositeOperation() { return composite; },
+				globalAlpha: 1, fillStyle: "", strokeStyle: "", lineWidth: 1,
+			} as unknown as CanvasRenderingContext2D;
+		} as unknown as typeof HTMLCanvasElement.prototype.getContext;
+		const session = new PdfInkSession({} as never, { path: "doc.pdf" } as never, {
+			viewer: () => viewer as never,
+			enabled: () => true,
+			readStoredInk: async () => [],
+			readDocumentBytes: async () => new Uint8Array(),
+			save: async (ops) => {
+				savedOps.push(...ops);
+				const ids: Record<string, string> = {};
+				for (const op of ops) if (op.kind === "add") for (const stroke of op.strokes) ids[stroke.key] = `${Object.keys(ids).length + 1}R`;
+				return { ids };
+			},
+			copyLink: async () => {},
+			onToolState: () => {},
+			onHistoryChange: () => {},
+		});
+		const pointer = (type: string, id: number, x: number, y: number): void => {
+			page.dispatchEvent(new PointerEvent(type, {
+				bubbles: true, cancelable: true, pointerId: id, pointerType: "pen", pressure: 0.6,
+				button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: x, clientY: y,
+			}));
+		};
+		try {
+			session.attach(host);
+			session.setMarker("yellow", 12);
+			pointer("pointerdown", 1, 40, 60);
+			pointer("pointermove", 1, 80, 70);
+			pointer("pointerup", 1, 80, 70);
+			expect(modes.marker).toContain("multiply");
+			expect(page.querySelector(".hpp-pdf-ink-marker-canvas")).not.toBeNull();
+			session.setPen("blue", 1.25);
+			pointer("pointerdown", 2, 120, 80);
+			pointer("pointermove", 2, 150, 90);
+			pointer("pointerup", 2, 150, 90);
+			expect(modes.pen).toContain("source-over");
+			await session.flush();
+			const added = savedOps.flatMap((op) => op.kind === "add" ? op.strokes : []);
+			const marker = added.find((stroke) => stroke.width === 12);
+			expect(marker).toBeDefined();
+			expect(marker?.blendMode).toBe("multiply");
+		} finally {
+			session.dispose();
+			host.remove();
+			HTMLCanvasElement.prototype.getContext = originalGetContext;
+		}
+	});
+});

@@ -647,6 +647,7 @@ export function patchNativeNoteState(
 function createSingleFileNoteMarkup(
 	displayDocument: Document, id: number, x: number, y: number, color: string, highlightId?: string,
 	anchor?: HTMLElement,
+	inkIds?: readonly string[],
 ): string {
 	const win = displayDocument.defaultView;
 	if (!win) throw new Error("The note can only be created for a displayed snapshot.");
@@ -663,6 +664,10 @@ function createSingleFileNoteMarkup(
 	const panel = shadow?.querySelector<HTMLElement>(".note");
 	if (!shadow || !panel || host.dataset.noteId !== String(id)) throw new Error("SingleFile could not create the note.");
 	initializeNativeNoteAttachment(host, anchor, { x, y }, highlightId);
+	if (inkIds?.length) {
+		if (inkIds.some((id) => !/^[A-Za-z0-9_-]+$/.test(id))) throw new Error("The ink note IDs are invalid.");
+		host.dataset.hppInkIds = [...new Set(inkIds)].sort().join(" ");
+	}
 	const template = scratch.createElement("template");
 	template.setAttribute("shadowrootmode", "open");
 	shadow.childNodes.forEach((node) => template.content.append(node.cloneNode(true)));
@@ -722,7 +727,9 @@ export function patchMoveNoteAnchor(
 	if (!color || !textarea || !location?.endTag) throw new Error("The note attachment cannot be mapped safely.");
 	const text = textarea.childNodes.map((node) => "value" in node ? node.value : "").join("").replace(/\r\n?/g, "\n");
 	const position = nativeNoteInitialPosition(anchorElement);
-	const fresh = createSingleFileNoteMarkup(displayDocument, Number(id), position.x, position.y, color, undefined, anchorElement);
+	const inkIds = note.attrs.find((attr) => attr.name === "data-hpp-ink-ids")?.value.split(/\s+/).filter(Boolean);
+	const fresh = createSingleFileNoteMarkup(displayDocument, Number(id), position.x, position.y, color, undefined,
+		anchorElement, inkIds);
 	patches.push({
 		start: location.startOffset, end: location.endOffset,
 		replacement: patchNoteText(fresh, id, text),
@@ -739,6 +746,7 @@ export function patchNewNote(
 	anchorElement?: HTMLElement,
 	onCreated?: (id: string) => void,
 	color: HighlightColorName = "yellow",
+	inkIds?: readonly string[],
 ): string {
 	const x = Math.round(position.x);
 	const y = Math.round(position.y);
@@ -775,7 +783,7 @@ export function patchNewNote(
 	const refs = splitNativeNoteRefs(anchor.attrs.find((attr) => attr.name === "data-single-file-note-refs")?.value ?? "");
 	if (refs.includes(String(id))) throw new Error("The new note ID is already referenced.");
 	refs.push(String(id));
-	const note = createSingleFileNoteMarkup(displayDocument, id, x, y, color, highlightId, anchorElement);
+	const note = createSingleFileNoteMarkup(displayDocument, id, x, y, color, highlightId, anchorElement, inkIds);
 	const refPatch = setAttribute(anchor, "data-single-file-note-refs", refs.join(" "), source);
 	const result = applySourcePatches(source, [
 		refPatch,

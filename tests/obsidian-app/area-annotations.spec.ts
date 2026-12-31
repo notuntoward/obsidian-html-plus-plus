@@ -2,6 +2,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { App } from "obsidian";
 import { launchObsidian, type ObsidianRun } from "./harness";
+import { activateAnnotationTool } from "./toolbar-actions";
 
 const FILE_PATH = "Area fixture.html";
 const SOURCE = `<!doctype html><html><head><title>Area fixture</title><style>
@@ -15,7 +16,11 @@ body { margin: 0; font: 16px/24px Arial, sans-serif; }
 
 let run: ObsidianRun;
 test.describe.configure({ mode: "serial" });
-test.beforeAll(async () => { run = await launchObsidian(); });
+test.beforeAll(async () => {
+	// Toolbar dragging is a mouse path; touch exposes Note through More.
+	run = await launchObsidian({ finePointer: true });
+	await expect.poll(() => run.page.evaluate(() => matchMedia("(any-pointer: coarse)").matches)).toBe(false);
+});
 test.afterAll(async () => { await run?.close(); });
 
 async function readSource(path: string): Promise<string> {
@@ -64,9 +69,11 @@ test("leaves area capture when selecting another tool or pressing Escape", async
 		await expect(pointer).toHaveAttribute("aria-pressed", "false");
 		if (tool === "pointer") await pointer.click();
 		else if (tool === "highlighter") await view.locator('.hpp-top-toolbar [data-highlight-color="pink"]').click();
-		else if (tool === "note") await view.locator('.hpp-top-toolbar [data-action="note"]').click();
+		else if (tool === "note") await activateAnnotationTool(run.page, "note", "Add note");
 		else {
-			await view.locator('.hpp-top-toolbar [data-action="clean"]').click();
+			const clean = view.locator('.hpp-top-toolbar [data-action="clean"]');
+			if (await clean.isVisible()) await clean.click();
+			else await view.locator(".hpp-toolbar-overflow").click();
 			await run.page.locator(".menu:visible").getByText(tool === "remove" ? "Remove elements" : "Keep only…", { exact: true }).click();
 		}
 		await expect(area).toHaveAttribute("aria-pressed", "false");
@@ -90,9 +97,10 @@ test("leaves area capture when selecting another tool or pressing Escape", async
 	await pointer.click();
 	await area.click();
 	const note = view.locator('.hpp-top-toolbar [data-action="note"]');
+	await expect(note).toBeVisible();
 	const noteBox = await note.boundingBox();
 	const paintBox = await paint.boundingBox();
-	if (!noteBox || !paintBox) throw new Error("The note tool or synthetic target is not visible.");
+	if (!noteBox || !paintBox) throw new Error("The toolbar drag source or synthetic target is not visible.");
 	await run.page.mouse.move(noteBox.x + noteBox.width / 2, noteBox.y + noteBox.height / 2);
 	await run.page.mouse.down();
 	await run.page.mouse.move(paintBox.x + 20, paintBox.y + 40, { steps: 4 });

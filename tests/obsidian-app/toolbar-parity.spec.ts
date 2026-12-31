@@ -20,6 +20,7 @@ async function toolbarState(page: Page): Promise<{
 	toolbar: string;
 	tokens: string[];
 	rightTokens: string[];
+	toolOrder: string[];
 	hasMore: boolean;
 	hasPageInput: boolean;
 	hasPageNumbers: boolean;
@@ -64,6 +65,15 @@ async function toolbarState(page: Page): Promise<{
 			if (/^Display options/i.test(label)) return "display-options";
 			return label ? label.toLowerCase().replace(/\s+/g, "-") : null;
 		};
+		const toolOrder = Array.from(toolbar.querySelectorAll<HTMLElement>(
+			'[data-action="pointer"], [data-action="pdf-pointer"], [data-ink-preset], .hpp-ink-eraser, [data-action="note"], [data-action="pdf-note"], [data-action="area"], [data-action="pdf-rectangle"]',
+		)).filter((element) => !element.hidden && element.getClientRects().length > 0).map((element) => {
+			if (element.matches('[data-action="pointer"], [data-action="pdf-pointer"]')) return "select";
+			if (element.matches("[data-ink-preset]")) return `preset-${element.dataset.inkPreset}`;
+			if (element.matches(".hpp-ink-eraser")) return "eraser";
+			if (element.matches('[data-action="note"], [data-action="pdf-note"]')) return "note";
+			return "area";
+		});
 		const elements = Array.from(toolbar.querySelectorAll<HTMLElement>("button, input, [role='button'], .clickable-icon, .pdf-page-numbers, .hpp-toolbar-spacer"))
 			.filter((element) => element.matches(".hpp-toolbar-spacer") || (!element.hidden && !element.closest('[aria-hidden="true"]')))
 			.filter((element) => !element.closest(".hpp-pens .hpp-highlight-slot") || element.matches(".hpp-highlight-slot"));
@@ -75,6 +85,7 @@ async function toolbarState(page: Page): Promise<{
 			toolbar: toolbar.classList.contains("hpp-pdf-toolbar") ? "pdf" : "html",
 			tokens,
 			rightTokens,
+			toolOrder,
 			hasMore: !!toolbar.querySelector('[aria-label="More"]'),
 			hasPageInput: !!toolbar.querySelector(".pdf-page-input"),
 			hasPageNumbers: !!toolbar.querySelector(".pdf-page-numbers"),
@@ -142,6 +153,9 @@ test("HTML and PDF toolbars share the same right-side control group and overflow
 		expect(["more-horizontal", "ellipsis", "menu"]).toContain(pdfState.moreIcon);
 		expect(pdfState.moreIcon).not.toBe("circle-ellipsis");
 		expect(pdfState.moreIcon).not.toBe("more-vertical");
+		const expectedToolOrder = ["select", ...Array.from({ length: 7 }, (_, index) => `preset-${index}`), "eraser", "note", "area"];
+		expect(pdfState.toolOrder).toEqual(expectedToolOrder);
+		expect(htmlState.toolOrder).toEqual(expectedToolOrder);
 		for (const state of [pdfState, htmlState]) {
 			expect(state.moreItems).not.toContain("Thumbnails");
 			expect(state.moreItems).not.toContain("Table of contents");
@@ -163,7 +177,7 @@ test("both toolbars keep the overflow menu available in narrow panes with matchi
 	const html = "<!doctype html><html><body><main><h1>One</h1><p>Two</p></main></body></html>";
 	const run = await launchObsidian();
 	run.page.setDefaultTimeout(20000);
-	const sharedTitles = ["Undo", "Redo", "Zoom out", "Fit width", "Zoom in", "Annotations and backlinks", "Show linked highlight marks"];
+	const sharedTitles = ["Annotations and backlinks", "Show linked highlight marks"];
 	const measureNarrow = async (width: number) => {
 		await run.page.evaluate((width) => {
 			const root = (window as any).app.workspace.activeLeaf.view.containerEl as HTMLElement;
@@ -201,12 +215,28 @@ test("both toolbars keep the overflow menu available in narrow panes with matchi
 		});
 		expect(geometry).toMatchObject({
 			moreInBounds: true, sharedOverflowClass: true, scrollBesideMore: true,
-			labelsHidden: true, historyHidden: true, zoomHidden: true,
+			labelsHidden: true,
+		});
+		await more.evaluate((button) => {
+			button.addEventListener("click", () => {
+				const toolbar = button.closest(".hpp-top-toolbar")!;
+				button.dataset.testHistoryHidden = String(!toolbar.querySelector(".hpp-top-history")?.getClientRects().length);
+				button.dataset.testZoomHidden = String(!toolbar.querySelector(".hpp-top-zoom")?.getClientRects().length);
+			}, { capture: true, once: true });
 		});
 		await more.click();
-		const items = (await run.page.locator(".menu-item").allTextContents()).map((text) => text.trim());
+		const items = (await run.page.locator(".menu:visible .menu-item").allTextContents()).map((text) => text.trim());
+		const atClick = await more.evaluate((button) => {
+			const result = {
+				historyHidden: button.dataset.testHistoryHidden === "true",
+				zoomHidden: button.dataset.testZoomHidden === "true",
+			};
+			delete button.dataset.testHistoryHidden;
+			delete button.dataset.testZoomHidden;
+			return result;
+		});
 		await run.page.keyboard.press("Escape");
-		return { ...geometry, items };
+		return { ...geometry, ...atClick, items };
 	};
 	try {
 		await createAndOpen(run, "toolbar-narrow.pdf", Array.from(pdf));
@@ -224,6 +254,13 @@ test("both toolbars keep the overflow menu available in narrow panes with matchi
 		for (const title of sharedTitles) {
 			expect(pdfNarrow.items).toContain(title);
 			expect(htmlNarrow.items).toContain(title);
+		}
+		for (const result of [pdfNarrow, htmlNarrow]) {
+			expect(result.items.includes("Undo")).toBe(result.historyHidden);
+			expect(result.items.includes("Redo")).toBe(result.historyHidden);
+			for (const title of ["Zoom out", "Fit width", "Zoom in"]) {
+				expect(result.items.includes(title)).toBe(result.zoomHidden);
+			}
 		}
 		expect(run.errors).toEqual([]);
 	} finally {

@@ -1035,7 +1035,8 @@ test("matches PDF++ rectangle links and crop pixels across zoom, rotation, and c
 		await installClipboardWriteCapture(page, outputKey);
 		try {
 			await expect(page.locator(selector)).toBeVisible({ timeout: 8000 });
-			await page.locator(selector).click({ timeout: 8000 });
+			// Area stays armed after a capture; clicking it again would turn it off.
+			if (await page.locator(selector).getAttribute("aria-pressed") !== "true") await page.locator(selector).click({ timeout: 8000 });
 			await page.mouse.move(bounds.left, bounds.top);
 			await page.mouse.down();
 			await page.mouse.move(bounds.right, bounds.bottom, { steps: 8 });
@@ -1175,14 +1176,14 @@ test("review regression: PDF color tools arm before dragging and pointer palette
 		await expect(green, "choosing a color before selection arms the PDF pen").toHaveAttribute("aria-pressed", "true");
 		const target = page.locator(TEXT_LAYER).filter({ hasText: text });
 		expect(await target.evaluate((element) => getComputedStyle(element, "::selection").backgroundColor))
-			.toBe(await green.evaluate((element) => getComputedStyle(element, "::before").backgroundColor));
+			.toBe(await green.locator("svg rect").evaluate((element) => getComputedStyle(element).fill));
 		await selectTextByMouse(page, target, text, target, text, text);
 		await expect.poll(() => page.evaluate(() => Reflect.get(window, "reviewColorOutput"))).toContain("&color=green");
 		await expect(page.locator(".hpp-pdf-copy-palette")).toHaveCount(0);
 		await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 		expect(await page.evaluate(() => getSelection()?.toString())).toBe(text);
 		const liveColor = await target.evaluate((element) => getComputedStyle(element, "::selection").backgroundColor);
-		expect(liveColor).toBe(await green.evaluate((element) => getComputedStyle(element, "::before").backgroundColor));
+		expect(liveColor).toBe(await green.locator("svg rect").evaluate((element) => getComputedStyle(element).fill));
 		await toolbar.locator('[data-action="pdf-pointer"]').click();
 		await page.evaluate(() => { window.getSelection()?.removeAllRanges(); Reflect.deleteProperty(window, "reviewColorOutput"); });
 		await selectTextByMouse(page, target, text, target, text, text);

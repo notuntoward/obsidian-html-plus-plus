@@ -1,3 +1,4 @@
+import { Notice } from "obsidian";
 import {
 	InkEditor,
 	cloneInkStroke,
@@ -11,9 +12,16 @@ import {
 	type InkTool,
 } from "commons/ink";
 import { InkPointerController, type InkPointerCallbacks, type InkPointerPoint } from "./ink-input";
+import type { HighlightColorName } from "commons/color";
+import { inkPresetRgb, type InkToolbarState } from "./ink-presets";
 import { InkAutosave } from "./ink-autosave";
-import { findInkStrokeAt, inkSelectionContains } from "./ink-geometry";
-import { createInkSelectionBar, type InkSelectionBar } from "./ink-toolbar";
+import { inkBlendMode } from "./ink-blend";
+import { drawInkSelection, findInkStrokeAt, inkSelectionContains, selectInkDrawingAt } from "./ink-geometry";
+import { clearSelectedHighlightRegion } from "./highlight-region";
+import { inkKeyCommand } from "./ink-keys";
+import { targetHighlightColor } from "./navigation";
+import { createInkSelectionBar, type InkSelectionBar, type InkSelectionBarCallbacks } from "./ink-toolbar";
+import type { CopyPresetSettings, LinkTemplatePreset } from "./copy-presets";
 import {
 	ensureAnchorId,
 	htmlInkAnchorForPoint,
@@ -31,12 +39,19 @@ export interface HtmlInkFrame {
 export interface HtmlInkCallbacks {
 	enabled(): boolean;
 	frame(): HtmlInkFrame | null;
+	regionActive?(): boolean;
+	cancelRegion?(): void;
+	textHighlightActive?(): boolean;
 	zoom(factor: number, point: { x: number; y: number }): void;
 	save(records: readonly { stroke: InkStroke; anchor: HTMLElement }[]): Promise<boolean>;
-	copyLink?(ids: string[]): Promise<void>;
-	onToolState(tool: InkTool, colorName: InkColorName, width: number): void;
+	copyLink?(ids: string[], preset?: LinkTemplatePreset): Promise<void>;
+	annotationActions?(strokes: readonly InkStroke[]): ReturnType<NonNullable<InkSelectionBarCallbacks["annotationActions"]>>;
+	settings?: CopyPresetSettings;
+	onToolState(state: InkToolbarState): void;
 	onHistoryChange(): void;
 }
+
+const CSS_PIXELS_PER_POINT = 96 / 72;
 
 /** Inline SVG ink for one HTML snapshot view, sharing the editor and pointer logic with PDF ink. */
 export class HtmlInkSession {
@@ -51,12 +66,13 @@ export class HtmlInkSession {
 	private overlay: SVGSVGElement | null = null;
 	private overlayPaths = new Map<string, { path: SVGPathElement; stroke: InkStroke; pointCount: number; d: string }>();
 	private overlayLasso: SVGPathElement | null = null;
-	private overlaySelection: SVGRectElement | null = null;
+	private outlined = false;
 	private anchors = new Map<string, HtmlInkPlacement>();
 	private synced = new Map<string, InkStroke>();
 	private deletedIds = new Set<string>();
 	private lassoPoints: InkPoint[] | null = null;
 	private movingSelection: { startX: number; startY: number } | null = null;
+	private strokePicking = false;
 	private pendingAnchor: HTMLElement | null = null;
 	private resizeObserver: ResizeObserver | null = null;
 	private keyListener: ((event: KeyboardEvent) => void) | null = null;
@@ -67,39 +83,66 @@ export class HtmlInkSession {
 	private changeVersion = 0;
 	private attached = false;
 	private disposed = false;
+	private markerColor: HighlightColorName = "yellow";
+	private markerWidth = 12;
+	private activePresetIndex: number | null = null;
 
 	constructor(callbacks: HtmlInkCallbacks) {
 		this.callbacks = callbacks;
 		this.editor = new InkEditor({ onChange: (edit) => this.onEditorChange(edit) });
-		this.editor.setPen("black", this.editor.getWidth());
+		this.editor.setPen("black", this.editor.getWidth() * CSS_PIXELS_PER_POINT);
 		this.editor.setTool("select");
 	}
 
 	getTool(): InkTool { return this.editor.getTool(); }
+	getFingerDrawing(): boolean { return this.editor.getFingerDrawing(); }
+	toggleFingerDrawing(): void { this.editor.setFingerDrawing(!this.getFingerDrawing()); this.notifyTool(); }
 	getColorName(): InkColorName { return this.editor.getColorName(); }
-	getWidth(): number { return this.editor.getWidth(); }
+	getWidth(): number { return this.editor.getTool() === "marker" ? this.markerWidth : this.editor.getWidth() / CSS_PIXELS_PER_POINT; }
+	getToolbarState(): InkToolbarState {
+		const tool = this.editor.getTool();
+		if (tool === "marker") return { tool, color: this.markerColor, width: this.markerWidth, activePresetIndex: this.activePresetIndex, fingerDrawing: this.getFingerDrawing() };
+		return { tool, color: this.editor.getColorName(), width: this.getWidth(), activePresetIndex: tool === "pen" ? this.activePresetIndex : null, fingerDrawing: this.getFingerDrawing(), highlightColor: null };
+	}
 	canUndo(): boolean { return this.editor.canUndo(); }
 	canRedo(): boolean { return this.editor.canRedo(); }
 	/** True while the shared pointer controller owns touch pan, pinch and tap gestures. */
 	handlesTouch(): boolean { return this.attached && !this.disposed && this.callbacks.enabled(); }
 
 	setTool(tool: InkTool): void {
+		this.strokePicking = false;
 		if (tool !== this.editor.getTool()) this.lassoPoints = null;
-		this.editor.setTool(tool);
+		if (tool === "marker") this.editor.setMarker(inkPresetRgb({ tool, color: this.markerColor, width: this.markerWidth }), this.markerWidth * CSS_PIXELS_PER_POINT);
+		else this.editor.setTool(tool);
+		this.activePresetIndex = null;
 		this.movingSelection = null;
-		if (tool !== "select") this.hideSelectionBar();
+		this.hideSelectionBar();
 		this.notifyTool();
 		this.render();
 	}
 
-	setPen(colorName: InkColorName): void {
-		this.editor.setPen(colorName, this.editor.getWidth());
+	setPen(colorName: InkColorName, width?: number, presetIndex: number | null = null): void {
+		this.activePresetIndex = presetIndex;
+		this.editor.setPen(colorName, width === undefined ? this.editor.getWidth() : width * CSS_PIXELS_PER_POINT);
+		this.notifyTool();
+		this.render();
+	}
+
+	setMarker(colorName: HighlightColorName, width: number, presetIndex: number | null = null): void {
+		this.markerColor = colorName;
+		this.markerWidth = width;
+		this.activePresetIndex = presetIndex;
+		this.editor.setMarker(inkPresetRgb({ tool: "marker", color: colorName, width }), width * CSS_PIXELS_PER_POINT);
 		this.notifyTool();
 		this.render();
 	}
 
 	setWidth(width: number): void {
-		this.editor.setWidth(width);
+		if (this.editor.getTool() === "marker") {
+			this.markerWidth = width;
+			this.editor.setMarker(inkPresetRgb({ tool: "marker", color: this.markerColor, width }), width * CSS_PIXELS_PER_POINT);
+		} else this.editor.setWidth(width * CSS_PIXELS_PER_POINT);
+		this.activePresetIndex = null;
 		this.notifyTool();
 	}
 
@@ -108,7 +151,7 @@ export class HtmlInkSession {
 		const root = this.doc?.documentElement;
 		root?.classList.toggle("hpp-ink-armed", armed);
 		root?.classList.toggle("hpp-ink-navigable", true);
-		this.callbacks.onToolState(this.editor.getTool(), this.editor.getColorName(), this.editor.getWidth());
+		this.callbacks.onToolState(this.getToolbarState());
 	}
 
 	selectColorForSelection(colorName: InkColorName): void {
@@ -116,6 +159,7 @@ export class HtmlInkSession {
 	}
 
 	deselect(): void {
+		this.strokePicking = false;
 		this.lassoPoints = null;
 		this.movingSelection = null;
 		this.editor.clearSelection();
@@ -159,9 +203,16 @@ export class HtmlInkSession {
 		this.attached = true;
 		this.selectionBar = createInkSelectionBar(this.outerDoc, {
 			onColor: (name) => this.selectColorForSelection(name),
-			onCopyLink: () => void this.copySelectionLink(),
+			onCopyLink: (preset) => void this.copySelectionLink(preset).catch((error: unknown) => new Notice("HTML++ could not copy ink: " + String(error), 0)),
 			onDelete: () => this.deleteSelection(),
 			onDeselect: () => this.deselect(),
+			settings: this.callbacks.settings,
+			onSelectStrokes: () => { this.strokePicking = !this.strokePicking; this.showSelectionBar(); },
+			strokePicking: () => this.strokePicking,
+			annotationActions: this.callbacks.annotationActions ? async () => {
+				if (!await this.flush()) throw new Error("The selected ink could not be saved.");
+				return this.callbacks.annotationActions!(this.editor.getSelectedStrokes());
+			} : undefined,
 		}, { showCopyLink: !!this.callbacks.copyLink });
 		const overlay = this.doc.createElementNS("http://www.w3.org/2000/svg", "svg");
 		overlay.setAttribute("class", "hpp-html-ink-overlay");
@@ -176,8 +227,12 @@ export class HtmlInkSession {
 		this.pointer = new InkPointerController(this.pointerCallbacks());
 		this.keyListener = (event) => this.onKeyDown(event);
 		this.doc.addEventListener("keydown", this.keyListener, true);
+		// Pen and lasso gestures can leave focus outside the reader frame.
+		this.outerDoc?.addEventListener("keydown", this.keyListener, true);
 		const onResize = (): void => this.render();
 		this.win.addEventListener("resize", onResize);
+		// The outline lives in the outer document, so it has to follow reader scrolling.
+		this.doc.addEventListener("scroll", onResize, { capture: true, passive: true });
 		const outer = this.outerDoc?.defaultView as unknown as { ResizeObserver?: typeof ResizeObserver } | null;
 		const ResizeObserverCtor = outer?.ResizeObserver
 			?? (this.win as unknown as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
@@ -185,7 +240,11 @@ export class HtmlInkSession {
 			this.resizeObserver = new ResizeObserverCtor(onResize);
 			this.resizeObserver.observe(this.doc.body);
 		}
-		this.frameResizeCleanup = () => this.win?.removeEventListener("resize", onResize);
+		const doc = this.doc;
+		this.frameResizeCleanup = () => {
+			this.win?.removeEventListener("resize", onResize);
+			doc.removeEventListener("scroll", onResize, true);
+		};
 		this.syncFromDom();
 		this.notifyTool();
 		this.render();
@@ -199,6 +258,7 @@ export class HtmlInkSession {
 		const style = doc.createElement("style");
 		style.id = "hpp-html-ink-style";
 		style.textContent = ".hpp-html-ink-overlay{position:absolute;left:0;top:0;pointer-events:none;overflow:visible;z-index:2147483000}html.hpp-ink-source-hidden svg.hpp-ink{visibility:hidden!important}.hpp-ink-navigable,.hpp-ink-navigable *{touch-action:none!important}.hpp-ink-armed body,.hpp-ink-armed body *{user-select:none!important;-webkit-user-select:none!important}";
+		style.textContent += ".hpp-ink-armed.hpp-finger-reading body,.hpp-ink-armed.hpp-finger-reading body *{user-select:text!important;-webkit-user-select:text!important}";
 		(doc.head ?? doc.documentElement).append(style);
 	}
 
@@ -225,16 +285,17 @@ export class HtmlInkSession {
 		this.pointer?.destroy();
 		this.pointer = null;
 		this.keyListener && this.doc?.removeEventListener("keydown", this.keyListener, true);
+		this.keyListener && this.outerDoc?.removeEventListener("keydown", this.keyListener, true);
 		this.keyListener = null;
 		this.frameResizeCleanup?.();
 		this.frameResizeCleanup = null;
 		this.resizeObserver?.disconnect();
 		this.resizeObserver = null;
+		this.clearSelectionOutline();
 		this.overlay?.remove();
 		this.overlay = null;
 		this.overlayPaths.clear();
 		this.overlayLasso = null;
-		this.overlaySelection = null;
 		this.selectionBar?.hide();
 		this.lassoPoints = null;
 		this.movingSelection = null;
@@ -297,6 +358,11 @@ export class HtmlInkSession {
 			host: doc.documentElement,
 			inkEnabled: () => this.callbacks.enabled() && this.callbacks.frame() !== null,
 			getTool: () => this.editor.getTool(),
+			fingerDrawing: () => this.getFingerDrawing(),
+			textHighlightActive: () => this.callbacks.textHighlightActive?.() ?? false,
+			touchRegion: () => this.callbacks.regionActive?.() ?? false,
+			cancelRegion: () => this.callbacks.cancelRegion?.(),
+			strokeCancel: () => { this.editor.cancelStroke(); this.pendingAnchor = null; this.render(); },
 			pointFor: (event) => this.pointFor(event),
 			canSelectAt: (point) => this.strokeAt(point.x, point.y, 6) !== null,
 			strokeStart: (point) => {
@@ -379,8 +445,8 @@ export class HtmlInkSession {
 			},
 			selectStart: (point) => {
 				const hit = this.strokeAt(point.x, point.y, 6);
-				if (hit && !this.editor.selection.has(hit.id)) this.editor.selectStroke(hit.id);
-				if (this.editor.selection.size) {
+				if (hit) selectInkDrawingAt(this.editor, hit, this.strokePicking);
+				if (this.editor.selection.size && !this.strokePicking) {
 					this.movingSelection = { startX: point.x, startY: point.y };
 					this.editor.beginMove();
 				}
@@ -408,7 +474,7 @@ export class HtmlInkSession {
 		if (!win) return null;
 		const x = event.clientX + win.scrollX;
 		const y = event.clientY + win.scrollY;
-		if (!this.pendingAnchor && this.editor.getTool() === "pen" && event.type === "pointerdown") {
+		if (!this.pendingAnchor && (this.editor.getTool() === "pen" || this.editor.getTool() === "marker") && event.type === "pointerdown") {
 			this.pendingAnchor = htmlInkAnchorForPoint(this.doc!, event.clientX, event.clientY);
 		}
 		return { x, y, page: 1, pressure: event.pointerType === "pen" && event.pressure > 0 ? event.pressure : 1 };
@@ -486,11 +552,20 @@ export class HtmlInkSession {
 		return true;
 	}
 
-	async copySelectionLink(): Promise<void> {
+	selectDrawing(ids: readonly string[]): boolean {
+		if (!ids.length || ids.some((id) => !this.editor.strokes.has(id))) return false;
+		this.editor.clearSelection();
+		for (const id of ids) this.editor.selectStroke(id, true);
+		this.strokePicking = false;
+		this.render(); this.showSelectionBar();
+		return true;
+	}
+
+	async copySelectionLink(preset?: LinkTemplatePreset): Promise<void> {
 		if (!this.callbacks.copyLink) return;
-		await this.flush();
+		if (!await this.flush()) throw new Error("The selected ink could not be saved.");
 		const ids = this.editor.getSelectedStrokes().map((stroke) => stroke.id);
-		if (ids.length) await this.callbacks.copyLink(ids);
+		if (ids.length) await this.callbacks.copyLink(ids, preset);
 	}
 
 	private render(): void {
@@ -521,6 +596,7 @@ export class HtmlInkSession {
 				entry.stroke = stroke;
 				entry.pointCount = pointCount;
 			}
+			entry.path.style.mixBlendMode = inkBlendMode(stroke) ?? "normal";
 		}
 		for (const [id, entry] of [...this.overlayPaths]) {
 			if (wanted.has(id)) continue;
@@ -543,42 +619,17 @@ export class HtmlInkSession {
 			this.overlayLasso?.setAttribute("display", "none");
 		}
 		const selected = this.editor.getSelectedStrokes();
-		let left = Infinity;
-		let top = Infinity;
-		let right = -Infinity;
-		let bottom = -Infinity;
-		for (const stroke of selected) {
-			const bounds = inkStrokeBounds(stroke);
-			if (!bounds) continue;
-			left = Math.min(left, bounds[0]);
-			top = Math.min(top, bounds[1]);
-			right = Math.max(right, bounds[2]);
-			bottom = Math.max(bottom, bounds[3]);
-		}
-		if ([left, top, right, bottom].every(Number.isFinite)) {
-			if (!this.overlaySelection) {
-				this.overlaySelection = doc.createElementNS("http://www.w3.org/2000/svg", "rect");
-				this.overlaySelection.setAttribute("fill", "rgba(100, 120, 220, 0.14)");
-				this.overlaySelection.setAttribute("stroke", "rgba(70, 95, 210, 0.75)");
-				this.overlaySelection.setAttribute("stroke-width", "1.5");
-				overlay.append(this.overlaySelection);
-			}
-			const pad = 5;
-			const x = left - pad;
-			const y = top - pad;
-			const w = Math.max(1, right - left + pad * 2);
-			const h = Math.max(1, bottom - top + pad * 2);
-			const radius = Math.min(w, h) / 2;
-			this.overlaySelection.setAttribute("x", String(x));
-			this.overlaySelection.setAttribute("y", String(y));
-			this.overlaySelection.setAttribute("width", String(w));
-			this.overlaySelection.setAttribute("height", String(h));
-			this.overlaySelection.setAttribute("rx", String(radius));
-			this.overlaySelection.setAttribute("ry", String(radius));
-			this.overlaySelection.removeAttribute("display");
-		} else {
-			this.overlaySelection?.setAttribute("display", "none");
-		}
+		const frame = this.frame;
+		const rect = selected.length ? frame?.getBoundingClientRect() : undefined;
+		if (frame && rect && drawInkSelection(frame.ownerDocument, selected, (point) => ({
+			x: rect.left + point.x - win.scrollX, y: rect.top + point.y - win.scrollY,
+		}), targetHighlightColor(frame))) this.outlined = true;
+		else this.clearSelectionOutline();
+	}
+
+	private clearSelectionOutline(): void {
+		if (this.outlined && this.outerDoc) clearSelectedHighlightRegion(this.outerDoc);
+		this.outlined = false;
 	}
 
 	private showSelectionBar(): void {
@@ -617,10 +668,15 @@ export class HtmlInkSession {
 	}
 
 	private onKeyDown(event: KeyboardEvent): void {
-		if (event.key !== "Escape" || event.isComposing) return;
-		const target = event.target as Element | null;
-		if (target && typeof target.closest === "function" &&
-			target.closest("input, textarea, select, [contenteditable]")) return;
+		const command = inkKeyCommand(event, this.frame);
+		if (!command) return;
+		if (command === "delete") {
+			if (!this.editor.selection.size) return;
+			event.preventDefault();
+			event.stopPropagation();
+			this.deleteSelection();
+			return;
+		}
 		if (!this.editor.selection.size && !this.lassoPoints && this.editor.getTool() === "select" && !this.editor.isDrawing()) return;
 		event.preventDefault();
 		event.stopPropagation();

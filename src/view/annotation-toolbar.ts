@@ -2,6 +2,7 @@ import { getIcon, Menu, setIcon, type IconName } from "obsidian";
 import { paintToolbarNoteButton } from "./note-chrome";
 import { createInkControls } from "./ink-toolbar";
 import type { InkColorName, InkTool } from "commons/ink";
+import { DEFAULT_INK_PRESETS, inkPresetLabel, type InkPreset, type InkToolbarState } from "./ink-presets";
 import {
 	getHighlightColor,
 	getHighlightTextColor,
@@ -46,6 +47,8 @@ export interface AnnotationToolbarState {
 	inkTool?: InkTool;
 	inkColor?: InkColorName;
 	inkWidth?: number;
+	fingerDrawing?: boolean;
+	inkState?: InkToolbarState;
 }
 
 export const toolbarActions = {
@@ -69,7 +72,7 @@ export const toolbarActions = {
 type ToolbarActionId = keyof typeof toolbarActions;
 export type AnnotationActions = Record<ToolbarActionId, () => void> & {
 	armColor(color: HighlightColorName): void;
-	selectColor(color: HighlightColorName): void;
+	selectColor(color: HighlightColorName, keepArmed?: boolean): void;
 	highlight(color: HighlightColorName): Promise<void>;
 	recolor(target: SelectedHighlight, color: HighlightColorName): void;
 	copyPreset(target: SelectedHighlight): void;
@@ -83,7 +86,10 @@ export type AnnotationActions = Record<ToolbarActionId, () => void> & {
 	toggleThumbnails?(): void;
 	toggleOutline?(): void;
 	selectInkPen?(name: InkColorName, anchor: HTMLElement): void;
-	selectInkTool?(tool: "eraser" | "lasso"): void;
+	selectInkPreset?(preset: InkPreset, index: number): void;
+	updateInkPreset?(index: number, preset: InkPreset): void;
+	selectInkTool?(tool: "marker" | "eraser" | "lasso"): void;
+	toggleFingerDrawing?(): void;
 };
 
 export interface ToolbarSettings extends Partial<Record<HighlightSlotLabelSettingKey, string>> {
@@ -93,6 +99,7 @@ export interface ToolbarSettings extends Partial<Record<HighlightSlotLabelSettin
 	autoCopyHighlightLink?: boolean;
 	autoFocusPasteTarget?: boolean;
 	autoPasteHighlightLink?: boolean;
+	inkPresets?: readonly InkPreset[];
 }
 
 export function copyStatusText(settings: ToolbarSettings): {
@@ -180,9 +187,10 @@ export function createToolbarFit(
 }
 
 export const TOOLBAR_FIT_LEVELS = [
-	"hpp-fit-linked-marks",
-	"hpp-fit-format-label", "hpp-fit-note-label", "hpp-fit-cleanup",
-	"hpp-fit-history", "hpp-fit-zoom", "hpp-fit-sidebar", "hpp-fit-ink-pens", "hpp-fit-ink-tools",
+	"hpp-fit-pdf-page", "hpp-fit-linked-marks", "hpp-fit-format-label", "hpp-fit-format", "hpp-fit-note-label",
+	"hpp-fit-cleanup", "hpp-fit-zoom", "hpp-fit-sidebar", "hpp-fit-note", "hpp-fit-area",
+	"hpp-fit-ink-preset-extras", "hpp-fit-ink-kind-extras", "hpp-fit-history", "hpp-fit-ink-tools",
+	"hpp-fit-ink-presets", "hpp-fit-pointer",
 ] as const;
 
 export interface ToolbarShellOptions {
@@ -243,7 +251,11 @@ export interface ToolbarDisplacements {
 }
 
 export function isToolbarControlVisible(element: Element | null | undefined): boolean {
-	return !!element?.getClientRects().length;
+	if (!element) return false;
+	if (element.getClientRects().length) return true;
+	const win = element.ownerDocument.defaultView;
+	return win?.getComputedStyle(element).display === "contents"
+		&& Array.from(element.children).some((child) => child.getClientRects().length > 0);
 }
 
 export function addDisplacedOverflowItems(menu: Menu, controls: ToolbarDisplacements): boolean {
@@ -388,32 +400,25 @@ export function mountAnnotationToolbar(
 	const pointer = button(tools, "pointer", "hpp-tool-cell");
 	pointer.setAttribute("aria-keyshortcuts", "V");
 	const theme = host.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
-	const pens = tools.createDiv({
-		cls: "hpp-tool-cell hpp-pens",
-		attr: { role: "group", "aria-label": "Highlight categories", "data-pressed": "false" },
-	});
-	const swatches = HIGHLIGHT_SLOT_ORDER.map((name, index) => {
-		const label = getHighlightSlotLabel(settings, name);
-		const swatch = createHighlightSwatch(pens, name, {
-			className: "hpp-highlight-slot", theme, text: "",
-			label: `Highlight as ${label} (${index + 1})`, title: `Highlight as ${label} (${index + 1})`,
-			pressed: false, keyShortcut: String(index + 1), onClick: () => actions.selectColor(name),
-		});
-		const check = swatch.createSpan({ attr: { "aria-hidden": "true" } });
-		setIcon(check, "check");
-		return swatch;
-	});
 	const note = button(tools, "note", "hpp-tool-cell");
 	const noteLabel = note.createSpan({ cls: "hpp-note-label hpp-tool-label", text: "Note" });
 	note.setAttribute("aria-keyshortcuts", "N");
 	const inkControls = createInkControls(tools, {
-		label: "Snapshot ink pens",
+		label: "Snapshot ink presets",
 		tabIndex: -1,
-		onPen: (name, anchor) => actions.selectInkPen?.(name, anchor),
+		presets: settings.inkPresets ?? DEFAULT_INK_PRESETS,
+		presetLabel: (preset) => preset.tool === "highlight" ? `Highlight as ${getHighlightSlotLabel(settings, preset.color)} (${HIGHLIGHT_SLOT_ORDER.indexOf(preset.color) + 1})` : inkPresetLabel(preset),
+		onPreset: (index, preset) => preset.tool === "highlight"
+			? actions.selectColor(preset.color, true)
+			: actions.selectInkPreset?.(preset, index),
+		onPresetChange: (index, preset) => actions.updateInkPreset?.(index, preset),
 		onEraser: () => actions.selectInkTool?.("eraser"),
 		onLasso: () => actions.selectInkTool?.("lasso"),
+		onFingerDrawing: () => actions.toggleFingerDrawing?.(),
 	});
+	const pens = inkControls.presets;
 	tools.append(inkControls.element);
+	inkControls.element.after(note);
 	const clean = tools.createEl("button", {
 		cls: "hpp-toolbar-button hpp-tool-cell hpp-cleanup",
 		attr: {
@@ -452,10 +457,15 @@ export function mountAnnotationToolbar(
 	shell.setOverflowHandler((anchor) => {
 		const menu = new Menu();
 		let displaced = false;
-		if (!state.cleanupMode && !isToolbarControlVisible(clean)) {
-			for (const id of ["removeElement", "keepContent"] as const) {
-				const { menuLabel, icon } = toolbarActions[id];
-				menu.addItem((item) => item.setTitle(menuLabel).setIcon(icon).onClick(actions[id]));
+		if (!isToolbarControlVisible(clean)) {
+			if (state.cleanupMode) {
+				const id = state.cleanupMode === "remove" ? "removeElement" : "keepContent";
+				menu.addItem((item) => item.setTitle("Stop cleaning up").setIcon(toolbarActions[id].icon).onClick(actions[id]));
+			} else {
+				for (const id of ["removeElement", "keepContent"] as const) {
+					const { menuLabel, icon } = toolbarActions[id];
+					menu.addItem((item) => item.setTitle(menuLabel).setIcon(icon).onClick(actions[id]));
+				}
 			}
 			displaced = true;
 		}
@@ -468,7 +478,37 @@ export function mountAnnotationToolbar(
 			fitWidth: () => actions.fit(),
 			zoomIn: () => actions.zoomIn(),
 		}) || displaced;
+		if (!isToolbarControlVisible(pointer)) {
+			menu.addItem((item) => item.setTitle(toolbarActions.pointer.menuLabel).setIcon(toolbarActions.pointer.icon).onClick(actions.pointer));
+			displaced = true;
+		}
+		const representedHighlightColors = new Set(Array.from(
+			pens.querySelectorAll<HTMLButtonElement>('[data-ink-preset-tool="highlight"]'),
+			(button) => button.dataset.inkPresetColor,
+		));
+		for (const color of HIGHLIGHT_SLOT_ORDER) {
+			if (representedHighlightColors.has(color)) continue;
+			const label = getHighlightSlotLabel(settings, color);
+			menu.addItem((item) => item.setTitle(`Highlight as ${label}`).setIcon("highlighter").onClick(() => actions.selectColor(color)));
+			displaced = true;
+		}
+		const area = element.querySelector<HTMLButtonElement>('[data-action="area"]');
+		if (area && !isToolbarControlVisible(area)) {
+			menu.addItem((item) => item.setTitle("Select rectangular area").setIcon("crop").onClick(() => area.click()));
+			displaced = true;
+		}
 		if (displaced) menu.addSeparator();
+		if (!isToolbarControlVisible(note)) {
+			menu.addItem((item) => item.setTitle(toolbarActions.note.menuLabel).setIcon(toolbarActions.note.icon).onClick(actions.note));
+		}
+		if (!isToolbarControlVisible(format)) {
+			menu.addItem((item) => item.setTitle(toolbarActions.copyMenu.menuLabel).setIcon(toolbarActions.copyMenu.icon).onClick(actions.copyMenu));
+		}
+		const sidebarGroup = scroll.querySelector(".hpp-sidebar-toolbar-group");
+		if (sidebarGroup && !isToolbarControlVisible(sidebarGroup)) {
+			menu.addItem((item) => item.setTitle("Toggle snapshot sidebar").setIcon("panel-left").onClick(() => actions.toggleSidebar?.()));
+			menu.addItem((item) => item.setTitle("Snapshot sidebar options").setIcon("list").onClick(() => actions.showOutlineMenu?.(anchor)));
+		}
 		menu.addItem((item) => item
 			.setTitle(state.annotationsVisible ? "Hide annotations" : "Show annotations")
 			.setIcon(state.annotationsVisible ? "eye-off" : "eye")
@@ -484,9 +524,7 @@ export function mountAnnotationToolbar(
 			.setChecked(state.infobarEditable)
 			.onClick(() => actions.editInfobar()));
 		addDisplacedLinkedMarksItem(menu, linkedMarks, !!state.linkedMarksShown, actions.linkedMarks);
-		if (element.classList.contains("hpp-fit-ink-pens")) {
-			inkControls.addOverflowItems(menu, shell.more, element.classList.contains("hpp-fit-ink-tools"));
-		}
+		inkControls.addOverflowItems(menu, shell.more);
 		showMenu(anchor, menu);
 	});
 	clean.addEventListener("click", () => {
@@ -509,7 +547,7 @@ export function mountAnnotationToolbar(
 		}
 		showMenu(clean, menu);
 	});
-	// Least-used controls move to overflow first; the four pens and Link format icon remain visible.
+	// Least-used controls move to the overflow menu first.
 	const fit = shell.fit;
 	const controls = (): HTMLButtonElement[] => Array.from(element.querySelectorAll<HTMLButtonElement>(
 		"button[data-action], .hpp-highlight-slot, .hpp-top-overflow",
@@ -543,7 +581,7 @@ export function mountAnnotationToolbar(
 	});
 	const activeControl = (tool: ToolId): HTMLButtonElement => {
 		switch (tool) {
-			case "pen": return swatches.find((swatch) => swatch.dataset.highlightColor === state.activeHighlightColor) ?? pointer;
+			case "pen": return pens.querySelector<HTMLButtonElement>(`[data-ink-preset-tool="highlight"][data-ink-preset-color="${state.activeHighlightColor}"]`) ?? pointer;
 			case "note": return note;
 			case "remove":
 			case "keep": return clean;
@@ -558,28 +596,31 @@ export function mountAnnotationToolbar(
 			activeControl(activeTool(state, placingNote)).focus();
 		},
 		destroy(): void {
+			inkControls.destroy();
 			shell.destroy();
 			element.remove();
 		},
 		update(placingNote: boolean): void {
 			const tool = activeTool(state, placingNote);
-			const inkTool = state.inkTool ?? "select";
+			const inkTool = state.inkState?.tool ?? state.inkTool ?? "select";
 			const inkColor = state.inkColor ?? "black";
 			const inkWidth = state.inkWidth ?? 1.25;
 			const inkActive = inkTool !== "select";
-			inkControls.update(inkTool, inkColor, inkWidth);
+			const fallbackState: InkToolbarState = inkTool === "marker"
+				? { tool: "marker", color: "yellow", width: inkWidth, activePresetIndex: null, fingerDrawing: state.fingerDrawing ?? false }
+				: {
+					tool: inkTool, color: inkColor, width: inkWidth, activePresetIndex: null,
+					fingerDrawing: state.fingerDrawing ?? false,
+					highlightColor: state.highlightMode && !inkActive ? state.activeHighlightColor : null,
+				};
+			let inkState: InkToolbarState = state.inkState ?? fallbackState;
+			if (state.inkState && state.inkState.tool !== "marker" && state.inkState.tool === "select" && state.highlightMode) {
+				inkState = { ...state.inkState, highlightColor: state.activeHighlightColor };
+			}
+			inkControls.update(inkState);
 			element.classList.toggle("hpp-cleanup-active", tool === "remove" || tool === "keep");
 			pointer.setAttribute("aria-pressed", String(tool === "select" && !inkActive));
-			pens.dataset.pressed = String(tool === "pen" && !inkActive);
-			for (const swatch of swatches) {
-				const active = tool === "pen" && !inkActive && swatch.dataset.highlightColor === state.activeHighlightColor;
-				swatch.setAttribute("aria-pressed", String(active));
-				swatch.classList.toggle("hpp-pen-armed", active);
-				const label = getHighlightSlotLabel(settings, swatch.dataset.highlightColor as HighlightColorName);
-				const index = HIGHLIGHT_SLOT_ORDER.indexOf(swatch.dataset.highlightColor as HighlightColorName) + 1;
-				swatch.setAttribute("aria-label", `Highlight as ${label} (${index})`);
-				swatch.title = `Highlight as ${label} (${index})`;
-			}
+			pens.dataset.pressed = String(state.highlightMode && !inkActive);
 			paintToolbarNoteButton(note, getHighlightColor(state.activeHighlightColor, theme),
 				getHighlightSlotLabel(settings, state.activeHighlightColor), "N");
 			note.setAttribute("aria-pressed", String(tool === "note"));
@@ -602,6 +643,10 @@ export function mountAnnotationToolbar(
 			format.setAttribute("aria-label", status.description);
 			format.title = `${status.description} (L)`;
 			setRovingControl(activeControl(tool));
+			fit();
+		},
+		setInkPresets(presets: readonly InkPreset[]): void {
+			inkControls.setPresets(presets);
 			fit();
 		},
 	};

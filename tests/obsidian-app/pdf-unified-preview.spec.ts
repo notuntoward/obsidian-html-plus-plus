@@ -402,14 +402,18 @@ test("live-preview Ctrl+hover suppresses Obsidian's Mod+Enter hotkey and pins th
 		await expect(popover).toHaveClass(/commons-peek-pinned/);
 		await expect(popover.locator(".commons-preview-path .commons-peek-hint")).toBeVisible();
 		expect(await modEnterHotkeyHits(page)).toEqual([]);
+		await page.keyboard.up("Control");
 
 		const pageWidth = () => page.evaluate(() => Math.round(document.querySelector(".popover.hover-popover .page[data-page-number]")?.getBoundingClientRect().width ?? 0));
 		const widthBefore = await pageWidth();
 		await page.keyboard.press("=");
 		await expect.poll(pageWidth, { timeout: 5000 }).toBeGreaterThan(widthBefore);
 		const scrollBefore = (await measure(page)).scrollTop ?? 0;
-		await page.keyboard.press("n");
-		await expect.poll(async () => (await measure(page)).scrollTop ?? 0, { timeout: 5000 }).toBeGreaterThan(scrollBefore);
+		await page.keyboard.press("Control+p");
+		await expect.poll(async () => (await measure(page)).scrollTop ?? 0, { timeout: 5000 }).toBeLessThan(scrollBefore - 20);
+		const scrolledUp = (await measure(page)).scrollTop ?? 0;
+		await page.keyboard.press("Control+n");
+		await expect.poll(async () => (await measure(page)).scrollTop ?? 0, { timeout: 5000 }).toBeGreaterThan(scrolledUp + 20);
 
 		await page.keyboard.press("Escape");
 		await expect(page.locator(".popover.hover-popover")).toHaveCount(0);

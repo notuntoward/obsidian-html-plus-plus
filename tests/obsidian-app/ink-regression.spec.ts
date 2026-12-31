@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { launchObsidian } from "./harness";
+import { activateAnnotationTool } from "./toolbar-actions";
 import { buildSyntheticPdf } from "./fixtures/build-synthetic-pdf";
 import { patchHasDarkInk, sampleScreenPatch, sampleScreenPixels } from "./screen-pixels";
 
@@ -48,7 +49,7 @@ test("HTML pen ink draws live, survives palm contact, saves without reload, pans
 			const view: any = (window as any).app.workspace.activeLeaf?.view;
 			return !!view?.frameReady && !!view.htmlInk;
 		}, undefined, { timeout: 15000 });
-		await run.page.locator(".workspace-leaf.mod-active .hpp-top-toolbar [data-action='ink-pen-black']").click();
+		await activateAnnotationTool(run.page, "ink-pen-black");
 		const frameBox = await run.page.evaluate(() => (window as any).app.workspace.activeLeaf.view.frame.getBoundingClientRect().toJSON());
 		const frameLocator = run.page.frameLocator(".workspace-leaf.mod-active iframe.hpp-frame:not(.hpp-frame-pending)");
 		const client = await run.page.context().newCDPSession(run.page);
@@ -98,7 +99,7 @@ test("HTML pen ink draws live, survives palm contact, saves without reload, pans
 			};
 		})).toEqual({ sameFrame: true, strokes: 3, overlayPaths: 3, scrollY: 0 });
 
-		await run.page.locator(".workspace-leaf.mod-active .hpp-top-toolbar [data-action='ink-lasso']").click();
+		await activateAnnotationTool(run.page, "ink-lasso");
 		await pen([[25, 25], [200, 25], [215, 70], [200, 115], [100, 120], [25, 110], [20, 65], [25, 25]]);
 		await expect.poll(() => run.page.evaluate(() => {
 			const view: any = (window as any).app.workspace.activeLeaf.view;
@@ -168,7 +169,7 @@ test("PDF pen ink stays aligned, autosaves without reopening, lassos, and leaves
 		}, Array.from(bytes));
 		await open(run.page, "ink-regression.pdf");
 		await run.page.waitForTimeout(1800);
-		await run.page.locator(".workspace-leaf.mod-active .hpp-pdf-toolbar [data-action='ink-pen-black']").click();
+		await activateAnnotationTool(run.page, "ink-pen-black");
 		await run.page.evaluate(() => {
 			(window as any).__pdfView = (window as any).app.workspace.activeLeaf.view;
 			(window as any).__copiedInkLink = null;
@@ -201,8 +202,12 @@ test("PDF pen ink stays aligned, autosaves without reopening, lassos, and leaves
 			const live = await run.page.evaluate(() => {
 				const plugin: any = (window as any).app.plugins.plugins["html-plus-plus"];
 				const session: any = [...plugin.pdfInkSessions.values()][0].session;
-				const canvas = document.querySelector(".workspace-leaf.mod-active .hpp-pdf-ink-canvas") as HTMLCanvasElement | null;
+				const canvas = document.querySelector(".workspace-leaf.mod-active .hpp-pdf-ink-canvas:not(.hpp-pdf-ink-marker-canvas)") as HTMLCanvasElement | null;
 				const data = canvas?.getContext("2d")?.getImageData(0, 0, canvas.width, canvas.height).data;
+				const markerCanvas = document.querySelector(".workspace-leaf.mod-active .hpp-pdf-ink-marker-canvas") as HTMLCanvasElement | null;
+				const markerData = markerCanvas?.getContext("2d")?.getImageData(0, 0, markerCanvas.width, markerCanvas.height).data;
+				let markerPixels = 0;
+				if (markerData) for (let index = 3; index < markerData.length; index += 4) if (markerData[index] > 0) markerPixels++;
 				let pixels = 0;
 				let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
 				if (data && canvas) {
@@ -223,10 +228,12 @@ test("PDF pen ink stays aligned, autosaves without reopening, lassos, and leaves
 					minY = minY * cr.height / canvas.height + cr.top;
 					maxY = maxY * cr.height / canvas.height + cr.top;
 				}
-				return { active: !!session.editor.getActiveStroke(), pixels, minX, maxX, minY, maxY };
+				return { active: !!session.editor.getActiveStroke(), pixels, markerPixels, markerCanvases: document.querySelectorAll(".workspace-leaf.mod-active .hpp-pdf-ink-marker-canvas").length, minX, maxX, minY, maxY };
 			});
 			expect(live.active).toBe(true);
 			expect(live.pixels).toBeGreaterThan(20);
+			expect(live.markerCanvases).toBe(1);
+			expect(live.markerPixels).toBe(0);
 			expect(Math.abs(live.minX - (rect.x + Math.min(...firstLine.map((point) => point[0]))))).toBeLessThan(6);
 			expect(Math.abs(live.maxX - (rect.x + Math.max(...firstLine.map((point) => point[0]))))).toBeLessThan(6);
 			expect(Math.abs(live.minY - (rect.y + Math.min(...firstLine.map((point) => point[1]))))).toBeLessThan(8);
@@ -252,7 +259,7 @@ test("PDF pen ink stays aligned, autosaves without reopening, lassos, and leaves
 			return { strokes: session.editor.strokes.size, sameView: app.workspace.activeLeaf.view === (window as any).__pdfView };
 		})).toEqual({ strokes: 4, sameView: true });
 
-		await run.page.locator(".workspace-leaf.mod-active .hpp-pdf-toolbar [data-action='ink-lasso']").click();
+		await activateAnnotationTool(run.page, "ink-lasso");
 		await pen([[60, 135], [190, 135], [200, 190], [195, 255], [100, 265], [55, 240], [55, 175], [60, 135]], rect);
 		await expect.poll(() => run.page.evaluate(() => {
 			const app: any = (window as any).app;
@@ -299,19 +306,20 @@ test("PDF pen ink stays aligned, autosaves without reopening, lassos, and leaves
 			const plugin: any = (window as any).app.plugins.plugins["html-plus-plus"];
 			const session: any = [...plugin.pdfInkSessions.values()][0].session;
 			const sections = Array.from(document.querySelectorAll(".workspace-leaf.mod-active .page section.inkAnnotation")) as HTMLElement[];
-			const canvas = document.querySelector(".workspace-leaf.mod-active .hpp-pdf-ink-canvas") as HTMLCanvasElement | null;
+			const canvas = document.querySelector(".workspace-leaf.mod-active .hpp-pdf-ink-canvas:not(.hpp-pdf-ink-marker-canvas)") as HTMLCanvasElement | null;
 			const data = canvas?.getContext("2d")?.getImageData(0, 0, canvas.width, canvas.height).data;
 			let overlayPixels = 0;
 			if (data) for (let index = 3; index < data.length; index += 4) if (data[index] > 0) overlayPixels++;
 			return {
 				strokes: session.editor.strokes.size,
-				canvases: document.querySelectorAll(".workspace-leaf.mod-active .hpp-pdf-ink-canvas").length,
+				canvases: document.querySelectorAll(".workspace-leaf.mod-active .hpp-pdf-ink-canvas:not(.hpp-pdf-ink-marker-canvas)").length,
+				markerCanvases: document.querySelectorAll(".workspace-leaf.mod-active .hpp-pdf-ink-marker-canvas").length,
 				cleanCovers: document.querySelectorAll(".workspace-leaf.mod-active .hpp-pdf-clean-canvas").length,
 				nativeInkSections: sections.length,
 				nativeInkVisible: sections.length >= 4 && sections.every((section) => getComputedStyle(section).visibility !== "hidden"),
 				hasOverlayInk: overlayPixels > 0,
 			};
-		}), { timeout: 8000 }).toMatchObject({ strokes: 4, canvases: 1, cleanCovers: 1, nativeInkVisible: true, hasOverlayInk: true });
+		}), { timeout: 8000 }).toMatchObject({ strokes: 4, canvases: 1, markerCanvases: 1, cleanCovers: 1, nativeInkVisible: true, hasOverlayInk: true });
 		const afterAreaPoint = await run.page.evaluate(() => {
 			const plugin: any = (window as any).app.plugins.plugins["html-plus-plus"];
 			const session: any = [...plugin.pdfInkSessions.values()][0].session;
@@ -328,7 +336,7 @@ test("PDF pen ink stays aligned, autosaves without reopening, lassos, and leaves
 		});
 		expect(patchHasDarkInk(await sampleScreenPatch(run.page, afterAreaPoint))).toBe(true);
 
-		await run.page.locator(".workspace-leaf.mod-active .hpp-pdf-toolbar [data-action='ink-pen-black']").click();
+		await activateAnnotationTool(run.page, "ink-pen-black");
 		rect = (await run.page.locator(".workspace-leaf.mod-active .page[data-page-number='1']").boundingBox())!;
 		await pen([[120, 460], [140, 470], [170, 478]], rect);
 		await run.page.locator(".workspace-leaf.mod-active .hpp-pdf-toolbar [data-action='pdf-pointer']").click();
@@ -341,8 +349,8 @@ test("PDF pen ink stays aligned, autosaves without reopening, lassos, and leaves
 			const app = (window as any).app;
 			const plugin: any = app.plugins.plugins["html-plus-plus"];
 			const session: any = [...plugin.pdfInkSessions.values()][0].session;
-			return { strokes: session.editor.strokes.size, canvases: document.querySelectorAll(".workspace-leaf.mod-active .hpp-pdf-ink-canvas").length };
-		})).toEqual({ strokes: 5, canvases: 1 });
+			return { strokes: session.editor.strokes.size, canvases: document.querySelectorAll(".workspace-leaf.mod-active .hpp-pdf-ink-canvas:not(.hpp-pdf-ink-marker-canvas)").length, markerCanvases: document.querySelectorAll(".workspace-leaf.mod-active .hpp-pdf-ink-marker-canvas").length };
+		})).toEqual({ strokes: 5, canvases: 1, markerCanvases: 1 });
 		expect(run.errors).toEqual([]);
 	} finally {
 		await run.close();
@@ -371,8 +379,12 @@ test("stored translucent ink displays once at its original opacity without overl
 			const app = (window as any).app;
 			const plugin: any = app.plugins.plugins["html-plus-plus"];
 			const session: any = [...plugin.pdfInkSessions.values()][0].session;
-			const overlay = document.querySelector(".workspace-leaf.mod-active .hpp-pdf-ink-canvas") as HTMLCanvasElement;
+			const overlay = document.querySelector(".workspace-leaf.mod-active .hpp-pdf-ink-canvas:not(.hpp-pdf-ink-marker-canvas)") as HTMLCanvasElement;
 			const overlayData = overlay.getContext("2d")!.getImageData(0, 0, overlay.width, overlay.height).data;
+			const markerOverlay = document.querySelector(".workspace-leaf.mod-active .hpp-pdf-ink-marker-canvas") as HTMLCanvasElement;
+			const markerData = markerOverlay.getContext("2d")!.getImageData(0, 0, markerOverlay.width, markerOverlay.height).data;
+			let markerPixels = 0;
+			for (let index = 3; index < markerData.length; index += 4) if (markerData[index] > 0) markerPixels++;
 			let overlayPixels = 0;
 			for (let index = 3; index < overlayData.length; index += 4) if (overlayData[index] > 0) overlayPixels++;
 			const pageCanvas = document.querySelector(".workspace-leaf.mod-active .page canvas") as HTMLCanvasElement;
@@ -381,6 +393,8 @@ test("stored translucent ink displays once at its original opacity without overl
 			return {
 				strokes: session.editor.strokes.size,
 				overlayPixels,
+				markerPixels,
+				markerCanvases: document.querySelectorAll(".workspace-leaf.mod-active .hpp-pdf-ink-marker-canvas").length,
 				cleanCovers: document.querySelectorAll(".workspace-leaf.mod-active .hpp-pdf-clean-canvas").length,
 				screenPoint: {
 					x: rect.left + rect.width * 180 / 400,
@@ -392,6 +406,8 @@ test("stored translucent ink displays once at its original opacity without overl
 		});
 		expect(state.strokes).toBe(2);
 		expect(state.overlayPixels).toBeGreaterThan(0);
+		expect(state.markerCanvases).toBe(1);
+		expect(state.markerPixels).toBe(0);
 		expect(state.cleanCovers).toBeGreaterThanOrEqual(1);
 		expect(state.sections).toBeGreaterThanOrEqual(2);
 		expect(state.sectionsVisible).toBe(true);
@@ -422,7 +438,7 @@ test("touch gestures pan both axes and pinch-zoom without freezing", async () =>
 		}, Array.from(bytes));
 		await open(run.page, "touch-pan.pdf");
 		await run.page.waitForTimeout(1800);
-		await run.page.locator(".workspace-leaf.mod-active .hpp-pdf-toolbar [data-action='ink-pen-black']").click();
+		await activateAnnotationTool(run.page, "ink-pen-black");
 		const client = await run.page.context().newCDPSession(run.page);
 		const scroller = (await run.page.locator(".workspace-leaf.mod-active .pdf-viewer-container").boundingBox())!;
 		const cx = scroller.x + scroller.width / 2;
@@ -475,12 +491,13 @@ test("touch gestures pan both axes and pinch-zoom without freezing", async () =>
 			const view: any = (window as any).app.workspace.activeLeaf.view;
 			const plugin: any = (window as any).app.plugins.plugins["html-plus-plus"];
 			const session: any = [...plugin.pdfInkSessions.values()][0].session;
-			return { left: sc.scrollLeft, top: sc.scrollTop, tool: session.editor.getTool(), canvases: view.contentEl.querySelectorAll(".hpp-pdf-ink-canvas").length };
+			return { left: sc.scrollLeft, top: sc.scrollTop, tool: session.editor.getTool(), canvases: view.contentEl.querySelectorAll(".hpp-pdf-ink-canvas:not(.hpp-pdf-ink-marker-canvas)").length, markerCanvases: view.contentEl.querySelectorAll(".hpp-pdf-ink-marker-canvas").length };
 		});
 		expect(panState.left).toBeGreaterThan(zoomState.left + 10);
 		expect(panState.top).toBeGreaterThan(zoomState.top + 10);
 		expect(panState.tool).toBe("pen");
 		expect(panState.canvases).toBe(2);
+		expect(panState.markerCanvases).toBe(2);
 		expect(run.errors).toEqual([]);
 	} finally {
 		await run.close();

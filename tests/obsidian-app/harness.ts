@@ -272,7 +272,7 @@ function compileHiddenDesktopLauncher(root: string): string {
 	return exe;
 }
 
-export async function launchObsidian(options: { incrementalSearchRepo?: string; perplexitySaverRepo?: string; emacsTextEditorRepo?: string; steadyLinksRepo?: string; steadyLinksSettings?: Record<string, unknown>; watchwordRepo?: string; pdfPlus?: PdfPlusOptions } = {}): Promise<ObsidianRun> {
+export async function launchObsidian(options: { incrementalSearchRepo?: string; perplexitySaverRepo?: string; emacsTextEditorRepo?: string; steadyLinksRepo?: string; steadyLinksSettings?: Record<string, unknown>; watchwordRepo?: string; pdfPlus?: PdfPlusOptions; finePointer?: boolean } = {}): Promise<ObsidianRun> {
 	const userConfigDir = realUserData();
 	const userConfig = userConfigDir ? path.join(userConfigDir, "obsidian.json") : null;
 	const userConfigHash = userConfig ? fileHash(userConfig) : null;
@@ -337,6 +337,9 @@ export async function launchObsidian(options: { incrementalSearchRepo?: string; 
 		`--user-data-dir=${userData}`,
 		`--remote-debugging-port=${port}`,
 		"--remote-debugging-address=127.0.0.1",
+		...(options.finePointer ? [
+			"--blink-settings=primaryPointerType=4,availablePointerTypes=4,primaryHoverType=2,availableHoverTypes=2",
+		] : []),
 		...(process.env.HPP_OBSIDIAN_NATIVE_THROTTLING === "1" ? [] : [
 			"--disable-background-timer-throttling",
 			"--disable-renderer-backgrounding",

@@ -4,9 +4,18 @@ import { buildSyntheticPdf, samplePdf } from "./fixtures/build-synthetic-pdf";
 
 async function runCopyToolbarAction(page: Page, action: "page" | "view"): Promise<string> {
 	const button = page.locator('.hpp-pdf-toolbar [data-action="pdf-format"]');
-	await expect(button).toBeVisible();
 	await page.evaluate(() => Reflect.deleteProperty(window, "pdfPageViewCopy"));
-	await button.click();
+	if (await button.isVisible()) await button.click();
+	else {
+		// Narrow toolbars move Link format into More; its menu must open beside More, not at a hidden button.
+		const more = page.locator(".hpp-pdf-toolbar .hpp-toolbar-overflow");
+		await more.click();
+		const anchor = (await more.boundingBox())!;
+		await page.locator(".menu-item").filter({ hasText: /^Link format$/ }).click();
+		const menu = (await page.locator(".menu").filter({ hasText: "Page link" }).boundingBox())!;
+		expect(menu.y).toBeGreaterThanOrEqual(anchor.y);
+		expect(menu.x + menu.width).toBeGreaterThan(anchor.x - 40);
+	}
 	await page.locator(".menu-item").filter({ hasText: action === "page" ? /^Page link$/ : /^View link$/ }).click();
 	await expect.poll(() => page.evaluate(() => Reflect.get(window, "pdfPageViewCopy")), { timeout: 5000 }).toEqual(expect.any(String));
 	return page.evaluate(() => Reflect.get(window, "pdfPageViewCopy") as string);
@@ -402,8 +411,7 @@ test("routes a rectangular PDF embed link to the clipboard or note without modif
 		await page.evaluate((id) => (window as any).app.plugins.plugins[id].setPdfLinkOutputMode("note"), PLUGIN_ID);
 		await expect.poll(() => page.evaluate((id) =>
 			(window as any).app.plugins.plugins[id].settings.pdfLinkOutputMode, PLUGIN_ID)).toBe("note");
-		await expect(action).toHaveAttribute("aria-pressed", "false");
-		await action.click();
+		await expect(action).toHaveAttribute("aria-pressed", "true");
 		await page.mouse.move(start.x, start.y);
 		await page.mouse.down();
 		await page.mouse.move(end.x, end.y, { steps: 5 });
