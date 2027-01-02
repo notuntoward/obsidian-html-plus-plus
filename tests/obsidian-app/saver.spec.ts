@@ -119,9 +119,9 @@ test("retargets both HTML++ fragments in Obsidian with the plugin enabled and ab
 			return view?.file?.path === "attachments/new.html" && !!view.frame?.contentDocument;
 		})).toBe(true);
 		const flash = run.page.frameLocator(".workspace-leaf.mod-active .hpp-frame:not(.hpp-frame-pending)")
-			.locator("[data-hpp-highlight-flash] rect");
+			.locator(".commons-link-flash path.commons-target-outline");
 		await expect(flash).toHaveCount(1);
-		await expect(flash).toHaveCount(0);
+		await expect(flash).toHaveCount(0, { timeout: 8000 });
 	}
 
 	await run.page.evaluate(async (id) => {

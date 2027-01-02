@@ -9,7 +9,7 @@ import { MockNotice } from "commons/testing/obsidian-mock";
 import HtmlPlusPlusPlugin from "../src/main";
 import * as crypto from "node:crypto";
 import * as path from "node:path";
-import { allowPdfLoadedRevision, installPdfInkReloadGuard, offerPdfRecovery, listPdfRecoveryCandidates, recoverPdfCandidate, offerPdfDirectEditSaveAs, pdfHistoryAvailable, readPdfAnnotationForDelete, readPdfAnnotationForEdit, readPdfAnnotationForFreeTextEdit, readPdfLoadedRevision, restorePdfDirectEdit, stagedSavePdfDirectEdit, type PdfDirectEditMutation } from "../src/pdf-direct-edit";
+import { allowPdfLoadedRevision, installPdfInkReloadGuard, offerPdfRecovery, listPdfRecoveryCandidates, refreshOpenPdfViews, recoverPdfCandidate, offerPdfDirectEditSaveAs, pdfHistoryAvailable, readPdfAnnotationForDelete, readPdfAnnotationForEdit, readPdfAnnotationForFreeTextEdit, readPdfLoadedRevision, restorePdfDirectEdit, stagedSavePdfDirectEdit, type PdfDirectEditMutation } from "../src/pdf-direct-edit";
 
 vi.mock("commons/pdf/direct-edit", () => ({
 	preflightPdfDirectEdit: vi.fn(async () => ({ ok: true })),
@@ -89,6 +89,39 @@ it("skips only known ink revisions and restores the native PDF load handler", as
 		release();
 	}
 	expect(view.onLoadFile).toBe(load);
+});
+
+it("refreshes open PDF views without taking focus from the field being typed in", async () => {
+	const container = document.createElement("div");
+	const typing = document.createElement("textarea");
+	const viewer = document.createElement("div");
+	viewer.className = "pdf-viewer-container";
+	viewer.tabIndex = -1;
+	container.append(viewer);
+	document.body.append(container, typing);
+	const file = { path: "typing.pdf" } as TFile;
+	const view = Object.create(FileView.prototype) as FileView;
+	Object.defineProperties(view, { file: { value: file }, containerEl: { value: container } });
+	let during = (): void => {};
+	const openFile = vi.fn(async (_file: TFile, _state: { active?: boolean }) => during());
+	const leaf = { view, openFile, getViewState: () => ({ type: "pdf", active: true }) };
+	const app = { workspace: { getLeavesOfType: () => [leaf] } } as unknown as App;
+	try {
+		viewer.focus();
+		during = () => typing.focus();
+		await refreshOpenPdfViews(app, file);
+		expect(openFile.mock.calls[0][1].active).toBe(false);
+		expect(document.activeElement).toBe(typing);
+
+		// A reload that drops the viewer's own focus gives it back.
+		viewer.focus();
+		during = () => viewer.blur();
+		await refreshOpenPdfViews(app, file);
+		expect(document.activeElement).toBe(viewer);
+	} finally {
+		container.remove();
+		typing.remove();
+	}
 });
 
 describe("PDF crash recovery", () => {

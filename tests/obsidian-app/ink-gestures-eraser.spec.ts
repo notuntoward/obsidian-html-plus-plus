@@ -874,10 +874,12 @@ for (const format of ["html", "pdf"] as const) {
 			const linkedBox = await linked.boundingBox();
 			if (!linkedBox) throw new Error("The linking-note action has no screen bounds.");
 			await touchTap(run.page, { x: linkedBox.x + linkedBox.width / 2, y: linkedBox.y + linkedBox.height / 2 });
+			// The note becomes active before it is revealed; the selected link marks the end of that navigation.
 			await expect.poll(() => run.page.evaluate(() => {
 				const app = (window as typeof window & { app: import("obsidian").App }).app;
-				return app.workspace.getActiveFile()?.path;
-			})).toBe("Touch references.md");
+				const view = app.workspace.activeLeaf?.view as import("obsidian").MarkdownView | undefined;
+				return view?.file?.path === "Touch references.md" && view.editor.somethingSelected();
+			})).toBe(true);
 			await open(run.page, file);
 
 			const toolbar = view.locator(".hpp-top-toolbar");

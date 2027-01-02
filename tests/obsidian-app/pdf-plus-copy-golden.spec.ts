@@ -61,6 +61,18 @@ async function selectTextByMouse(
 ): Promise<void> {
 	await startTarget.scrollIntoViewIfNeeded();
 	await endTarget.scrollIntoViewIfNeeded();
+	// The text layer can still be re-laid out under load; press only once the start is settled and uncovered.
+	await expect.poll(async () => {
+		const before = await textPoint(startTarget, startText, false);
+		await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+		const after = await textPoint(startTarget, startText, false);
+		if (Math.abs(after.x - before.x) > 0.5 || Math.abs(after.y - before.y) > 0.5) return "moving";
+		return startTarget.evaluate((element, point) => {
+			const hit = document.elementFromPoint(point.x, point.y);
+			return element.contains(hit) ? "ready" : "covered by " + (hit?.className ?? "nothing");
+		}, after);
+	}).toBe("ready");
+	await waitForStableToolbar(page);
 	const start = await textPoint(startTarget, startText, false);
 	const end = await textPoint(endTarget, endText, true);
 	const length = Math.hypot(end.x - start.x, end.y - start.y) || 1;
@@ -68,9 +80,21 @@ async function selectTextByMouse(
 	const dy = (end.y - start.y) / length;
 	await page.mouse.move(start.x - dx * 2, start.y - dy * 2);
 	await page.mouse.down();
+	const selected = (): Promise<string> => page.evaluate(() => (window.getSelection()?.toString() ?? "").replace(/\s+/g, " ").trim());
 	await page.mouse.move(end.x + dx * 2, end.y + dy * 2, { steps: 8 });
+	// Keep the button down until the selection catches up.
+	await expect.poll(async () => {
+		await page.mouse.move(end.x + dx * 2, end.y + dy * 2);
+		return selected();
+	}).toBe(expectedText);
 	await page.mouse.up();
-	await expect.poll(() => page.evaluate(() => (window.getSelection()?.toString() ?? "").replace(/\s+/g, " ").trim())).toBe(expectedText);
+	await expect.poll(selected).toBe(expectedText);
+}
+
+// After a copy, PDF++ shows "Link copied" in the native toolbar. It overflows the
+// toolbar into a scrollbar, and the page jumps 12px when the label clears.
+async function waitForStableToolbar(page: Page): Promise<void> {
+	await expect(page.locator(".pdf-plus-color-palette", { hasText: "Link copied" })).toHaveCount(0, { timeout: 15_000 });
 }
 
 async function installClipboardCapture(page: Page): Promise<void> {
@@ -1067,6 +1091,7 @@ test("matches PDF++ rectangle links and crop pixels across zoom, rotation, and c
 
 		for (const scenario of scenarios) {
 			await test.step("PDF++ page " + scenario.page + " at zoom " + scenario.scale, async () => {
+				await waitForStableToolbar(pdfPlusRun.page);
 				const bounds = await screenRect(pdfPlusRun.page, "pdfPlusSelectionLeaf", scenario.page, scenario.scale, scenario.rotation);
 				const output = await copyRect(pdfPlusRun.page, ".pdf-plus-rect-select", "pdfPlusRectOutput", bounds);
 				expect(output).toContain("#page=" + scenario.page + "&rect=");
@@ -1107,6 +1132,7 @@ test("matches PDF++ rectangle links and crop pixels across zoom, rotation, and c
 		const htmlOutputs: string[] = [];
 		for (const scenario of scenarios) {
 			await test.step("HTML++ page " + scenario.page + " at zoom " + scenario.scale, async () => {
+				await waitForStableToolbar(htmlRun.page);
 				const bounds = await screenRect(htmlRun.page, "htmlRectSelectionLeaf", scenario.page, scenario.scale, scenario.rotation);
 				const output = await copyRect(htmlRun.page, '.hpp-pdf-toolbar [data-action="pdf-rectangle"]', "htmlRectOutput", bounds);
 				expect(destinationWithoutAlias(output)).toBe(destinationWithoutAlias(pdfPlusOutputs[htmlOutputs.length]));

@@ -85,8 +85,6 @@ test("PDF++ keeps native selection, copy, and navigation alongside HTML++ direct
 			const app = (window as any).app;
 			return Array.from(new Uint8Array(await app.vault.readBinary(app.vault.getFileByPath("coexistence.pdf"))));
 		});
-		const edited = await read();
-		expect(edited.length).toBeGreaterThan(pdf.length);
 		const noteContents = () => page.evaluate(async () => {
 			const app = (window as any).app;
 			const view = app.workspace.getLeavesOfType("pdf").find((leaf: any) => leaf.view.file?.path === "coexistence.pdf")?.view;
@@ -95,7 +93,11 @@ test("PDF++ keeps native selection, copy, and navigation alongside HTML++ direct
 			const annotations = await (await document.getPage(1)).getAnnotations();
 			return annotations.find((item: any) => item.subtype === "Text")?.contentsObj?.str ?? null;
 		});
+		// Undo is already enabled by the note's creation, so wait for the text write before reading the edited bytes.
 		await expect.poll(noteContents).toBe("PDF++ coexistence note");
+		const edited = await read();
+		expect(edited.length).toBeGreaterThan(pdf.length);
+		await expect(undo).toBeEnabled();
 		await undo.click();
 		await expect.poll(noteContents).toBe("");
 		await undo.click();
@@ -126,7 +128,13 @@ test("PDF++ keeps native selection, copy, and navigation alongside HTML++ direct
 
 		await expect.poll(noteContents).toBe("PDF++ revised note");
 		await pdfPage.click({ position: { x: 10, y: 10 }, button: "right" });
-		await page.keyboard.press("Escape");
+		// PDF++ builds this menu asynchronously; a late one would sit above the palette and take its Escape.
+		await expect(page.locator(".menu")).toBeVisible();
+		// About 1 run in 100 loses the first Escape (cause unknown; a second one closes the menu).
+		await expect(async () => {
+			await page.keyboard.press("Escape");
+			await expect(page.locator(".menu")).toHaveCount(0, { timeout: 1000 });
+		}).toPass({ timeout: 5000 });
 		await page.keyboard.press("Control+P");
 		await page.locator(".prompt-input").fill("Edit selected PDF annotation contents");
 		await expect(page.locator(".suggestion-item").filter({ hasText: "Edit selected PDF annotation contents" })).toHaveCount(0);

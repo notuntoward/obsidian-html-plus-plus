@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { launchObsidian } from "./harness";
+import { cancelTranscriptRepair, declineTranscriptRepair } from "./watchword";
 
 // Sibling checkouts are linked only into the disposable vault; no real vault or profile is used.
 const EMACS_REPO = "C:/Users/scott/repos/obsidian-emacs-text-editor";
@@ -112,6 +113,7 @@ async function setupRun(combo: Combo) {
 			await app.vault.createBinary(shot, bytes.buffer);
 			await app.vault.create(note, text);
 		}, { png: PNG, shot: SHOT, text: matrixNote(), note: NOTE });
+		if (combo.watchword) await declineTranscriptRepair(page, NOTE);
 		return run;
 	} catch (error) {
 		await run.close().catch(() => undefined);
@@ -416,6 +418,7 @@ test("matrix: unloading and reloading providers restores providers, hotkey polic
 		await runProbe(page, "wikilink", STEADY_MARKDOWN, false, hppBaseline);
 
 		await setEnabled(page, WATCHWORD_ID, true);
+		await cancelTranscriptRepair(page);
 		expect((await readPeek(page)).providers).toEqual([-10, -5, -5, 0, 0, 0, 0, 10]);
 		await runProbe(page, "timestamp", WATCHWORD_TIMESTAMP, false, hppBaseline);
 		await pinAndDismiss(page, "timestamp", WATCHWORD_TIMESTAMP, false, hppBaseline);
@@ -431,19 +434,21 @@ test("matrix: native Emacs and Mod+Enter behavior is unchanged outside an active
 		const page = run.page;
 		const baseline = (await readPeek(page)).policies;
 
+		// Obsidian's default New file binding takes Ctrl+N; Emacs users unbind it.
+		await page.evaluate(() => (window as any).app.hotkeyManager.setHotkeys("file-explorer:new-file", []));
 		await focusNote(page, "[[Long Target]] wikilink", 0, false);
 		const lineBefore = await caretLine(page);
 		await page.keyboard.press("Control+N");
 		await expect.poll(() => caretLine(page), { message: "Emacs Ctrl+N without a preview" }).toBe(lineBefore + 1);
 		await expectClean(page, baseline);
 
+		// No provider claims this link, so Mod+Enter stays Obsidian's "open link in new tab".
 		await focusNote(page, "[[Unclaimed Target]]", 4, false);
-		const leafCount = () => page.evaluate(() => (window as any).app.workspace.getLeavesOfType("markdown").length);
-		const leavesBefore = await leafCount();
-		const lengthBefore = await page.evaluate((note) => (window as any).app.workspace.getLeavesOfType("markdown").find((l: any) => l.view?.file?.path === note).view.editor.getValue().length, NOTE);
+		const noteText = () => page.evaluate((note) => (window as any).app.workspace.getLeavesOfType("markdown").find((l: any) => l.view?.file?.path === note).view.editor.getValue() as string, NOTE);
+		const textBefore = await noteText();
 		await page.keyboard.press("Control+Enter");
-		await expect.poll(() => page.evaluate((note) => (window as any).app.workspace.getLeavesOfType("markdown").find((l: any) => l.view?.file?.path === note).view.editor.getValue().length, NOTE)).toBe(lengthBefore + 1);
-		expect(await leafCount(), "no tab opens for an unclaimed link").toBe(leavesBefore);
+		await expect.poll(() => page.evaluate(() => (window as any).app.workspace.getActiveFile()?.path)).toBe("Unclaimed Target.md");
+		expect(await noteText()).toBe(textBefore);
 		await expectClean(page, baseline);
 		if (run.errors.length) throw new Error("Page errors: " + run.errors.join("\n"));
 	} finally {

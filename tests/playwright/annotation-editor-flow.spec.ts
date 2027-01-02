@@ -2718,7 +2718,7 @@ for (const mode of ["none", "highlight", "note", "both"] as const) {
 		await expect(pin).toBeVisible();
 		const pinBefore = await pin.screenshot({ animations: "allow" });
 		await page.evaluate(() => window.htmlEditorFlow.navigateHighlight("1"));
-		await expect(frame.locator("[data-hpp-highlight-flash] rect"))
+		await expect(frame.locator(".commons-link-flash path.commons-target-outline"))
 			.toHaveCount(highlightFlashes ? 1 : 0);
 		expect(await frame.locator("html").evaluate((root) => {
 			const registry = root.ownerDocument.defaultView!.CSS.highlights as HighlightRegistry & { has(name: string): boolean };
@@ -3332,42 +3332,43 @@ test("highlight jumps flash with one enclosing outline instead of word boxes", a
 	await mountHighlightFixture(page, source);
 	await page.evaluate(() => window.htmlEditorFlow.navigateHighlight("1"));
 	const frame = page.frameLocator("iframe:not(.hpp-frame-pending)");
-	const flash = frame.locator("[data-hpp-highlight-flash]");
-	await expect(flash.locator("rect")).toHaveCount(1);
-	const state = await flash.evaluate((host) => {
-		const doc = host.ownerDocument;
+	const flash = frame.locator(".commons-link-flash");
+	await expect(flash.locator("path.commons-target-outline")).toHaveCount(1);
+	const state = await flash.evaluate((svg) => {
+		const doc = svg.ownerDocument;
 		const win = doc.defaultView!;
-		const svg = host.shadowRoot!.querySelector("svg")!;
-		const animation = host.getAnimations()[0] ?? svg.getAnimations()[0];
+		const animation = svg.getAnimations()[0];
 		if (!animation?.effect) throw new Error("The enclosing highlight outline is not animated.");
-		const duration = Number(animation.effect.getComputedTiming().duration);
+		const duration = Number(animation.effect.getComputedTiming().endTime);
 		animation.pause();
-		const opacityAt = (fraction: number) => {
-			animation.currentTime = duration * fraction;
-			return Number(win.getComputedStyle(host).opacity) * Number(win.getComputedStyle(svg).opacity);
+		const opacityAt = (time: number) => {
+			animation.currentTime = time;
+			return Number(win.getComputedStyle(svg).opacity);
 		};
 		const mark = doc.querySelector<HTMLElement>(".single-file-highlight")!;
 		const marks = Array.from(doc.querySelectorAll<HTMLElement>(".single-file-highlight"));
+		const outline = svg.querySelector("path.commons-target-outline")!.getBoundingClientRect();
 		const registry = win.CSS.highlights as HighlightRegistry & { has(name: string): boolean };
 		return {
 			visibleMarks: marks.reduce((count, element) => count + element.getClientRects().length, 0),
-			rects: host.shadowRoot!.querySelectorAll("rect").length,
-			markers: host.shadowRoot!.querySelectorAll(".marker").length,
+			enclosed: marks.every((element) => Array.from(element.getClientRects()).every((rect) =>
+				rect.left >= outline.left - 1 && rect.right <= outline.right + 1 && rect.top >= outline.top - 1 && rect.bottom <= outline.bottom + 1)),
+			paths: svg.querySelectorAll("path").length,
 			textHighlight: registry.has("hpp-flash-green"),
-			startOpacity: opacityAt(0),
-			peakOpacity: opacityAt(0.1),
-			lateOpacity: opacityAt(0.9),
+			peakOpacity: opacityAt(100),
+			holdOpacity: opacityAt(duration * 0.6),
+			lateOpacity: opacityAt(duration - 1),
 			background: win.getComputedStyle(mark).backgroundColor,
 		};
 	});
 	expect(state.visibleMarks).toBeGreaterThan(1);
-	expect(state.rects).toBe(1);
-	expect(state.markers).toBe(0);
+	expect(state.enclosed, "one outline encloses every wrapped highlight fragment").toBe(true);
 	expect(state.textHighlight).toBe(false);
 	expect(state.peakOpacity).toBeGreaterThan(0.9);
-	expect(state.startOpacity, "painted outline opacity must rise at the start").toBeLessThan(0.25);
+	expect(state.holdOpacity, "the arrival flash holds before fading").toBeGreaterThan(0.9);
 	expect(state.lateOpacity, "painted outline opacity must fall at the end").toBeLessThan(0.2);
 	expect(state.background).toBe("rgb(147, 239, 141)");
+	await flash.evaluate((svg) => svg.getAnimations()[0]?.play());
 	await expect(flash).toHaveCount(0);
 });
 

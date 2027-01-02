@@ -90,10 +90,11 @@ test("actual Markdown links in reading view preview every PDF subpath without PD
 			const pop = page.locator(".popover.hover-popover");
 			await expect(pop).toHaveCount(1, { timeout: 10_000 });
 			await expect.poll(async () => (await inspect(page))?.header ?? null, { timeout: 15_000 }).toBe("Reliability Review 2026.pdf");
+			// The header is added before the asynchronous PDF enhancement finishes.
+			await expect.poll(async () => (await inspect(page))?.classes, { timeout: 15_000 }).toContain("commons-pdf-preview-enhanced");
 			const state = await inspect(page);
 			const trace = await page.evaluate(() => (window as any).__previewTrace as unknown[]);
 			console.log(`actual reading-view ${item.name}:`, JSON.stringify({ state, lastEvent: trace.at(-1) }));
-			expect(state?.classes).toContain("commons-pdf-preview-enhanced");
 			expect(state?.openButton).toBe(true);
 			expect(state?.viewerVisible).toBe("visible");
 			expect(state?.centeredPage).toBe(item.expectedPage);

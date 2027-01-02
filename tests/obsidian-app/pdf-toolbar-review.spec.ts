@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { launchObsidian, PLUGIN_ID } from "./harness";
+import { openLinkFormatMenu } from "./toolbar-actions";
 import { buildSyntheticPdf, samplePdf } from "./fixtures/build-synthetic-pdf";
 
 async function openReviewPdf(pdf = samplePdf().pdf) {
@@ -45,9 +46,12 @@ test("review: PDF toolbar has one sidebar and one control row", async ({}, testI
 		).toHaveCount(0);
 		await expect(toolbar.locator(".pdf-toolbar")).toHaveCount(1);
 		await expect(page.locator(".pdf-toolbar:not(.pdf-findbar)")).toHaveCount(1);
+		await toolbar.evaluate((element) => {
+			element.style.width = "1100px";
+		});
 		await expect(toolbar.locator(".pdf-page-input")).toBeVisible();
-		await expect(toolbar.locator('[aria-label="Zoom out"] .lucide-zoom-out')).toBeVisible();
-		await expect(toolbar.locator('[aria-label="Zoom in"] .lucide-zoom-in')).toBeVisible();
+		await expect(toolbar.locator('[aria-label="Zoom out"] .lucide-minus')).toBeVisible();
+		await expect(toolbar.locator('[aria-label="Zoom in"] .lucide-plus')).toBeVisible();
 		for (const width of [720, 480]) {
 			await toolbar.evaluate((element, width) => {
 				element.style.width = `${width}px`;
@@ -56,7 +60,7 @@ test("review: PDF toolbar has one sidebar and one control row", async ({}, testI
 			await toolbar.screenshot({ path: testInfo.outputPath(`toolbar-${width}.png`) });
 		}
 		await toolbar.evaluate((element) => {
-			element.style.removeProperty("width");
+			element.style.width = "1100px";
 		});
 		const format = toolbar.locator('[data-action="pdf-format"]');
 		await expect(format).toHaveText("Compact quote");
@@ -129,7 +133,7 @@ test("review: copying an existing PDF annotation obeys the toolbar format", asyn
 	const run = await openReviewPdf();
 	const page = run.page;
 	try {
-		await page.locator('[data-action="pdf-format"]').click();
+		await openLinkFormatMenu(page);
 		await page.locator(".menu").getByText("Inline link", { exact: true }).click();
 		await expect(page.locator('[data-action="pdf-format"]')).toHaveText("Inline link");
 		const annotation = page.locator(
@@ -144,7 +148,8 @@ test("review: copying an existing PDF annotation obeys the toolbar format", asyn
 		await expect
 			.poll(() => page.evaluate(() => Reflect.get(window, "pdfReviewOutput")))
 			.toMatch(/^\[\[review\.pdf#page=2&annotation=[^|]+\|HIGHLIGHTED/);
-		await page.locator('[data-action="pdf-format"]').click();
+		await expect(actions, "copying a PDF highlight link dismisses its toolbar").toBeHidden({ timeout: 2000 });
+		await openLinkFormatMenu(page);
 		await page.locator(".menu").getByText("Compact quote", { exact: true }).click();
 		await page.locator('.hpp-pdf-toolbar [data-highlight-color="pink"]').click();
 		await annotation.click({ force: true });
@@ -164,7 +169,7 @@ test("review: copying an existing PDF annotation obeys the toolbar format", asyn
 			.toMatch(/^\[\[review\.pdf#page=2&annotation=[^|]+\|HIGHLIGHTED/);
 		await annotation.click({ button: "right", force: true });
 		await menu.getByText("Delete highlight", { exact: true }).click();
-		await expect(page.getByText("Enable Direct PDF editing on desktop to delete PDF highlights.")).toBeVisible();
+		await expect(page.getByText("Enable Direct PDF editing on desktop to delete PDF annotations.")).toBeVisible();
 		await expect(annotation).toBeAttached();
 
 		const note = page.locator('.hpp-pdf-toolbar [data-action="pdf-note"]');
@@ -477,6 +482,8 @@ test("review: an unopened PDF selection arrives without an intermediate page jum
 		const samples = await run.page.evaluate(
 			() => Reflect.get(window, "pdfColdArrivals") as (number | null)[]
 		);
+		// Obsidian's own selection must survive, without moving the arrived view.
+		await expect(run.page.locator('.page[data-page-number="2"] .textLayer .mod-focused').first()).not.toBeEmpty();
 		expect(samples.length).toBeGreaterThan(0);
 		expect(
 			samples.every(

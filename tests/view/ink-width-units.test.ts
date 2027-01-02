@@ -17,7 +17,7 @@ it("keeps point-based widths consistent across defaults, tool changes and width 
 		readStoredInk: async () => [],
 		readDocumentBytes: async () => new Uint8Array(),
 		save: async () => null,
-		copyLink: async () => {},
+		copyLink: async () => true,
 		onToolState: () => {},
 		onHistoryChange: () => {},
 	});

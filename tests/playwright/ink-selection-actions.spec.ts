@@ -16,7 +16,7 @@ const fixture = buildSync({
 			const events = [];
 			const bar = createInkSelectionBar(document, {
 				onColor: name => events.push("color:" + name),
-				onCopyLink: preset => events.push("copy:" + (preset ?? "default")),
+				onCopyLink: async preset => { events.push("copy:" + (preset ?? "default")); return true; },
 				onDelete: () => events.push("delete"),
 				onDeselect: () => { events.push("clear"); bar.hide(); },
 				onSelectStrokes: () => events.push("select"),
@@ -45,6 +45,7 @@ const fixture = buildSync({
 
 interface PopupFixture {
 	events: string[];
+	show(): void;
 	preset(): void;
 	close(): void;
 }
@@ -111,6 +112,8 @@ for (const width of [320, 768]) {
 					if (!window.inkPopupFixture) throw new Error("The shared ink popup fixture was not loaded.");
 					window.inkPopupFixture.preset();
 				});
+				await expect(popup).toBeHidden();
+				await page.evaluate(() => window.inkPopupFixture?.show());
 				await popup.getByRole("button", { name: "Clear selection", exact: true }).click();
 				expect(await page.evaluate(() => {
 					if (!window.inkPopupFixture) throw new Error("The shared ink popup fixture was not loaded.");

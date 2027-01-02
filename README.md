@@ -81,6 +81,8 @@ With **Highlighter** and a toolbar color armed, drag across text with a mouse or
 
 **Copy** in the toolbar copies the current target, a text selection or a selected highlight, using the active copy preset. The chevron next to it chooses the preset without copying anything:
 
+On a saved annotation in HTML or PDF, **Copy link** closes the annotation toolbar after the link is successfully copied or written. **Copy link as** keeps the toolbar open until a format is chosen and the link is copied; a failed copy leaves the toolbar available to retry. Switching tabs dismisses the old tab's annotation actions.
+
 - **Destination**: only the address, such as `[[page.html#hl=3&color=blue]]`, for wrapping your own words in a link. Links to a saved highlight follow its current color, so `color=` in an older link does not override a recolor.
 - **Inline link**: a labeled link whose display text is the quote.
 - **Compact quote**: the quote on one line followed by a link labeled with the snapshot name.

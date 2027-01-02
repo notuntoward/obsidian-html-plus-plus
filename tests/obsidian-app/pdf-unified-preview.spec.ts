@@ -3,7 +3,8 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { launchObsidian, type PinnedRelease } from "./harness";
-import { samplePdf } from "./fixtures/build-synthetic-pdf";
+import { buildSyntheticPdf, samplePdf } from "./fixtures/build-synthetic-pdf";
+import { applyPdfInkOps, createPdfHighlight } from "commons/pdf/direct-edit";
 
 // PDF++ is loaded from a pinned official release, copied into a temp folder, never from a mutable checkout.
 const PDF_PLUS: PinnedRelease = {
@@ -13,6 +14,13 @@ const PDF_PLUS: PinnedRelease = {
 const STEADY_LINKS_REPO = "C:/Users/scott/repos/obsidian-steady-links";
 // The fixture's broad yellow Square annotation on page 2, in PDF user space.
 const RECT = [60, 180, 540, 420];
+
+function expectPreviewBundles(vault: string, steady: boolean): void {
+	const sha = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
+	const plugins = join(vault, ".obsidian", "plugins");
+	expect(sha(join(plugins, "obsidian-html-plus-plus", "main.js"))).toBe(sha(join(process.cwd(), "main.js")));
+	if (steady) expect(sha(join(plugins, "steady-links", "main.js"))).toBe(sha(join(STEADY_LINKS_REPO, "main.js")));
+}
 
 interface HoverTraceEntry {
 	source: string;
@@ -102,6 +110,267 @@ async function seedNote(page: Page, name: string, text: string, mode: "source" |
 	}, { name, text, mode });
 	await expect.poll(() => page.evaluate((name) => !!((window as any).app.workspace.getLeavesOfType("markdown").find((l: any) => l.view?.file?.path === name)), name)).toBe(true);
 }
+for (const steady of [false, true]) {
+	test(`short saved highlights reach readable HTML/PDF parity (${steady ? "with" : "without"} Steady Links)`, async () => {
+		const text = "amplicons";
+		const pdf = buildSyntheticPdf([[
+			{ text: `Sequence reads and ${text} are processed.`, size: 9, x: 50, y: 716 },
+			{ text: "Sequencing results", size: 9, x: 320, y: 716 },
+		]]);
+		const { id, bytes } = await createPdfHighlight(pdf, {
+			page: 1, rect: [134, 714, 175, 723], quads: [134, 723, 175, 723, 134, 714, 175, 714],
+			selectedText: text, color: [0.5, 0.75, 1],
+		});
+		const run = await launchObsidian(steady ? { steadyLinksRepo: STEADY_LINKS_REPO } : {});
+		const { page } = run;
+		try {
+			expectPreviewBundles(run.vault, steady);
+			await page.evaluate(async ({ bytes, text }) => {
+				const app = (window as any).app;
+				document.body.style.setProperty("--font-text-size", "16px");
+				await app.vault.createBinary("Readability.pdf", Uint8Array.from(bytes).buffer);
+				await app.vault.create("Readability.html", `<!doctype html><html><body style="font:16px Arial"><p>Sequence reads and <mark class="single-file-highlight" data-singlefile-highlight-id="1">${text}</mark> are processed.</p></body></html>`);
+			}, { bytes: Array.from(bytes), text });
+			await seedNote(page, "ReadableHighlights.md", `[[Readability.html#hl=1|HTML]]\n\n[[Readability.pdf#page=1&annotation=${id}&color=blue|PDF]]`, "preview");
+			const popup = page.locator(".popover.hover-popover:visible");
+			const measureXHeight = (el: Element, preview = false) => {
+				const doc = el.ownerDocument;
+				const win = doc.defaultView!;
+				const style = win.getComputedStyle(el);
+				const size = preview ? parseFloat(style.fontSize) * (parseFloat(win.getComputedStyle(doc.documentElement).zoom) || 1)
+					: parseFloat(style.getPropertyValue("--font-text-size"));
+				const canvas = doc.createElement("canvas").getContext("2d")!;
+				canvas.font = `${style.fontStyle} ${style.fontWeight} ${size}px ${style.fontFamily}`;
+				const x = canvas.measureText("x");
+				return x.actualBoundingBoxAscent + x.actualBoundingBoxDescent;
+			};
+			const link = (kind: string) => page.locator(".markdown-preview-view a.internal-link").filter({ hasText: new RegExp(`^${kind}$`) });
+			const reference = await link("HTML").evaluate(measureXHeight, false);
+			expect(reference).toBeGreaterThan(0);
+			const measure = async (kind: "HTML" | "PDF") => {
+				await parkMouse(page);
+				await page.keyboard.down("Control");
+				await link(kind).hover();
+				const scope = kind === "HTML" ? popup.frameLocator("iframe.hpp-html-preview-frame") : popup;
+				await expect(popup).toHaveCount(1);
+				await expect(scope.locator("path.commons-target-outline")).toBeVisible({ timeout: 12000 });
+				if (kind === "PDF") await expect(popup).toHaveClass(/commons-pdf-preview-enhanced/);
+				const word = kind === "HTML" ? scope.getByText(text, { exact: true }) : scope.locator(".textLayer span").filter({ hasText: text });
+				await expect(word).toBeVisible();
+				const width = await word.evaluate((el, text) => {
+					const node = el.firstChild;
+					const start = node?.textContent?.indexOf(text) ?? -1;
+					if (!node || node.nodeType !== Node.TEXT_NODE || start < 0) throw new Error("Missing linked word in the rendered text");
+					const range = el.ownerDocument.createRange();
+					range.setStart(node, start);
+					range.setEnd(node, start + text.length);
+					return range.getBoundingClientRect().width;
+				}, text);
+				const xHeight = await word.evaluate(measureXHeight, true);
+				await page.keyboard.press("Escape");
+				await page.keyboard.up("Control");
+				await expect(popup).toHaveCount(0);
+				return { width, xHeight };
+			};
+			const html = await measure("HTML"), pdf = await measure("PDF");
+			expect(Math.max(Math.abs(html.xHeight - reference), Math.abs(pdf.xHeight - reference)),
+				`preview glyph height must match note UI: UI ${reference}px, HTML ${html.xHeight}px, PDF ${pdf.xHeight}px`).toBeLessThanOrEqual(1);
+			expect(pdf.width / html.width, `linked-word readable size: HTML ${html.width.toFixed(1)}px vs PDF ${pdf.width.toFixed(1)}px`)
+				.toBeGreaterThanOrEqual(0.9);
+		} finally { await run.close(); }
+	});
+
+	test(`PDF equation drawing matches HTML and both preview triggers (${steady ? "with" : "without"} Steady Links)`, async () => {
+		const text = "Energy balance";
+		const pdf = buildSyntheticPdf([[{ text, size: 14, x: 130, y: 716 }]]);
+		const ink = await applyPdfInkOps(pdf, [{ kind: "add", strokes: [
+			{ key: "e", page: 1, lines: [[{ x: 139, y: 710 }, { x: 146, y: 710 }, { x: 143, y: 706 }]], color: [0, 0, 0], width: 2 },
+			{ key: "equals", page: 1, lines: [[{ x: 151, y: 710 }, { x: 159, y: 710 }], [{ x: 151, y: 706 }, { x: 159, y: 706 }]], color: [0, 0, 0], width: 2 },
+		] }]);
+		const run = await launchObsidian(steady ? { steadyLinksRepo: STEADY_LINKS_REPO } : {});
+		const { page } = run;
+		try {
+			await page.evaluate(async ({ bytes, text }) => {
+				const app = (window as any).app;
+				await app.vault.createBinary("equation.pdf", Uint8Array.from(bytes).buffer);
+				await app.vault.create("equation.html", `<!doctype html><html><body style="width:595px;font:14px Helvetica,Arial"><p style="margin:100px 0 0 130px"><mark class="single-file-highlight" data-singlefile-highlight-id="12345678">${text}</mark></p></body></html>`);
+				document.body.style.setProperty("--font-text-size", "32px");
+			}, { bytes: Array.from(ink.bytes), text });
+			const subpath = `#page=1&annotation=${ink.ids.e}&strokes=${ink.ids.e},${ink.ids.equals}`;
+			const note = `[[equation.html#hl=12345678|HTML]]\n\n[[equation.pdf${subpath}|PDF]]`;
+			await seedNote(page, "EquationParity.md", note, "preview");
+			const popup = page.locator(".popover.hover-popover:visible");
+			const measure = async (kind: "HTML" | "PDF", trigger: "hover-then-ctrl" | "ctrl-then-hover" | "caret") => {
+				await parkMouse(page);
+				if (trigger !== "caret") {
+					const link = page.locator(".markdown-preview-view a.internal-link").filter({ hasText: new RegExp(`^${kind}$`) });
+					const box = await link.boundingBox({ timeout: 5000 });
+					if (!box) throw new Error(`Missing ${kind} preview link`);
+					if (trigger === "ctrl-then-hover") await page.keyboard.down("Control");
+					await page.mouse.move(box.x + 4, box.y + box.height / 2);
+				}
+				if (trigger !== "ctrl-then-hover") await page.keyboard.down("Control");
+				const scope = kind === "HTML" ? popup.frameLocator("iframe.hpp-html-preview-frame") : popup;
+				await expect(popup, `${kind} ${trigger}: one visible preview`).toHaveCount(1);
+				await expect(scope.locator("path.commons-target-outline"), `${kind} ${trigger}: outline the linked target`).toBeVisible({ timeout: 12000 });
+				const sample = scope.getByText(text, { exact: true });
+				await expect(sample).toBeVisible();
+				const height = await sample.evaluate((el) => {
+					const range = el.ownerDocument.createRange();
+					range.selectNodeContents(el);
+					return range.getBoundingClientRect().height;
+				});
+				await page.keyboard.press("Escape");
+				await page.keyboard.up("Control");
+				await expect(popup).toHaveCount(0);
+				return height;
+			};
+			const html = await measure("HTML", "hover-then-ctrl");
+			const drawing = await measure("PDF", "hover-then-ctrl");
+			for (const trigger of ["ctrl-then-hover", "hover-then-ctrl"] as const) {
+				const htmlReopened = await measure("HTML", trigger);
+				const pdfReopened = await measure("PDF", trigger);
+				expect(Math.abs(htmlReopened - html), `HTML ${trigger}: readable zoom after reopening`).toBeLessThan(2);
+				expect(Math.abs(pdfReopened - drawing), `PDF ${trigger}: readable zoom after reopening`).toBeLessThan(2);
+			}
+			expect(Math.abs(drawing - html), `initial equation text size parity: HTML ${html}px, PDF ${drawing}px`).toBeLessThan(6);
+			await seedNote(page, "EquationCaret.md", note, "source");
+			await placeCaret(page, "EquationCaret.md", "[[equation.html");
+			const htmlCaret = await measure("HTML", "caret");
+			expect(Math.abs(htmlCaret - html), `HTML preview trigger parity: mouse ${html}px, caret ${htmlCaret}px`).toBeLessThan(2);
+			await placeCaret(page, "EquationCaret.md", "[[equation.pdf");
+			const caret = await measure("PDF", "caret");
+			expect(Math.abs(caret - drawing), `PDF equation preview trigger parity: mouse ${drawing}px, caret ${caret}px`).toBeLessThan(2);
+			expect(Math.abs(caret - html), "caret-triggered equation text matches HTML").toBeLessThan(6);
+		} finally {
+			await run.close();
+		}
+	});
+
+	test(`stationary Ctrl respects caret boundaries and hovered HTML/PDF links (${steady ? "with" : "without"} Steady Links)`, async () => {
+		const text = "HTML target text";
+		const pdf = buildSyntheticPdf([[{ text: "PDF target text", size: 14, x: 130, y: 716 }]]);
+		const ink = await applyPdfInkOps(pdf, [{ kind: "add", strokes: [
+			{ key: "drawing", page: 1, lines: [[{ x: 139, y: 710 }, { x: 159, y: 706 }]], color: [0, 0, 0], width: 2 },
+		] }]);
+		const run = await launchObsidian(steady ? { steadyLinksRepo: STEADY_LINKS_REPO } : {});
+		const { page } = run;
+		const note = "StationaryCtrl.md";
+		const links = {
+			PDF: `[[stationary.pdf#page=1&annotation=${ink.ids.drawing}&strokes=${ink.ids.drawing}|PDF drawing]]`,
+			HTML: "[[stationary.html#hl=12345678|HTML highlight]]",
+		};
+		try {
+			expectPreviewBundles(run.vault, steady);
+			await page.evaluate(async ({ bytes, text }) => {
+				const app = (window as any).app;
+				await app.vault.createBinary("stationary.pdf", Uint8Array.from(bytes).buffer);
+				await app.vault.create("stationary.html", `<!doctype html><html><body><mark class="single-file-highlight" data-singlefile-highlight-id="12345678">${text}</mark></body></html>`);
+			}, { bytes: Array.from(ink.bytes), text });
+			await seedNote(page, note, `${links.PDF}\n\n${links.HTML}\n\nPlain text`, "source");
+			await recordHoverLinks(page);
+			const popup = page.locator(".popover.hover-popover:visible");
+			for (const [caret, hovered] of [["PDF", "HTML"], ["HTML", "PDF"]] as const) {
+				await placeCaret(page, note, links[caret]);
+				await page.keyboard.press("End");
+				const tail = await page.evaluate(() => {
+					const editor = (window as any).app.workspace.activeLeaf.view.editor;
+					const cursor = editor.getCursor();
+					return editor.getLine(cursor.line).slice(cursor.ch - 2, cursor.ch);
+				});
+				expect(tail).toBe("]]");
+				await parkMouse(page);
+				await page.keyboard.down("Control");
+				await page.waitForTimeout(900);
+				expect(await popup.count(), `${caret}: no preview after the closing brackets with pointer off links`).toBe(0);
+				await page.keyboard.up("Control");
+
+				for (const position of ["after", "inside"]) {
+					if (position === "inside") await placeCaret(page, note, links[caret]);
+					await parkMouse(page);
+					const link = page.locator(".workspace-leaf.mod-active .cm-content .cm-hmd-internal-link").filter({ hasText: hovered === "PDF" ? "PDF drawing" : "HTML highlight" }).first();
+					const box = await link.boundingBox({ timeout: 5000 });
+					if (!box) throw new Error(`Missing ${hovered} link`);
+					await page.mouse.move(box.x + 4, box.y + box.height / 2);
+					await page.waitForTimeout(500);
+					await page.evaluate(() => { (window as any).hoverTrace.length = 0; });
+					await page.keyboard.down("Control");
+					const scope = hovered === "HTML" ? popup.frameLocator("iframe.hpp-html-preview-frame") : popup;
+					await expect(scope.locator("path.commons-target-outline"), `caret ${position} ${caret}: stationary pointer opens the ${hovered} target`).toBeVisible({ timeout: 12000 });
+					await expect(scope.getByText(`${hovered} target text`, { exact: true })).toBeVisible();
+					await expect(popup).toHaveCount(1);
+					expect((await hoverTrace(page)).filter((entry) => entry.source === "keyboard-peek"), "no caret preview request").toEqual([]);
+					await page.keyboard.press("Escape");
+					await page.keyboard.up("Control");
+					await expect(popup).toHaveCount(0);
+				}
+			}
+		} finally {
+			await run.close();
+		}
+	});
+
+	test(`Ctrl+hover previews the hovered drawing link, not the caret's link (${steady ? "with" : "without"} Steady Links)`, async () => {
+		const pdf = buildSyntheticPdf([[{ text: "Caret drawing", size: 14, x: 130, y: 716 }], [{ text: "Hovered drawing", size: 14, x: 130, y: 716 }]]);
+		const ink = await applyPdfInkOps(pdf, [{ kind: "add", strokes: [
+			{ key: "caret", page: 1, lines: [[{ x: 139, y: 710 }, { x: 159, y: 706 }]], color: [0, 0, 0], width: 2 },
+			{ key: "hovered", page: 2, lines: [[{ x: 139, y: 710 }, { x: 159, y: 706 }]], color: [0, 0, 0], width: 2 },
+		] }]);
+		const run = await launchObsidian(steady ? { steadyLinksRepo: STEADY_LINKS_REPO } : {});
+		const { page } = run;
+		const note = "CaretVersusHover.md";
+		try {
+			await page.evaluate(async ({ bytes }) => {
+				await (window as any).app.vault.createBinary("drawings.pdf", Uint8Array.from(bytes).buffer);
+			}, { bytes: Array.from(ink.bytes) });
+			const link = (key: "caret" | "hovered", pageNo: number, alias: string) =>
+				`[[drawings.pdf#page=${pageNo}&annotation=${ink.ids[key]}&strokes=${ink.ids[key]}|${alias}]]`;
+			await seedNote(page, note, `${link("hovered", 2, "HoveredLink")}\n\nfiller\n\n${link("caret", 1, "CaretLink")}\n`, "source");
+			await recordHoverLinks(page);
+			const popup = page.locator(".popover.hover-popover:visible");
+			for (const order of ["ctrl-then-hover", "ctrl-held-then-hover", "hover-then-ctrl"] as const) {
+				await placeCaret(page, note, "[[drawings.pdf#page=1");
+				await page.evaluate(() => { (window as any).hoverTrace.length = 0; });
+				await parkMouse(page);
+				const hovered = page.locator(".workspace-leaf.mod-active .cm-content .cm-hmd-internal-link").filter({ hasText: "HoveredLink" }).first();
+				const box = await hovered.boundingBox({ timeout: 10000 });
+				if (!box) throw new Error("Missing hovered drawing link");
+				if (order !== "hover-then-ctrl") await page.keyboard.down("Control");
+				// Holding Ctrl past the hold delay lets the caret peek open before the pointer reaches the other link.
+				if (order === "ctrl-held-then-hover") await page.waitForTimeout(900);
+				await page.mouse.move(box.x + 4, box.y + box.height / 2);
+				if (order === "hover-then-ctrl") await page.keyboard.down("Control");
+				// Outlasts both keyboard-peek hold delays so a caret preview would have opened.
+				await page.waitForTimeout(900);
+				const traceText = async () => JSON.stringify({
+					trace: (await hoverTrace(page)).map((e) => `${e.source}:${e.trusted ? "trusted" : "synthetic"}:${e.linktext.slice(-24)}`),
+					popovers: await page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>(".popover.hover-popover")).map((p) =>
+						`${p.getAttribute("data-commons-pdf-preview") ?? "-"}|${p.className}|visible=${p.offsetParent !== null}|pdf=${!!p.querySelector(".pdf-viewer-container")}|pages=${p.querySelectorAll(".page").length}`)),
+				});
+				await expect(popup, `${order}: one visible preview; hover trace ${await traceText()}`).toHaveCount(1, { timeout: 12000 });
+				const outline = popup.locator("path.commons-target-outline");
+				await expect(outline, `${order}: outline the linked drawing; hover trace ${await traceText()}`).toBeVisible({ timeout: 12000 });
+				const outlinedPage = await outline.first().evaluate((el) => el.closest(".page")?.getAttribute("data-page-number") ?? null);
+				expect(outlinedPage, `${order}: the preview shows the hovered link's drawing (page 2), not the caret link's (page 1); hover trace ${await traceText()}`).toBe("2");
+				const trace = await hoverTrace(page);
+				// A caret peek may open while Ctrl is held away from links, but never after the pointer hovers another link.
+				const caretPeeks = trace.filter((entry) => entry.source === "keyboard-peek").map((entry) => entry.linktext);
+				expect(caretPeeks.length, `${order}: caret peeks ${JSON.stringify(caretPeeks)}`).toBeLessThanOrEqual(order === "ctrl-held-then-hover" ? 1 : 0);
+				expect(caretPeeks.every((linktext) => linktext.includes(`annotation=${ink.ids.caret}`)), `${order}: only the caret link may peek`).toBe(true);
+				expect(trace.at(-1)?.source, `${order}: the pointer hover is the last preview request`).not.toBe("keyboard-peek");
+				await page.keyboard.press("Escape");
+				await page.keyboard.up("Control");
+				await expect(popup).toHaveCount(0);
+			}
+			const errors = previewErrors(run.errors);
+			if (errors.length) throw new Error("Page errors: " + errors.join("\n"));
+		} finally {
+			await page.keyboard.up("Control").catch(() => undefined);
+			await run.close();
+		}
+	});
+}
+
 
 async function placeCaret(page: Page, note: string, needle: string): Promise<void> {
 	await page.evaluate(({ note, needle }) => {
@@ -458,9 +727,7 @@ test("reading hover transfers ownership and closes the pinned prior session", as
 	const run = await launchObsidian({ steadyLinksRepo: STEADY_LINKS_REPO });
 	const page = run.page;
 	try {
-		const sha = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
-		expect(sha(join(run.vault, ".obsidian", "plugins", "obsidian-html-plus-plus", "main.js"))).toBe(sha(join(process.cwd(), "main.js")));
-		expect(sha(join(run.vault, ".obsidian", "plugins", "steady-links", "main.js"))).toBe(sha(join(STEADY_LINKS_REPO, "main.js")));
+		expectPreviewBundles(run.vault, true);
 		await seedPdf(page);
 		await seedNote(page, "PdfReadingOwner.md", "[[sample.pdf#page=2&selection=2,0,2,20]]", "preview");
 		const link = page.locator(".markdown-preview-view a.internal-link").first();

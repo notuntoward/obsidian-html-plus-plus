@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { launchObsidian } from "./harness";
+import { declineTranscriptRepair } from "./watchword";
 
 // Watchword is a sibling checkout; its runtime files are linked only into the disposable vault.
 const WATCHWORD_REPO = "C:/Users/scott/repos/obsidian-watchword";
@@ -37,6 +38,7 @@ async function seedVault(page: Page): Promise<void> {
 		await app.vault.createBinary(shot, bytes.buffer);
 		await app.vault.create("Peek Test.md", text);
 	}, { png: PNG, shot: SHOT, text: noteText() });
+	await declineTranscriptRepair(page, "Peek Test.md");
 }
 
 async function openNoteWithCaret(page: Page, needle: string, offset: number): Promise<void> {

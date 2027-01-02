@@ -47,7 +47,7 @@ function pdfState(page: Page) {
 	});
 }
 
-async function rectRegionClientTop(page: Page): Promise<number | null> {
+async function rectCenterError(page: Page): Promise<number | null> {
 	return page.evaluate(([x1, y1, x2, y2]) => {
 		const app = (window as any).app;
 		const leaf = app.workspace.getLeavesOfType("pdf")[0];
@@ -55,12 +55,14 @@ async function rectRegionClientTop(page: Page): Promise<number | null> {
 		const pageView = viewer?.getPageView?.(1);
 		const pageEl: HTMLElement | undefined = pageView?.div;
 		const viewport = pageView?.viewport;
-		if (!pageEl || !viewport?.convertToViewportRectangle) return null;
+		const scroller: HTMLElement | undefined = leaf?.view?.containerEl.querySelector(".pdf-viewer-container");
+		if (!pageEl || !scroller || !viewport?.convertToViewportRectangle) return null;
 		const mapped = viewport.convertToViewportRectangle([x1, y1, x2, y2]);
 		const pageRect = pageEl.getBoundingClientRect();
 		const scaleY = viewport.height ? pageRect.height / viewport.height : 1;
-		const regionTopInPage = Math.min(mapped[1], mapped[3]) * scaleY;
-		return pageRect.top + regionTopInPage;
+		const regionCenter = pageRect.top + (mapped[1] + mapped[3]) / 2 * scaleY;
+		const viewportCenter = scroller.getBoundingClientRect().top + scroller.clientTop + scroller.clientHeight / 2;
+		return Math.abs(regionCenter - viewportCenter);
 	}, RECT);
 }
 
@@ -75,10 +77,7 @@ test("HTML++ alone navigates to the PDF rectangle", async () => {
 		const state = await pdfState(page);
 		expect(state.currentPage).toBe(2);
 		expect(state.scrollTop, "HTML++ rectangle navigation moves the viewport").not.toBe(baseline);
-		const containerTop = await page.evaluate(() => document.querySelector<HTMLElement>(".pdf-viewer-container")?.getBoundingClientRect().top ?? 0);
-		const regionTop = await rectRegionClientTop(page);
-		expect(regionTop).not.toBeNull();
-		expect(Math.abs((regionTop as number) - containerTop - 8)).toBeLessThan(40);
+		expect(await rectCenterError(page)).toBeLessThan(8);
 		expect(run.errors).toEqual([]);
 	} finally {
 		await run.close();
@@ -101,10 +100,7 @@ test("stock Obsidian honors page, annotation, selection, offset natively and rec
 		const rectState = await pdfState(page);
 		expect(rectState.currentPage).toBe(2);
 		expect(rectState.scrollTop).not.toBe(baseline);
-		const containerTop = await page.evaluate(() => document.querySelector<HTMLElement>(".pdf-viewer-container")?.getBoundingClientRect().top ?? 0);
-		const regionTop = await rectRegionClientTop(page);
-		expect(regionTop).not.toBeNull();
-		expect(Math.abs((regionTop as number) - containerTop - 8)).toBeLessThan(40);
+		expect(await rectCenterError(page)).toBeLessThan(8);
 
 		await openSubpath(page, "page=2&offset=0,300,1");
 		expect((await pdfState(page)).currentPage).toBe(2);
@@ -175,25 +171,7 @@ test("rect subpath lands inside a pop-out window", async () => {
 		});
 		expect(state.inPopout).toBe(true);
 		expect(state.currentPage).toBe(2);
-		const region = await run.page.evaluate(([x1, y1, x2, y2]) => {
-			const app = (window as any).app;
-			const leaf = app.workspace.getLeavesOfType("pdf")[0];
-			const containerEl: HTMLElement | undefined = leaf?.view?.containerEl;
-			const container = containerEl?.querySelector<HTMLElement>(".pdf-viewer-container") ?? null;
-			const viewer = leaf?.view?.viewer?.child?.pdfViewer?.pdfViewer;
-			const pageView = viewer?.getPageView?.(1);
-			const pageEl: HTMLElement | undefined = pageView?.div;
-			const viewport = pageView?.viewport;
-			if (!container || !pageEl || !viewport?.convertToViewportRectangle) return null;
-			const mapped = viewport.convertToViewportRectangle([x1, y1, x2, y2]);
-			const pageRect = pageEl.getBoundingClientRect();
-			const scaleY = viewport.height ? pageRect.height / viewport.height : 1;
-			const regionTop = pageRect.top + Math.min(mapped[1], mapped[3]) * scaleY;
-			const containerRect = container.getBoundingClientRect();
-			return { regionTop, containerTop: containerRect.top };
-		}, RECT);
-		expect(region).not.toBeNull();
-		expect(Math.abs((region!.regionTop - region!.containerTop) - 8)).toBeLessThan(40);
+		expect(await rectCenterError(run.page)).toBeLessThan(8);
 		const pop = popout as unknown as Page;
 		if (pop && pop !== run.page) await pop.close();
 		expect(run.errors).toEqual([]);

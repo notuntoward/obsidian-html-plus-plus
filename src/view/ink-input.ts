@@ -108,9 +108,20 @@ interface ActiveGesture {
 	barrel?: boolean;
 }
 
+interface PendingSelection {
+	pointerId: number;
+	target: Element;
+	startPoint: InkPointerPoint;
+	startX: number;
+	startY: number;
+}
+
+const SELECT_DRAG_SLOP = 4;
+
 /** Shared pointer, pen, eraser, lasso and touch navigation driver for PDF and HTML ink. */
 export class InkPointerController {
 	private gesture: ActiveGesture | null = null;
+	private pendingSelection: PendingSelection | null = null;
 	private textGesture: { pointerId: number; start: Range } | null = null;
 	private readonly touches = new Map<number, TouchContact>();
 	private lastTouchPoint: { x: number; y: number } | null = null;
@@ -170,6 +181,7 @@ export class InkPointerController {
 	cancel(): void {
 		if (this.textGesture) this.callbacks.ownerDocument.getSelection()?.removeAllRanges();
 		this.textGesture = null;
+		this.pendingSelection = null;
 		this.finishGesture(null, this.gesture, this.gesture?.pointerType === "touch");
 		this.clearTouches();
 	}
@@ -234,6 +246,10 @@ export class InkPointerController {
 
 	private onLostPointerCapture = (event: PointerEvent): void => {
 		if (this.textGesture?.pointerId === event.pointerId) { this.cancel(); return; }
+		if (this.pendingSelection?.pointerId === event.pointerId) {
+			this.pendingSelection = null;
+			return;
+		}
 		const gesture = this.gesture;
 		if (!gesture || gesture.pointerId !== event.pointerId) return;
 		this.finishGesture(null, gesture, gesture.pointerType === "touch");
@@ -273,6 +289,10 @@ export class InkPointerController {
 
 	private onSupervisorPointerUp = (event: PointerEvent): void => {
 		if (this.textGesture?.pointerId === event.pointerId) { this.cancel(); return; }
+		if (this.pendingSelection?.pointerId === event.pointerId) {
+			this.pendingSelection = null;
+			return;
+		}
 		if (!this.gesture) return;
 		if (event.pointerType === "touch") return;
 		this.finishGesture(null);
@@ -280,6 +300,10 @@ export class InkPointerController {
 
 	private onSupervisorPointerCancel = (event: PointerEvent): void => {
 		if (this.textGesture?.pointerId === event.pointerId) { this.cancel(); return; }
+		if (this.pendingSelection?.pointerId === event.pointerId) {
+			this.pendingSelection = null;
+			return;
+		}
 		if (!this.gesture) return;
 		if (this.gesture.pointerId === event.pointerId || event.pointerType !== "touch") this.cancel();
 	};
@@ -368,8 +392,16 @@ export class InkPointerController {
 			if (kind === "select" || kind === "lasso") callbacks.clearSelection?.();
 			return;
 		}
+		// An area-capture drag belongs to the view, even when it starts on a stroke.
+		if (kind === "select" && callbacks.touchRegion?.()) return;
 		if (kind === "select" && !callbacks.canSelectAt(point)) {
 			callbacks.clearSelection?.();
+			if (event.pointerType === "mouse" && !callbacks.textHighlightActive?.()) {
+				const startPoint = { ...point, pressure: pointerPressure(event) };
+				this.pendingSelection = {
+					pointerId: event.pointerId, target, startPoint, startX: event.clientX, startY: event.clientY,
+				};
+			}
 			return;
 		}
 		event.preventDefault();
@@ -377,13 +409,7 @@ export class InkPointerController {
 		const barrel = event.pointerType === "pen" && kind === "lasso" && ((event.buttons & 2) !== 0 || event.button === 2);
 		if (barrel) this.barrelContext = { x: event.clientX, y: event.clientY, at: Date.now() };
 		this.gesture = { pointerType: event.pointerType, pointerId: event.pointerId, kind, target, barrel };
-		try {
-			if (typeof target.setPointerCapture === "function") {
-				target.setPointerCapture(event.pointerId);
-			}
-		} catch {
-			// Synthetic pointers and some pop-outs do not allow capture.
-		}
+		this.capturePointer(target, event.pointerId);
 		const first = { ...point, pressure: pointerPressure(event) };
 		if (kind === "pen") callbacks.strokeStart(first);
 		else if (kind === "eraser") callbacks.eraseStart(first);
@@ -440,6 +466,19 @@ export class InkPointerController {
 					this.scheduleZoomSettle();
 				}
 			}
+			return;
+		}
+		const pending = this.pendingSelection;
+		if (pending?.pointerId === event.pointerId) {
+			if (Math.hypot(event.clientX - pending.startX, event.clientY - pending.startY) < SELECT_DRAG_SLOP) return;
+			const point = callbacks.pointFor(event);
+			this.pendingSelection = null;
+			if (!point) return;
+			event.preventDefault();
+			event.stopPropagation();
+			this.gesture = { pointerType: event.pointerType, pointerId: event.pointerId, kind: "select", target: pending.target };
+			callbacks.selectStart(pending.startPoint);
+			callbacks.selectMove({ ...point, pressure: pointerPressure(event) });
 			return;
 		}
 		this.moveGesture(event);
@@ -531,6 +570,10 @@ export class InkPointerController {
 			}
 			return;
 		}
+		if (this.pendingSelection?.pointerId === event.pointerId) {
+			this.pendingSelection = null;
+			return;
+		}
 		const gesture = this.gesture;
 		if (!gesture || gesture.pointerId !== event.pointerId) return;
 		if (gesture.barrel) this.barrelContext = { x: event.clientX, y: event.clientY, at: Date.now() };
@@ -544,6 +587,10 @@ export class InkPointerController {
 	private onPointerCancel = (event: PointerEvent): void => {
 		if (this.destroyed) return;
 		if (this.textGesture?.pointerId === event.pointerId) { this.cancel(); return; }
+		if (this.pendingSelection?.pointerId === event.pointerId) {
+			this.pendingSelection = null;
+			return;
+		}
 		this.notePen(event);
 		if (event.pointerType === "touch") {
 			if (this.gesture?.pointerId === event.pointerId) {
@@ -581,6 +628,14 @@ export class InkPointerController {
 		else if (gesture.kind === "eraser") callbacks.eraseEnd(last);
 		else if (gesture.kind === "lasso") callbacks.lassoEnd(last);
 		else callbacks.selectEnd(last);
+	}
+
+	private capturePointer(target: Element, pointerId: number): void {
+		try {
+			if (typeof target.setPointerCapture === "function") target.setPointerCapture(pointerId);
+		} catch {
+			// Synthetic pointers and some pop-outs do not allow capture.
+		}
 	}
 
 	private touchDistance(): number {

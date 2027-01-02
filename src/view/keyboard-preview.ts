@@ -52,7 +52,7 @@ function findLink(app: App, view: MarkdownView, kind: LinkKind): { key: string; 
 	const offset = editor.posToOffset(editor.getCursor());
 	const cache = app.metadataCache.getFileCache(file);
 	const covers = (link: { position: { start: { offset: number }; end: { offset: number } } }): boolean =>
-		link.position.start.offset <= offset && offset <= link.position.end.offset;
+		link.position.start.offset <= offset && offset < link.position.end.offset;
 	const consider = (link: { link: string }): { key: string; linktext: string } | null => {
 		const dest = resolveDestination(app, file, link.link);
 		if (!dest || !claimable(kind, dest, link.link)) return null;

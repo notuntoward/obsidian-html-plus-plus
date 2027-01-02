@@ -377,9 +377,15 @@ async function refreshPdfLeaves(app: App, file: TFile, previousDocuments: Readon
 		const view = leaf.view;
 		if (!(view instanceof FileView) || view.file !== file) continue;
 		try {
-			const state = leaf.getViewState();
-			await leaf.openFile(file, state);
+			const doc = view.containerEl.ownerDocument;
+			const focusedHere = view.containerEl.contains(doc.activeElement);
+			// Reload without activating: Obsidian refocuses the PDF of an activated leaf after it loads,
+			// which pulls the caret out of a note being typed while the save refreshes the view.
+			await leaf.openFile(file, { ...leaf.getViewState(), active: false });
 			await waitForCurrentPdfPageRender(leaf, file, previousDocuments);
+			if (focusedHere && doc.activeElement === doc.body) {
+				view.containerEl.querySelector<HTMLElement>(".pdf-viewer-container")?.focus({ preventScroll: true });
+			}
 		} catch (error) {
 			new Notice(`The PDF was saved, but an open view could not refresh: ${String(error)}`, 0);
 		}

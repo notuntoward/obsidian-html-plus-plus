@@ -27,6 +27,12 @@ const VAULT_ID = "a1b2c3d4e5f60718";
 // frame's scripts were blocked, which HTML++ does on purpose (sandboxed iframe).
 // PDF.js's injectLinkAnnotations can race its own page render in Obsidian 1.15.
 const IGNORED_CONSOLE_ERRORS = /ResizeObserver loop|Blocked script execution in 'about:srcdoc'|#injectLinkAnnotations: Error: `render` method must be called before `injectLinkAnnotations`\./;
+// A PDF view torn down while still loading (closed, or rebuilt by PDF++) rejects inside
+// pdf.js itself. Any other frame in the stack means someone else made the call.
+function isPdfTeardown(error: Error): boolean {
+	const frames = (error.stack ?? "").split("\n").filter((line) => line.trim().startsWith("at "));
+	return error.message === "Transport destroyed" && frames.every((line) => line.includes("/lib/pdfjs/"));
+}
 
 export interface PinnedRelease {
 	repo: string;
@@ -186,9 +192,13 @@ function reportFileChanges(root: string, before: Map<string, string>): void {
 
 // Copies a pinned official GitHub release into a temp folder, so the disposable
 // vault never loads whatever branch the sibling checkout happens to be on.
+// A tagged release does not change, so it is downloaded once and reused: fetching
+// on every launch was slow and failed on GitHub rate limits and DNS hiccups.
 async function preparePinnedRelease(manifestUrl: PinnedRelease, version: string): Promise<PinnedRelease> {
 	const match = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/releases\/download\/([^/]+)\/(.+)$/.exec(manifestUrl.repo);
 	if (!match) throw new Error(`Pinned release must be a GitHub release download URL: ${manifestUrl.repo}`);
+	const cached = path.join(os.tmpdir(), `hpp-release-cache-${match[1]}-${match[2]}-${match[3]}`);
+	if (fs.existsSync(path.join(cached, "PINNED-RELEASE.txt"))) return { repo: cached, version };
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "hpp-release-"));
 	assertInsideTemp(root);
 	let asset = "";
@@ -214,7 +224,14 @@ async function preparePinnedRelease(manifestUrl: PinnedRelease, version: string)
 		fs.writeFileSync(path.join(root, name), Buffer.from(await response.arrayBuffer()));
 	}
 	fs.writeFileSync(path.join(root, "PINNED-RELEASE.txt"), `${match[1]}/${match[2]} ${match[3]}\n`);
-	return { repo: root, version };
+	try {
+		// Renaming is atomic, so parallel workers never see a half-downloaded release.
+		fs.renameSync(root, cached);
+	} catch (error) {
+		if (!fs.existsSync(path.join(cached, "PINNED-RELEASE.txt"))) throw error;
+		removeTemp(root);
+	}
+	return { repo: cached, version };
 }
 
 async function freePort(): Promise<number> {
@@ -238,7 +255,7 @@ async function waitFor<T>(what: string, probe: () => Promise<T | null | undefine
 		} catch (error) {
 			last = error;
 		}
-		await new Promise((r) => setTimeout(r, 250));
+		await new Promise((r) => setTimeout(r, 50));
 	}
 	throw new Error(`Timed out waiting for ${what}${last ? `: ${String(last)}` : ""}`);
 }
@@ -260,16 +277,47 @@ function removeTemp(dir: string): void {
 	}
 }
 
+// The real system clipboard is unusable from the hidden test desktop, and is shared
+// between instances and with the user, so every window of a test instance gets an
+// in-memory one.
+function installMemoryClipboard(): void {
+	const main = window as any;
+	const store = { text: "", items: [] as ClipboardItem[] };
+	const patch = (win: any): void => {
+		Object.defineProperties(win.navigator.clipboard, {
+			readText: { configurable: true, writable: true, value: async () => store.text },
+			writeText: { configurable: true, writable: true, value: async (text: string) => { store.text = String(text); store.items = []; } },
+			read: { configurable: true, writable: true, value: async () => store.items },
+			write: { configurable: true, writable: true, value: async (items: ClipboardItem[]) => { store.items = items; store.text = ""; } },
+		});
+	};
+	patch(main);
+	main.app.workspace.on("window-open", (_: unknown, win: unknown) => patch(win));
+	Object.assign(main.require("electron").clipboard, {
+		readText: () => store.text,
+		writeText: (text: string) => { store.text = String(text); store.items = []; },
+	});
+}
+
 // Obsidian ignores off-screen saved bounds and the hidden-window start flag, so on
 // Windows the instance runs on a private desktop that is never switched to.
+// Compiled once per source version and shared by all launches and workers.
 function compileHiddenDesktopLauncher(root: string): string {
+	const source = path.join(__dirname, "hidden-desktop.cs");
+	const cached = path.join(os.tmpdir(), `hpp-hidden-desktop-${fileHash(source)?.slice(0, 16)}.exe`);
+	if (fs.existsSync(cached)) return cached;
 	const csc = path.join(process.env.WINDIR ?? "C:\\Windows", "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
 	const exe = path.join(root, "hidden-desktop.exe");
-	const result = spawnSync(csc, ["/nologo", "/target:exe", `/out:${exe}`, path.join(__dirname, "hidden-desktop.cs")], { encoding: "utf8", windowsHide: true });
+	const result = spawnSync(csc, ["/nologo", "/target:exe", `/out:${exe}`, source], { encoding: "utf8", windowsHide: true });
 	if (result.status !== 0 || !fs.existsSync(exe)) {
 		throw new Error(`Could not compile the hidden-desktop launcher with ${csc}: ${result.error?.message ?? result.stdout}. Set HPP_OBSIDIAN_SHOW=1 to run with a visible window.`);
 	}
-	return exe;
+	try {
+		fs.renameSync(exe, cached);
+		return cached;
+	} catch {
+		return exe;
+	}
 }
 
 export async function launchObsidian(options: { incrementalSearchRepo?: string; perplexitySaverRepo?: string; emacsTextEditorRepo?: string; steadyLinksRepo?: string; steadyLinksSettings?: Record<string, unknown>; watchwordRepo?: string; pdfPlus?: PdfPlusOptions; finePointer?: boolean } = {}): Promise<ObsidianRun> {
@@ -315,7 +363,7 @@ export async function launchObsidian(options: { incrementalSearchRepo?: string; 
 		const pluginDir = path.join(vault, ".obsidian", "plugins", PDF_PLUS_PLUGIN_ID);
 		fs.mkdirSync(pluginDir);
 		linkPluginFiles(pluginDir, releases.pdfPlusRelease.repo, undefined, ["main.js", "manifest.json", "styles.css"]);
-		fs.writeFileSync(path.join(pluginDir, "data.json"), JSON.stringify({ hoverPDFLinkToOpen: options.pdfPlus!.hoverPDFLinkToOpen }));
+		fs.writeFileSync(path.join(pluginDir, "data.json"), JSON.stringify({ hoverPDFLinkToOpen: options.pdfPlus!.hoverPDFLinkToOpen, autoCheckForUpdates: false }));
 	}
 	const saverPort = options.perplexitySaverRepo ? await freePort() : undefined;
 	if (options.perplexitySaverRepo && saverPort !== undefined) {
@@ -381,17 +429,25 @@ export async function launchObsidian(options: { incrementalSearchRepo?: string; 
 			}
 			return null;
 		});
-		page.on("pageerror", (error) => errors.push(String(error)));
+		// Fail the stalled step by name instead of exhausting the test timeout.
+		page.context().setDefaultTimeout(20_000);
+		page.on("pageerror", (error) => {
+			if (!isPdfTeardown(error)) errors.push(String(error));
+		});
 		page.on("console", (message) => {
 			if (message.type() === "error" && !IGNORED_CONSOLE_ERRORS.test(message.text())) errors.push(message.text());
 		});
 		const openedVault = await page.evaluate(() => (window as any).app.vault.adapter.basePath as string);
 		if (fs.realpathSync(openedVault) !== fs.realpathSync(vault)) throw new Error(`Test Obsidian opened ${openedVault}, not the temporary vault.`);
 		await waitFor("workspace layout", () => page.evaluate(() => (window as any).app.workspace.layoutReady as boolean));
+		await page.evaluate(installMemoryClipboard);
 		const trustPrompt = page.getByRole("button", { name: "Trust author and enable plugins", exact: true });
 		await trustPrompt.waitFor({ state: "visible", timeout: 15_000 });
 		await trustPrompt.click();
 		await trustPrompt.waitFor({ state: "hidden" });
+		// Trusting opens Settings (its own window on Obsidian 1.16), which would keep receiving hotkeys.
+		await page.evaluate(() => (window as any).app.setting.close());
+		await waitFor("main window focus", () => page.evaluate(() => (window as any).activeWindow === window), 15_000);
 		await page.evaluate(async (id) => {
 			const plugins = (window as any).app.plugins;
 			await plugins.setEnable(true);

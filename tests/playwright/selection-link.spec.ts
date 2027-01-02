@@ -604,9 +604,9 @@ test("a linked highlight outline remains visible when backlinks resolve later", 
 		window.htmlSelectionTest.setBacklink(false);
 		window.htmlSelectionTest.navigate("#hl=1");
 	});
-	await expect(frame.locator("[data-hpp-highlight-flash] rect")).toHaveCount(1);
+	await expect(frame.locator(".commons-link-flash path.commons-target-outline")).toHaveCount(1);
 	await page.evaluate(() => window.htmlSelectionTest.setBacklink(true));
-	await expect(frame.locator("[data-hpp-highlight-flash] rect")).toHaveCount(1);
+	await expect(frame.locator(".commons-link-flash path.commons-target-outline")).toHaveCount(1);
 	const during = await frame.locator("html").screenshot();
 	expect(during.equals(before), "The flash must remain visible over a late backlink highlight").toBe(false);
 	await expect.poll(async () => (await frame.locator("html").screenshot()).equals(before), { timeout: 3000 }).toBe(true);
@@ -633,12 +633,19 @@ test("a quote link remains visibly flashing when its distant target is centered"
 		const doc = frame.contentDocument!;
 		const target = doc.querySelector("p")!;
 		const win = doc.defaultView!;
-		const isFlashing = () => {
-			let found = false;
-			win.CSS.highlights.forEach((_highlight, name) => {
-				if (name === "hpp-flash-blue") found = true;
-			});
-			return found;
+		const flashState = () => {
+			const flash = doc.querySelector<SVGSVGElement>(".commons-link-flash");
+			const path = flash?.querySelector("path.commons-target-outline");
+			if (!flash || !path) return null;
+			const outline = path.getBoundingClientRect();
+			const rect = target.getBoundingClientRect();
+			const range = doc.createRange();
+			range.selectNodeContents(target);
+			const text = range.getBoundingClientRect();
+			return {
+				enclosed: outline.left <= text.left + 1 && outline.right >= text.right - 1 && outline.top <= rect.top + 1 && outline.bottom >= rect.bottom - 1,
+				opacity: Number(win.getComputedStyle(flash).opacity),
+			};
 		};
 		win.scrollTo({ top: 0, behavior: "instant" });
 		window.htmlSelectionTest.navigate("#q=persistent%20target&p=&s=&color=blue");
@@ -646,18 +653,16 @@ test("a quote link remains visibly flashing when its distant target is centered"
 		while (performance.now() - start < 2000) {
 			const rect = target.getBoundingClientRect();
 			if (Math.abs((rect.top + rect.bottom) / 2 - win.innerHeight / 2) < 12) {
-				for (let waited = 0; waited < 300 && !isFlashing(); waited += 10) {
+				for (let waited = 0; waited < 300 && !flashState(); waited += 10) {
 					await new Promise((resolve) => setTimeout(resolve, 10));
 				}
-				const registered = isFlashing();
-				const color = win.getComputedStyle(target, "::highlight(hpp-flash-blue)").backgroundColor;
-				return { registered, alpha: Number(/(?:\/|,) ([\d.]+)\)$/.exec(color)?.[1] ?? 0) };
+				return flashState() ?? { enclosed: false, opacity: 0 };
 			}
 			await new Promise((resolve) => setTimeout(resolve, 10));
 		}
-		return { registered: false, alpha: 0 };
+		return { enclosed: false, opacity: 0 };
 	});
-	expect(result.registered).toBe(true);
-	expect(result.alpha, "The target must still be visibly flashing after scrolling finishes").toBeGreaterThan(0.3);
+	expect(result.enclosed, "The shared arrival flash encloses the centered quote").toBe(true);
+	expect(result.opacity, "The target must still be visibly flashing after scrolling finishes").toBeGreaterThan(0.9);
 	expect((await target.screenshot()).equals(before), "The flash must change the rendered quote").toBe(false);
 });

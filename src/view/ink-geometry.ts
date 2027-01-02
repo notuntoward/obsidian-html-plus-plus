@@ -80,7 +80,7 @@ export function drawInkSelection(
 		...stroke, lines: stroke.lines.map((line) => line.map((point) => ({ ...point, ...toClient(point) }))),
 	})));
 	// Boxes narrower than the outline's 5px edge snapping would vanish from it.
-	const options = { pad: 3 };
+	const options = { pad: 3, fillHoles: true };
 	const boxes = coverInkBoxes(annotations, options);
 	if (!boxes.length) return false;
 	drawSelectedHighlightRegion(doc, [], accent, { path: inkGroupOutlinePath(annotations, options), bounds: boxes.reduce(unionBox) });

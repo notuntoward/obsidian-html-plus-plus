@@ -221,24 +221,45 @@ for (const pdfPlus of [false, true]) {
 				if (i === 0) {
 					expect(await popup.isVisible(), "PDF and HTML shared toolbar visibility after zoom").toBe(htmlActionsRemainVisible);
 					await expect(pdfRegion, "selected PDF outline remains visible after zoom like HTML").toBeVisible();
-					expect(await selectedOutlinePaints(page, pdfRegion), "PDF outline still paints after zoom").toBe(true);
+					// The zoom re-render can replace the region between measurement and screenshot, so retry the whole probe.
+					await expect(async () => {
+						expect(await selectedOutlinePaints(page, pdfRegion), "PDF outline still paints after zoom").toBe(true);
+					}).toPass({ timeout: 5000 });
 				}
 			}
 			if (await popup.isVisible()) await page.keyboard.press("Escape");
 			const section = page.locator("section.highlightAnnotation[data-annotation-id]");
 			await section.scrollIntoViewIfNeeded();
 			await expect(page.locator('.pdf-viewer-container .page[data-page-number="1"]')).not.toHaveClass(/loading/, { timeout: 15000 });
-			const zoomed = await section.boundingBox();
+			// pdf.js redraws the annotation layer some time after zooming; click only once the same section
+			// node has held its position and is what the pointer would actually hit.
+			const settled: { box?: NonNullable<Awaited<ReturnType<typeof section.boundingBox>>> } = {};
+			await expect.poll(async () => {
+				const before = await section.boundingBox();
+				if (!before) return false;
+				await section.evaluate((el) => el.setAttribute("data-settled", ""));
+				await page.waitForTimeout(500);
+				const after = await section.boundingBox();
+				if (JSON.stringify(after) !== JSON.stringify(before) || !await section.evaluate((el) => {
+					const rect = el.getBoundingClientRect();
+					const hit = el.ownerDocument.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+					return el.hasAttribute("data-settled") && el.contains(hit);
+				})) return false;
+				settled.box = before;
+				return true;
+			}, { message: "PDF annotation settles after zoom", timeout: 15000 }).toBe(true);
+			const zoomed = settled.box;
 			if (!zoomed) throw new Error("PDF annotation is not visible after zoom");
 			await page.mouse.click(zoomed.x + zoomed.width / 2, zoomed.y + zoomed.height / 2);
 			await expect(popup, "zoomed PDF must use the HTML highlight toolbar").toBeVisible();
 			expect(await popup.locator("button").evaluateAll((buttons) =>
 				buttons.map((button) => ({ label: button.getAttribute("aria-label"), pressed: button.getAttribute("aria-pressed") })))).toEqual(controls);
 			await expect(pdfRegion).toBeVisible();
-			expect(await pdfRegion.evaluate((el) => {
+			// Zoom re-renders the page layer; a node detached mid-read reports empty styles, so re-query until current.
+			await expect.poll(() => pdfRegion.evaluate((el) => {
 				const css = getComputedStyle(el);
 				return { border: css.borderTopColor, background: css.backgroundColor, width: css.borderTopWidth, style: css.borderTopStyle };
-			}), "zoomed PDF outline must match HTML").toEqual(htmlStyle);
+			}), { message: "zoomed PDF outline must match HTML" }).toEqual(htmlStyle);
 			await expect(page.locator(".pdf-viewer-container .popupWrapper:visible")).toHaveCount(0);
 		} finally {
 			await run.close();

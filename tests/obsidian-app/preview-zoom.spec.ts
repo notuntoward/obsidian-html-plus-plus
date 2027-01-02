@@ -227,8 +227,10 @@ test("readable HTML preview centers a far highlight even when no zoom is needed"
 	try {
 		await page.evaluate(async () => {
 			const app = (window as any).app;
+			document.body.style.setProperty("--font-text", "Arial");
+			document.body.style.setProperty("--font-text-size", "16px");
 			const paragraphs = Array.from({ length: 80 }, (_, i) => `<p>Filler paragraph ${i + 1} keeps the linked highlight well below the preview's first screen.</p>`).join("");
-			const html = `<!doctype html><html><head><title>Far target</title><style>body{font-family:serif;font-size:16px;margin:0;padding:12px}</style></head><body><h1>Far target article</h1>${paragraphs}<p>Before the target. <mark class="single-file-highlight single-file-highlight-pink" data-singlefile-highlight-id="far12345">TARGET PHRASE FAR DOWN THE PAGE</mark> After the target.</p><p>Another highlight: <mark class="single-file-highlight single-file-highlight-yellow" data-singlefile-highlight-id="other123">OTHER HIGHLIGHT</mark>.</p></body></html>`;
+			const html = `<!doctype html><html><head><title>Far target</title><style>body{font-family:Arial;font-size:16px;margin:0;padding:12px}</style></head><body><h1>Far target article</h1>${paragraphs}<p>Before the target. <mark class="single-file-highlight single-file-highlight-pink" data-singlefile-highlight-id="far12345">TARGET PHRASE FAR DOWN THE PAGE</mark> After the target.</p><p>Another highlight: <mark class="single-file-highlight single-file-highlight-yellow" data-singlefile-highlight-id="other123">OTHER HIGHLIGHT</mark>.</p></body></html>`;
 			await app.vault.create("Far.html", html);
 			const note = `# far
 

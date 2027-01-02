@@ -15,6 +15,15 @@ After editing any source file under `src/`:
 
 - Iterate with `npm run test:changed` and `npm run test:browser:changed`; run the full suites once at the end.
 - Accepted UI is guarded by committed Playwright screenshot baselines in `tests/playwright/__screenshots__/`. A layout or theme change fails the comparison; inspect the diff in `test-results/`, and after the user re-accepts the new look, refresh with `npm run test:browser:update`.
+- PDF changes and bug fixes must pass an automated parity test against the
+  equivalent HTML control or behavior. Drive the same user action in both
+  views and compare the actual rendered or persisted result. For regressions,
+  prove that the comparison fails on the old implementation before fixing it.
+  For previews, cover the default owner and the shared owner when Steady Links
+  is enabled, using verified copies of both runtime bundles. A passing HTML++
+  build alone does not verify a preview owned by Steady Links. If there is no
+  HTML equivalent, document why and test the PDF-specific outcome directly.
+
 - Stock SingleFile compatibility is guarded by real stock-saved fixtures in `tests/fixtures/stock-singlefile/`. Repeat the live Chrome/SingleFile/Zotero round trip only when stock SingleFile changes its format, then replace those fixtures.
 - Every bug found in a live check gets a unit or browser regression test. Do not repeat a live check already accepted in an earlier phase unless code it covers can't be tested headlessly and has changed.
 
@@ -130,6 +139,16 @@ then make the observed condition a focused regression. Verify its expected
 pre-fix failure and assert the required persisted/visual/integration result,
 not just a marker, status message or the existence of output. Preparation
 errors and skipped visual checks are not successful capture or acceptance.
+
+Before editing a regression, trace the user's trigger to the existing owner.
+Check the platform API, shared helpers, relevant consumers, tests and recent
+history; record the implementation being reused or why it cannot be reused.
+For each reported behavior, record the test, known-bad revision, exact
+expected pre-fix failure, and post-fix result. A failure elsewhere, a timeout
+during setup, or a passing test that drives a different action does not count.
+Do not weaken expectations or update snapshots to get green. If a fixture
+conflicts with an intentional contract, cite the evidence and keep coverage
+for both behaviors. Report skipped, flaky, failed and unrun cases separately.
 
 Iterate with targeted checks and fast bundling; run required final gates once
 for the last affected inputs. When tests cannot prove the real outcome, request

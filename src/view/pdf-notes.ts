@@ -588,7 +588,9 @@ export class PdfNotesController {
 			this.layout();
 			return;
 		} else {
-			note.pin?.focus({ preventScroll: true });
+			// HTML's note lives in the page frame, so focus returning to its pin shows no keyboard ring or
+			// anchor outline. PDF shares one document and must ask for the same.
+			note.pin?.focus({ preventScroll: true, focusVisible: false } as FocusOptions);
 		}
 		if (persist && !open && storedOpen && !note.pending && this.host.editable()) void this.enqueue(note, { kind: "note-update", id: note.id, update: { open, popupRect: note.popupRect } }, true);
 	}

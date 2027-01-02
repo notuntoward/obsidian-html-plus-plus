@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { launchObsidian, PLUGIN_ID } from "./harness";
 import { buildSyntheticPdf } from "./fixtures/build-synthetic-pdf";
+import { activateAnnotationTool } from "./toolbar-actions";
 
 async function expectBothViewsRefresh(secondPane: "split" | "tab"): Promise<void> {
 	const run = await launchObsidian();
@@ -25,9 +26,17 @@ async function expectBothViewsRefresh(secondPane: "split" | "tab"): Promise<void
 		const second = run.page.locator('[data-synthetic-pdf-view="second"]');
 		if (secondPane === "tab") await expect(second).toBeHidden();
 		else await expect(second).toBeVisible();
+		// A PDF view focuses itself once its first page loads; activate the first view only after that.
+		await expect(first.locator(".page .textLayer").first()).toBeAttached();
+		if (secondPane === "split") await expect(second.locator(".page .textLayer").first()).toBeAttached();
+		await run.page.evaluate(() => {
+			const app = (window as any).app;
+			app.workspace.setActiveLeaf(Reflect.get(window, "pdfMultiviewLeaves").first, { focus: true });
+		});
 		const toolbar = first.locator(".hpp-pdf-toolbar");
 		await expect(toolbar).toBeVisible();
-		await toolbar.locator('[data-action="pdf-note"]').click();
+		// Split panes are narrow enough for the compact toolbar to move Note and Undo into More.
+		await activateAnnotationTool(run.page, "pdf-note", "Add PDF note");
 		await run.page.keyboard.press("Enter");
 		const input = first.getByRole("textbox", { name: "PDF note" });
 		await expect(input).toBeVisible();
@@ -57,13 +66,13 @@ async function expectBothViewsRefresh(secondPane: "split" | "tab"): Promise<void
 		await expect(second.locator(".hpp-pdf-note-margin .hpp-note-pin")).toBeVisible();
 		await expect.poll(contents, { timeout: 15000 }).toEqual({ first: "Both views refresh", second: "Both views refresh" });
 		if (secondPane === "tab") await show("first");
-		await toolbar.getByRole("button", { name: "Undo PDF edit" }).click();
+		await activateAnnotationTool(run.page, "[aria-label=\"Undo PDF edit\"]", "Undo");
 		await expect(run.page.getByText("PDF edit undone.", { exact: true })).toBeVisible({ timeout: 6000 });
 		if (secondPane === "tab") await show("second");
 		await expect.poll(contents, { timeout: 15000 }).toEqual({ first: "", second: "" });
 		if (secondPane === "tab") await show("first");
 		await expect(toolbar.getByRole("button", { name: "Undo PDF edit" })).toBeEnabled({ timeout: 15000 });
-		await toolbar.getByRole("button", { name: "Undo PDF edit" }).click();
+		await activateAnnotationTool(run.page, "[aria-label=\"Undo PDF edit\"]", "Undo");
 		await expect.poll(async () => (await contents()).first, { timeout: 15000 }).toBe(null);
 		if (secondPane === "tab") await show("second");
 		await expect.poll(contents, { timeout: 15000 }).toEqual({ first: null, second: null });

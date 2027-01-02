@@ -115,10 +115,12 @@ test("PDF: Ctrl-hold on a focused linked highlight peeks its Markdown source", a
 		await page.locator('.markdown-reading-view a.internal-link[data-href^="sample.pdf#page=2"]').click();
 		const highlight = page.locator('.workspace-leaf.mod-active .pdf-viewer-container .page[data-page-number="2"] .commons-pdf-backlink-highlight').first();
 		await expect(highlight).toHaveCount(1, { timeout: 15000 });
-		await highlight.scrollIntoViewIfNeeded();
-		await highlight.focus();
-		await expect.poll(() => page.evaluate(() =>
-			document.activeElement?.classList.contains("commons-pdf-backlink-highlight") ?? false)).toBe(true);
+		// PDF.js can redraw the highlight while the page settles, detaching the element just found.
+		await expect(async () => {
+			await highlight.scrollIntoViewIfNeeded({ timeout: 1000 });
+			await highlight.focus({ timeout: 1000 });
+			expect(await page.evaluate(() => document.activeElement?.classList.contains("commons-pdf-backlink-highlight") ?? false)).toBe(true);
+		}).toPass({ timeout: 15000 });
 		await page.keyboard.down("Control");
 		try {
 			await pinAndDismiss(page, "Saved backlink.md");

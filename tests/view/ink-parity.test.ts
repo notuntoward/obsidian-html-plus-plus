@@ -423,7 +423,7 @@ describe("HTML ink session", () => {
 				saves.push(records.map((record) => ({ stroke: record.stroke, anchor: record.anchor })));
 				return true;
 			},
-			copyLink: async (ids) => { copiedLinks.push(ids); },
+			copyLink: async (ids) => { copiedLinks.push(ids); return true; },
 			onToolState: (state: InkToolbarState) => states.push(`${state.tool}:${state.color}`),
 			onHistoryChange: () => {},
 		});
@@ -534,7 +534,7 @@ describe("PDF ink session", () => {
 				}
 				return { ids };
 			},
-			copyLink: async () => {},
+			copyLink: async () => true,
 			onToolState: () => {},
 			onHistoryChange: () => {},
 		});
@@ -624,7 +624,7 @@ describe("PDF ink session", () => {
 				saves.push({ ops, options });
 				return { ids: {} };
 			},
-			copyLink: async () => {},
+			copyLink: async () => true,
 			onToolState: () => {},
 			onHistoryChange: () => {},
 		});
@@ -663,7 +663,7 @@ describe("shared configurable ink presets", () => {
 			readStoredInk: async () => [],
 			readDocumentBytes: async () => new Uint8Array(),
 			save: async () => null,
-			copyLink: async () => {},
+			copyLink: async () => true,
 			onToolState: () => {},
 			onHistoryChange: () => {},
 		});
@@ -718,7 +718,7 @@ describe("shared configurable ink presets", () => {
 				readStoredInk: async () => [],
 				readDocumentBytes: async () => new Uint8Array(),
 				save: async () => null,
-				copyLink: async () => {},
+				copyLink: async () => true,
 				onToolState: (state: InkToolbarState) => controls.update(state),
 				onHistoryChange: () => {},
 			};
@@ -888,7 +888,7 @@ describe("PDF marker blend rendering", () => {
 				for (const op of ops) if (op.kind === "add") for (const stroke of op.strokes) ids[stroke.key] = `${Object.keys(ids).length + 1}R`;
 				return { ids };
 			},
-			copyLink: async () => {},
+			copyLink: async () => true,
 			onToolState: () => {},
 			onHistoryChange: () => {},
 		});

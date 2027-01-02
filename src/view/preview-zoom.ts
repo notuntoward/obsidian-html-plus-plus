@@ -4,17 +4,23 @@ import { elementsXHeightRatio, perceivedFontPx } from "commons/keyboard-peek";
 import {
 	computePreviewScale,
 	PREVIEW_CONTEXT_HIGHLIGHT_STRENGTH,
+	PREVIEW_MAX_SCALE,
+	PREVIEW_MIN_SCALE,
 	markPreviewHighlights,
 	createPreviewFocus,
 	previewLineOf,
 	type PreviewFocus,
 	type PreviewLine,
 } from "commons/preview-focus";
-import { applySnapshotZoomLayout, clampSnapshotZoom, snapshotLayout, type SnapshotZoomLayout } from "./snapshot-zoom";
+import { applySnapshotZoomLayout, snapshotLayout, type SnapshotZoomLayout } from "./snapshot-zoom";
 
 const TARGET_CLASS = "commons-preview-target-highlight";
 const SPOTLIGHT_ATTRIBUTE = "data-commons-spotlight";
 const STYLE_ATTRIBUTE = "data-commons-preview-target-styles";
+
+function clampPreviewZoom(percent: number): number {
+	return Math.min(PREVIEW_MAX_SCALE * 100, Math.max(PREVIEW_MIN_SCALE * 100, Math.round(percent)));
+}
 
 function installShadowStyles(doc: Document): void {
 	const style = doc.createElement("style");
@@ -48,6 +54,55 @@ html[${SPOTLIGHT_ATTRIBUTE}] .single-file-highlight:not(.${TARGET_CLASS}) {
 }
 `;
 	(doc.head ?? doc.documentElement).appendChild(style);
+}
+
+function toRect(box: { left: number; top: number; right: number; bottom: number; width: number; height: number }): DOMRect {
+	return {
+		...box,
+		x: box.left,
+		y: box.top,
+		toJSON: () => ({}),
+	};
+}
+
+/**
+ * Client line boxes for a snapshot target: the merged fragments of its
+ * elements when given, otherwise the text lines of `range`, omitting
+ * full-width block lines.
+ */
+export function snapshotTargetLines(doc: Document, range: Range | null, elements?: readonly Element[]): PreviewLine[] {
+	if (elements?.length) {
+		const boxes = elements.flatMap((element) => Array.from(element.getClientRects(), previewLineOf));
+		return mergeLineBoxes(boxes.filter((box) => box.right - box.left > 1 && box.bottom - box.top > 1))
+			.sort((a, b) => a.top - b.top || a.left - b.left);
+	}
+	if (!range) return [];
+	return matchLineRects(range, { clipToViewport: false })
+		.filter((line) => line.right - line.left > 1 && line.bottom - line.top > 1)
+		.map((line) => previewLineOf(line))
+		.filter((line) => !(line.bottom - line.top > 0 && line.right - line.left >= (doc.documentElement.clientWidth || 1) - 4));
+}
+
+/**
+ * Paint a focus outline over line boxes in a snapshot document whose root
+ * carries the HTML++ CSS zoom. A zoomed root reports a document-sized rect,
+ * so the drawing is anchored to the body at the first line, then nudged once
+ * if the host's positioning still places it off the measured line.
+ */
+export function paintSnapshotFocus(focus: PreviewFocus, doc: Document, boxes: readonly PreviewLine[], percent: number): void {
+	if (!boxes.length) return;
+	const body = doc.body ?? doc.documentElement;
+	const bodyRect = body.getBoundingClientRect();
+	const wanted = Math.min(...boxes.map((line) => line.top));
+	const reference = { left: bodyRect.left, top: wanted, right: bodyRect.left + 1, bottom: wanted + 1, width: 1, height: 1 };
+	focus.paint(boxes, { coordinateScale: percent / 100, target: body, targetRect: toRect(reference) });
+	const path = focus.element?.querySelector("path")?.getBoundingClientRect();
+	if (path && Math.abs(path.top - wanted) > 0.5) {
+		const nudge = wanted - path.top;
+		reference.top = wanted + nudge;
+		reference.bottom = wanted + nudge + 1;
+		focus.paint(boxes, { coordinateScale: percent / 100, target: body, targetRect: toRect(reference) });
+	}
 }
 
 export interface HtmlPreviewController {
@@ -121,10 +176,9 @@ export function createHtmlPreviewController(
 	let frame = 0;
 
 	/** Target lines in layout coordinates (divided by the applied zoom). */
-	const lines = (): PreviewLine[] => matchLineRects(range, { clipToViewport: false })
-		.filter((line) => line.right - line.left > 1 && line.bottom - line.top > 1)
-		.map((line) => previewLineOf(line));
-
+	function targetLines(): PreviewLine[] {
+		return snapshotTargetLines(doc, range, options.highlightElements?.length ? options.highlightElements : options.targetElements);
+	}
 	function applySpotlight(): void {
 		const docEl = doc.documentElement;
 		const highlights = Array.from(doc.querySelectorAll<HTMLElement>(".single-file-highlight"));
@@ -151,45 +205,11 @@ export function createHtmlPreviewController(
 	 * note hosts that wrap the keyword text in this file: those hosts measure
 	 * as a full-width, empty block above the text and would skew the outline.
 	 */
-	function targetLines(): PreviewLine[] {
-		if (options.highlightElements?.length) {
-			const boxes = options.highlightElements.flatMap((element) => Array.from(element.getClientRects(), previewLineOf));
-			return mergeLineBoxes(boxes.filter((box) => box.right - box.left > 1 && box.bottom - box.top > 1))
-				.sort((a, b) => a.top - b.top || a.left - b.left);
-		}
-		if (options.targetElements?.length) {
-			const boxes = options.targetElements.flatMap((element) => Array.from(element.getClientRects(), previewLineOf));
-			return mergeLineBoxes(boxes.filter((box) => box.right - box.left > 1 && box.bottom - box.top > 1))
-				.sort((a, b) => a.top - b.top || a.left - b.left);
-		}
-		return lines().filter((line) => !(line.bottom - line.top > 0 && line.right - line.left >= (doc.documentElement.clientWidth || 1) - 4));
-	}
-
 	function paintFocus(): void {
 		const boxes = targetLines();
 		if (!boxes.length) return;
-		const body = doc.body ?? doc.documentElement;
-		const bodyRect = body.getBoundingClientRect();
-		const wanted = Math.min(...boxes.map((line) => line.top));
-		const reference = { left: bodyRect.left, top: wanted, right: bodyRect.left + 1, bottom: wanted + 1, width: 1, height: 1 };
 		focus ??= createPreviewFocus(doc.documentElement);
-		focus.paint(boxes, { coordinateScale: percent / 100, target: body, targetRect: toRect(reference) });
-		const path = focus.element?.querySelector("path")?.getBoundingClientRect();
-		if (path && Math.abs(path.top - wanted) > 0.5) {
-			const nudge = wanted - path.top;
-			reference.top = wanted + nudge;
-			reference.bottom = wanted + nudge + 1;
-			focus.paint(boxes, { coordinateScale: percent / 100, target: body, targetRect: toRect(reference) });
-		}
-	}
-
-	function toRect(box: { left: number; top: number; right: number; bottom: number; width: number; height: number }): DOMRect {
-		return {
-			...box,
-			x: box.left,
-			y: box.top,
-			toJSON: () => ({}),
-		};
+		paintSnapshotFocus(focus, doc, boxes, percent);
 	}
 
 	/**
@@ -230,7 +250,7 @@ export function createHtmlPreviewController(
 	}
 
 	function apply(next: number, recenter: boolean, forceCenter = false): void {
-		percent = clampSnapshotZoom(next);
+		percent = clampPreviewZoom(next);
 		applySnapshotZoomLayout(doc, percent, layout);
 		const win = doc.defaultView;
 		const scale = percent / 100;
@@ -250,15 +270,15 @@ export function createHtmlPreviewController(
 		const factor = computePreviewScale(
 			{ lines: targetLines(), fontPx: font },
 			{ minReadablePx: options.minReadablePx, viewportWidth: viewportWidth(),
-				minimumFactor: font > options.minReadablePx * 1.35 ? 0.75 : 1 },
+				minimumFactor: 0, maxGrow: PREVIEW_MAX_SCALE * 100 / current },
 		);
 		if (Math.abs(factor - 1) <= 0.02) {
 			basePercent = current;
 			render(true);
 			return;
 		}
-		basePercent = clampSnapshotZoom(current * factor);
-		apply(basePercent, true);
+		basePercent = clampPreviewZoom(current * factor);
+		apply(basePercent, true, true);
 	}
 
 	function measureContentOffset(): void {
@@ -282,7 +302,7 @@ export function createHtmlPreviewController(
 				? basePercent
 				: percent * (action === "in" ? 1.15 : 1 / 1.15);
 			apply(next, true, true);
-			return { percent: Math.round(clampSnapshotZoom(next)) };
+			return { percent };
 		},
 		destroy() {
 			if (destroyed) return;

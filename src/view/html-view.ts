@@ -31,6 +31,8 @@ import { createOutlineActiveTracker, createOutlinePanel, createOutlineSidebarCon
 import { registerKeyboardPeekWindow } from "commons/keyboard-peek";
 import { createTextQuoteSelector, resolveTextQuoteSelector } from "commons/text-anchor";
 import { ownerWindow, readClipboardIn, setTimeoutIn, writeClipboardIn, writeClipboardItemsIn } from "commons/windows";
+import { createPreviewFocus, flashPreviewFocus, LINK_FLASH_DURATION, previewLineOf, type PreviewLine } from "commons/preview-focus";
+import { paintSnapshotFocus, snapshotTargetLines } from "./preview-zoom";
 import { focusLeafAndWindow, isLeafAttached } from "commons/workspace";
 import { extractInfobarData } from "single-file-core/core/infobar.js";
 import { dismissAnnotationOrphan, reconcileAnnotationSelectors, type AnnotationSelectorRecord } from "./annotation-selector-recovery";
@@ -381,6 +383,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 	private dismissSnapshotMenu: (() => void) | null = null;
 	private cancelSelectionTimer: (() => void) | null = null;
 	private cancelFlashTimer: (() => void) | null = null;
+	private cancelArrivalFlash: (() => void) | null = null;
 	private cancelPendingFlash: (() => void) | null = null;
 	private flashAnimation: Animation | null = null;
 	private linkedHighlightMarkers: FindMarkers | null = null;
@@ -700,11 +703,15 @@ export class HtmlPlusPlusView extends EditableFileView {
 
 	override async onUnloadFile(file: TFile): Promise<void> {
 		if (this.file?.path !== file.path) return;
-		if (this.htmlInk) {
-			await this.htmlInk.flush().catch(() => false);
-			this.htmlInk.dispose();
-			this.htmlInk = null;
-			this.htmlInkPath = "";
+		// Overlapping unloads can clear the session while this one waits for its flush.
+		const ink = this.htmlInk;
+		if (ink) {
+			await ink.flush().catch(() => false);
+			ink.dispose();
+			if (this.htmlInk === ink) {
+				this.htmlInk = null;
+				this.htmlInkPath = "";
+			}
 		}
 		this.stopCleanupMode(false);
 		try {
@@ -789,6 +796,11 @@ export class HtmlPlusPlusView extends EditableFileView {
 			if (file instanceof TFile && file.path === this.file?.path) {
 				void this.refreshModifiedSnapshot(file);
 			}
+		}));
+		this.registerEvent(this.app.workspace.on("active-leaf-change", (leaf) => {
+			if (leaf === this.leaf) return;
+			if (this.toolbarState.selectedHighlight || this.selectedArea) this.dismissAnnotationPopups();
+			this.dismissSnapshotMenu?.();
 		}));
 		this.registerEvent(this.app.workspace.on("css-change", () => {
 			this.updateNoteStyles();
@@ -1110,7 +1122,8 @@ export class HtmlPlusPlusView extends EditableFileView {
 		if (!frameRect) return;
 		showHighlightToolbar(toolbar, this.contentEl, frameRect, {
 			left: frameRect.left + rect.left, top: frameRect.top + rect.top, bottom: frameRect.top + rect.bottom,
-		}, this.plugin.settings, this.highlightActions(element, id), (menu, position) => this.showSnapshotMenu(menu, position));
+		}, this.plugin.settings, this.highlightActions(element, id), (menu, position) => this.showSnapshotMenu(menu, position),
+		() => this.clearSelectedHighlight());
 	}
 
 	private selectNativeHighlight(element: HTMLElement, id: string): void {
@@ -2688,7 +2701,8 @@ export class HtmlPlusPlusView extends EditableFileView {
 		this.selectedArea = area.id;
 		showHighlightToolbar(toolbar, this.contentEl, frameRect, {
 			left: frameRect.left + rect.left, top: frameRect.top + rect.top, bottom: frameRect.top + rect.bottom,
-		}, this.plugin.settings, this.areaActions(area), (menu, position) => this.showSnapshotMenu(menu, position));
+		}, this.plugin.settings, this.areaActions(area), (menu, position) => this.showSnapshotMenu(menu, position),
+		() => this.clearSelectedHighlight());
 	}
 
 	private areaActions(area: SavedAreaAnnotation): HighlightActions {
@@ -2701,17 +2715,17 @@ export class HtmlPlusPlusView extends EditableFileView {
 			recolor: (color) => void this.recolorArea(area.id, color),
 			noteLabel: "Add note to anchor",
 			note: () => { if (resolved) void this.placeEditorNote(resolved.anchor); },
-			copy: (preset) => void this.copyAreaLink(area, preset),
+			copy: (preset) => this.copyAreaLink(area, preset),
 			copyText: () => {},
 			remove: () => void this.deleteArea(area.id),
 		};
 	}
 
-	private async copyAreaLink(area: SavedAreaAnnotation, preset?: LinkTemplatePreset): Promise<void> {
+	private async copyAreaLink(area: SavedAreaAnnotation, preset?: LinkTemplatePreset): Promise<boolean> {
 		const doc = this.frame?.contentDocument;
 		if (!doc?.body || !resolveAreaMarker(doc.body, area)) {
 			new Notice("The saved area or its crop metadata is no longer available.");
-			return;
+			return false;
 		}
 		try {
 			const subpath = buildAnnotationSubpath({ type: "area", ...area });
@@ -2720,8 +2734,10 @@ export class HtmlPlusPlusView extends EditableFileView {
 				preset === undefined, preset === undefined,
 			);
 			new Notice(copied ? "Area link copied." : "HTML++ could not access the clipboard in this window.");
+			return copied;
 		} catch (error) {
 			new Notice("HTML++ could not copy the area link: " + String(error));
+			return false;
 		}
 	}
 
@@ -2752,10 +2768,9 @@ export class HtmlPlusPlusView extends EditableFileView {
 				label: linking.length === 1 ? "Open linking note" : `Open linking note: ${markdownReferenceLabel(source)}`,
 				open: () => this.openBacklink(source),
 			})),
-			copy: (preset) => {
-				if (preset) void this.copyNativeHighlightLink(element, id, preset);
-				else this.annotationActions.copyPreset({ element, id });
-			},
+			copy: (preset) => preset === undefined
+				? this.copyNativeHighlightLink(element, id)
+				: this.copyNativeHighlightLink(element, id, preset),
 			copyText: () => {
 				const selection = element.ownerDocument.defaultView?.getSelection();
 				const fragments = Array.from(element.ownerDocument.querySelectorAll<HTMLElement>(
@@ -2920,7 +2935,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 		new Notice("Note added to the highlight and saved.");
 	}
 
-	private async copyNativeHighlightLink(element: HTMLElement, id: string, preset?: LinkTemplatePreset): Promise<void> {
+	private async copyNativeHighlightLink(element: HTMLElement, id: string, preset?: LinkTemplatePreset): Promise<boolean> {
 		const color = HIGHLIGHT_PALETTE.find((entry) =>
 			element.classList.contains(`single-file-highlight-${entry.name}`))?.name ?? DEFAULT_COLOR;
 		try {
@@ -2931,8 +2946,10 @@ export class HtmlPlusPlusView extends EditableFileView {
 			if (!target) throw new Error("The highlight could not be resolved in this snapshot.");
 			const copied = await this.copyAnnotationLink(subpath, target.range.toString(), color, id, preset);
 			new Notice(copied ? "Highlight link copied." : "HTML++ could not access the clipboard in this window.");
+			return copied;
 		} catch (error) {
 			new Notice("HTML++ could not copy the highlight link: " + String(error));
+			return false;
 		}
 	}
 
@@ -3084,6 +3101,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 		this.closeInkWidth = null;
 		this.htmlInk?.dispose();
 		this.htmlInk = new HtmlInkSession({
+			popupOwner: { app: this.app, leaf: this.leaf },
 			enabled: () => !Platform.isMobile && !!this.frame?.contentDocument && !!this.file && this.frameReady,
 			frame: () => {
 				const frame = this.frame;
@@ -3105,8 +3123,10 @@ export class HtmlPlusPlusView extends EditableFileView {
 			copyLink: async (strokeIds, preset) => {
 				const ids = [...new Set(strokeIds)].sort();
 				const id = ids[0];
-				if (!id) return;
-				await this.copyAnnotationLink(buildAnnotationSubpath({ type: "ink", id, strokes: ids }), "Ink annotation", DEFAULT_COLOR, id, preset);
+				if (!id) return false;
+				const copied = await this.copyAnnotationLink(buildAnnotationSubpath({ type: "ink", id, strokes: ids }), "Ink annotation", DEFAULT_COLOR, id, preset);
+				new Notice(copied ? "Drawing link copied." : "HTML++ could not access the clipboard in this window.");
+				return copied;
 			},
 			onToolState: (state: InkToolbarState) => {
 				this.toolbarState.inkState = state;
@@ -3709,7 +3729,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 		this.areaToolButton?.setAttribute("aria-pressed", String(enabled));
 		this.areaToolButton?.setAttribute("aria-label", enabled ? "Cancel rectangular area selection" : "Select rectangular area");
 		this.areaToolButton?.setAttribute("title", enabled ? "Drag in the snapshot to capture an area; Escape cancels" : "Select rectangular area");
-		this.frame?.contentDocument?.documentElement.classList.toggle("hpp-area-capture-active", enabled);
+		this.frame?.contentDocument?.documentElement?.classList.toggle("hpp-area-capture-active", enabled);
 		if (!enabled) this.cancelAreaGesture();
 		this.updateTopToolbarState();
 	}
@@ -5025,8 +5045,13 @@ export class HtmlPlusPlusView extends EditableFileView {
 			const anchor = targets[0].parentElement ?? targets[0];
 			anchor.scrollIntoView({ block: "center", inline: "center" });
 			this.htmlInk?.selectDrawing(ids);
-			for (const element of new Set(targets.map((svg) => svg.parentElement ?? svg))) {
-				element.animate([{ outline: "3px solid currentColor" }, { outline: "none" }], { duration: FLASH_DURATION });
+			const ink = targets.flatMap((svg) => Array.from(svg.querySelectorAll("path"), (path) => path.getBoundingClientRect()))
+				.filter((rect) => rect.width > 0 || rect.height > 0);
+			if (ink.length) {
+				this.flashArrival(doc!, [previewLineOf({
+					left: Math.min(...ink.map((rect) => rect.left)), top: Math.min(...ink.map((rect) => rect.top)),
+					right: Math.max(...ink.map((rect) => rect.right)), bottom: Math.max(...ink.map((rect) => rect.bottom)),
+				})]);
 			}
 			return;
 		}
@@ -5044,7 +5069,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 				new Notice("HTML++ resolved the area anchor but could not paint its crop region.");
 				return;
 			}
-			overlay.animate([{ outline: "3px solid currentColor" }, { outline: "none" }], { duration: FLASH_DURATION });
+			this.flashArrival(doc!, [previewLineOf(overlay.getBoundingClientRect())]);
 			return;
 		}
 		const target = resolveSubpathRange(
@@ -5065,7 +5090,22 @@ export class HtmlPlusPlusView extends EditableFileView {
 				.find((candidate) => candidate.dataset.singlefileHighlightId === annotation.id)
 			: undefined;
 		this.scrollAndFlash(target.range, isColorName(target.color) ? target.color : DEFAULT_COLOR, true,
-			element ? () => this.flashLinkedNote(element) : undefined);
+			element ? () => this.flashLinkedNote(element) : undefined, LINK_FLASH_DURATION, "arrival");
+	}
+
+	/** The shared commons link-arrival flash, painted over client line boxes in the snapshot. */
+	private flashArrival(doc: Document, lines: PreviewLine[]): void {
+		this.cancelArrivalFlash?.();
+		this.cancelArrivalFlash = null;
+		if (!lines.length) return;
+		const focus = createPreviewFocus(doc.documentElement);
+		paintSnapshotFocus(focus, doc, lines, this.toolbarState.zoomPercent);
+		const cancel = flashPreviewFocus(focus, {
+			onFinish: () => {
+				if (this.cancelArrivalFlash === cancel) this.cancelArrivalFlash = null;
+			},
+		});
+		this.cancelArrivalFlash = cancel;
 	}
 
 	private scrollAndFlash(
@@ -5074,7 +5114,7 @@ export class HtmlPlusPlusView extends EditableFileView {
 		scroll = true,
 		afterScroll?: () => void,
 		duration = FLASH_DURATION,
-		shape: "highlight" | "outline" = "highlight",
+		shape: "highlight" | "outline" | "arrival" = "highlight",
 	): void {
 		const start = range.startContainer;
 		const node = start.nodeType === Node.ELEMENT_NODE ? start.childNodes[range.startOffset] ?? start : start;
@@ -5109,12 +5149,18 @@ export class HtmlPlusPlusView extends EditableFileView {
 			if (this.frame?.contentDocument !== doc || !range.startContainer.isConnected) return;
 			afterScroll?.();
 			this.installFrameStyles(doc);
+			const highlightId = highlight?.dataset.singlefileHighlightId;
+			const fragments = highlightId
+				? Array.from(doc.querySelectorAll<HTMLElement>(".single-file-highlight[data-singlefile-highlight-id]"))
+					.filter((fragment) => fragment.dataset.singlefileHighlightId === highlightId)
+				: [];
+			if (shape === "arrival") {
+				const noteOnly = highlight && this.findNativeNoteForHighlight(highlight) &&
+					(this.plugin.settings.noteHighlightFlash ?? "both") === "note";
+				if (!noteOnly) this.flashArrival(doc, snapshotTargetLines(doc, range, fragments.length ? fragments : undefined));
+				return;
+			}
 			if (flashOutline) {
-				const highlightId = highlight?.dataset.singlefileHighlightId;
-				const fragments = highlightId
-					? Array.from(doc.querySelectorAll<HTMLElement>(".single-file-highlight[data-singlefile-highlight-id]"))
-						.filter((fragment) => fragment.dataset.singlefileHighlightId === highlightId)
-					: [];
 				const background = fragments[0] ? doc.defaultView?.getComputedStyle(fragments[0]).backgroundColor : "";
 				const theme = this.containerEl.ownerDocument.body.classList.contains("theme-dark") ? "dark" : "light";
 				const outlineColor = background && background !== "transparent" && background !== "rgba(0, 0, 0, 0)"
@@ -5415,6 +5461,8 @@ export class HtmlPlusPlusView extends EditableFileView {
 		this.cancelSelectionTimer = null;
 		this.cancelFlashTimer?.();
 		this.cancelFlashTimer = null;
+		this.cancelArrivalFlash?.();
+		this.cancelArrivalFlash = null;
 		this.clearLinkedHighlightMarkers();
 		this.linkedMarks?.clear();
 		this.linkedMarks = null;
@@ -5445,6 +5493,8 @@ export class HtmlPlusPlusView extends EditableFileView {
 		this.clearFrameListeners();
 		this.cancelFlashTimer?.();
 		this.cancelFlashTimer = null;
+		this.cancelArrivalFlash?.();
+		this.cancelArrivalFlash = null;
 		this.clearLinkedHighlightMarkers();
 		for (const color of HIGHLIGHT_PALETTE) this.setHighlight(`hpp-flash-${color.name}`, []);
 		for (const color of HIGHLIGHT_PALETTE) this.setHighlight(`hpp-backlink-${color.name}`, []);

@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { launchObsidian, type ObsidianRun, type PinnedRelease } from "./harness";
+import { launchObsidian, PLUGIN_ID, type ObsidianRun, type PinnedRelease } from "./harness";
 import { selectionPdf } from "./fixtures/build-synthetic-pdf";
+import { activateAnnotationTool } from "./toolbar-actions";
 
 const PDF_PLUS: PinnedRelease = {
 	repo: "https://github.com/RyotaUshio/obsidian-pdf-plus/releases/download/0.40.31/manifest.json",
@@ -33,14 +34,17 @@ async function darkPixels(page: Page, png: Buffer, border = false): Promise<numb
 async function openSavedBacklink(run: ObsidianRun, pdf: Buffer) {
 	expect(digest(readFileSync(join(run.vault, ".obsidian", "plugins", "obsidian-html-plus-plus", "main.js"))))
 		.toBe(digest(readFileSync(join(process.cwd(), "main.js"))));
-	await run.page.evaluate(async ({ bytes, source }) => {
+	await run.page.evaluate(async ({ bytes, source, id }) => {
 		const app = (window as any).app;
+		// Left-group routing (covered by highlight-left-group.spec.ts) keeps the source tab; this spec predates it.
+		app.plugins.plugins[id].settings.openHighlightsInLeftGroup = false;
+		await app.plugins.plugins[id].saveSettings();
 		await app.vault.createBinary("sample.pdf", Uint8Array.from(bytes).buffer);
 		const note = await app.vault.create("Saved backlink.md", source);
 		const leaf = app.workspace.getLeaf("tab");
 		await leaf.openFile(note, { state: { mode: "preview", source: true } });
 		app.workspace.setActiveLeaf(leaf, { focus: true });
-	}, { bytes: Array.from(pdf), source });
+	}, { bytes: Array.from(pdf), source, id: PLUGIN_ID });
 	await expect.poll(() => run.page.evaluate(() => (window as any).app.metadataCache.resolvedLinks["Saved backlink.md"]?.["sample.pdf"] ?? 0), { timeout: 15000 }).toBeGreaterThan(0);
 	const link = run.page.locator('.markdown-reading-view a.internal-link[data-href^="sample.pdf#page=2"]');
 	await expect(link).toBeVisible(); await link.click();
@@ -66,11 +70,11 @@ test("stock PDF paints the linked highlight corner at native and increased zoom"
 		for (const zoom of [false, true]) {
 			if (zoom) {
 				const before = (await target.boundingBox())!.width;
-				await run.page.locator('.hpp-pdf-toolbar [aria-label="Zoom in"]').click();
+				await activateAnnotationTool(run.page, '[aria-label="Zoom in"]', "Zoom in");
 				await expect.poll(async () => (await target.boundingBox())?.width ?? 0).toBeGreaterThan(before);
 				await target.scrollIntoViewIfNeeded();
 			}
-			await toggle.click();
+			await activateAnnotationTool(run.page, "pdf-linked-marks", "Show linked highlight marks");
 			await expect(toggle).toHaveAttribute("aria-pressed", "true");
 			await expect(mark).toBeVisible();
 			await expect.poll(async () => {
@@ -84,7 +88,7 @@ test("stock PDF paints the linked highlight corner at native and increased zoom"
 			if (widthRatio === undefined) widthRatio = ratio;
 			else expect(ratio / widthRatio, "PDF bracket scales with the text").toBeCloseTo(1, 1);
 			const withMark = await darkPixels(run.page, await run.page.screenshot({ clip: corner }));
-			await toggle.click();
+			await activateAnnotationTool(run.page, "pdf-linked-marks", "Hide linked highlight marks");
 			await expect(mark).toBeHidden();
 			const withoutMark = await darkPixels(run.page, await run.page.screenshot({ clip: corner }));
 			expect(withMark - withoutMark).toBeGreaterThanOrEqual(8);
@@ -279,22 +283,28 @@ for (const pdfPlus of [false, true]) test(`PDF++ ${pdfPlus ? "on" : "off"}: save
 		expect(clip.y).toBeLessThanOrEqual(targetBox.y);
 		expect(clip.x + clip.width).toBeGreaterThanOrEqual(targetBox.x + targetBox.width);
 		expect(clip.y + clip.height).toBeGreaterThanOrEqual(targetBox.y + targetBox.height);
-		await flash.evaluate((el) => { el.getAnimations()[0].currentTime = 1000; });
+		// Sample inside the fade window recorded in docs/keyboard-peek/HANDOFF.md (hold 1.4 s, fade 0.6 s).
+		await flash.evaluate((el) => {
+			const animation = el.getAnimations()[0];
+			animation.currentTime = Number(animation.effect!.getComputedTiming().endTime) - 100;
+		});
 		const faded = await darkPixels(run.page, await run.page.screenshot({ clip }), true);
 		expect(peak, "arrival flash paints an outline over the backlink").toBeGreaterThan(10);
 		expect(faded, "arrival flash visibly fades").toBeLessThan(peak / 2);
 		await flash.evaluate((el) => el.getAnimations()[0].finish());
-		const sourceLeaf = await run.page.evaluate(() => {
-			const leaf = (window as any).app.workspace.getLeavesOfType("markdown").find((candidate: any) => candidate.view.file?.path === "Saved backlink.md");
-			Reflect.set(window, "savedSourceLeaf", leaf);
-			return !!leaf;
+		const sourceLeaves = await run.page.evaluate(() => {
+			const leaves = (window as any).app.workspace.getLeavesOfType("markdown").filter((candidate: any) => candidate.view.file?.path === "Saved backlink.md");
+			Reflect.set(window, "savedSourceLeaves", leaves);
+			return leaves.length;
 		});
-		expect(sourceLeaf).toBe(true);
+		// Stock PDF replaces the source tab; PDF++ opens the PDF in its own tab and leaves one more source tab.
+		expect(sourceLeaves, "source-note tabs before reuse").toBe(pdfPlus ? 2 : 1);
 		await run.page.mouse.click(targetBox.x + targetBox.width / 2, targetBox.y + targetBox.height / 2, { button: "right" });
+		await run.page.locator(".menu:visible .menu-item").filter({ hasText: /^Open linking note$/ }).click();
 		await expect.poll(() => run.page.evaluate(() => {
 			const app = (window as any).app;
-			return { reused: app.workspace.activeLeaf === Reflect.get(window, "savedSourceLeaf"), count: app.workspace.getLeavesOfType("markdown").filter((leaf: any) => leaf.view.file?.path === "Saved backlink.md").length };
-		})).toEqual({ reused: true, count: 1 });
+			return { reused: (Reflect.get(window, "savedSourceLeaves") as unknown[]).includes(app.workspace.activeLeaf), count: app.workspace.getLeavesOfType("markdown").filter((leaf: any) => leaf.view.file?.path === "Saved backlink.md").length };
+		})).toEqual({ reused: true, count: sourceLeaves });
 		const sourceFlash = run.page.locator("a.hpp-reference-flash");
 		await expect(sourceFlash).toBeVisible();
 		const paintedFlash = await sourceFlash.evaluate((element) => {

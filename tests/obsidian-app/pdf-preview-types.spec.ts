@@ -134,9 +134,9 @@ test("stock Obsidian: a real-document selection link previews and outlines the t
 			for (let attempt = 0; attempt < 80; attempt++) {
 				await new Promise((r) => setTimeout(r, 100));
 				const pageEl = document.querySelector<HTMLElement>('.pdf-viewer-container .page[data-page-number="3"]');
-				const spans = pageEl ? Array.from(pageEl.querySelectorAll<HTMLElement>(".textLayer > span")) : [];
-				const index = spans.findIndex((span) => (span.textContent ?? "").startsWith("This review covers"));
-				if (index >= 0) return { page: 3, index, length: Math.min(40, (spans[index].textContent ?? "").length) };
+				const items = pageEl ? Array.from(pageEl.querySelectorAll<HTMLElement>(".textLayerNode[data-idx]")) : [];
+				const item = items.find((span) => (span.textContent ?? "").startsWith("This review covers"));
+				if (item) return { page: 3, index: Number(item.dataset.idx), length: Math.min(40, (item.textContent ?? "").length) };
 			}
 			return null;
 		}, bytes);

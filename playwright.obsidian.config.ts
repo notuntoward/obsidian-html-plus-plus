@@ -6,7 +6,8 @@ export default defineConfig({
 	testDir: "./tests/obsidian-app",
 	testMatch: "**/*.spec.ts",
 	timeout: 90_000,
-	workers: 1,
-	fullyParallel: false,
+	// Each test launches its own Obsidian. Override with HPP_OBSIDIAN_WORKERS if the machine struggles.
+	workers: Number(process.env.HPP_OBSIDIAN_WORKERS) || 4,
+	fullyParallel: true,
 	reporter: "list",
 });

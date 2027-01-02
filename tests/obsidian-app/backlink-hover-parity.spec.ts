@@ -21,10 +21,14 @@ async function openPdfBacklink(run: ObsidianRun): Promise<{ x: number; y: number
 	await run.page.locator('.markdown-reading-view a.internal-link[data-href^="sample.pdf#page=2"]').click();
 	const highlight = run.page.locator('.workspace-leaf.mod-active .pdf-viewer-container .page[data-page-number="2"] .commons-pdf-backlink-highlight').first();
 	await expect(highlight).toHaveCount(1, { timeout: 15000 });
-	await highlight.scrollIntoViewIfNeeded();
-	const box = await highlight.boundingBox();
-	if (!box) throw new Error("The PDF backlink highlight has no bounds.");
-	return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+	// PDF.js can redraw the highlight while the page settles, detaching the element just found.
+	let box: { x: number; y: number; width: number; height: number } | null = null;
+	await expect(async () => {
+		await highlight.scrollIntoViewIfNeeded({ timeout: 1000 });
+		box = await highlight.boundingBox({ timeout: 1000 });
+		expect(box, "the PDF backlink highlight has bounds").not.toBeNull();
+	}).toPass({ timeout: 15000 });
+	return { x: box!.x + box!.width / 2, y: box!.y + box!.height / 2 };
 }
 
 async function openHtmlBacklink(run: ObsidianRun): Promise<{ x: number; y: number }> {

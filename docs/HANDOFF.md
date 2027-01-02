@@ -1,5 +1,15 @@
 # HTML++ handoff
 
+## 2027-01-02 - Annotation toolbar dismissal
+
+- HTML and PDF saved annotations share one successful-copy dismissal rule for both the default action and the format chooser. The owner closes its own popup; a stale copy completion cannot close a newer popup. Leaving a tab also dismisses its actions, including the body-level ink toolbar, without deleting or deselecting ink.
+- The old bundle reproduced the HTML area and PDF highlight copy failures and the duplicate PDF ink toolbar. The rebuilt bundle (`7db4c0ac`) passed 18 disposable Obsidian cases, including the two-PDF-tab stroke picker, plus 44 focused unit tests and four headless browser cases. Full typecheck remains blocked by the existing `never` errors in `pdf-highlight-actions-parity.spec.ts`.
+
+## 2026-12-31 - PDF zoom control parity
+
+- PDF uses the shared HTML minus, fit-width and plus button styles while retaining native zoom actions and responsive overflow. The disposable parity test compares rendered SVG geometry and button sizing, then checks both zoom actions. It failed on the native magnifiers before the fix.
+- HTML++ build passed (523 unit tests); the browser suite passed 232/232 for the toolbar change; the disposable toolbar parity and wide/narrow review passed. After the shared drawing preview change, the rebuilt bundle (`e64e5ec8`) again passed toolbar parity as part of the 31-case disposable preview and toolbar run.
+
 ## 2026-12-31 - Toolbar painted appearance and location tints
 
 - Preset icons (highlighted lines, horizontal pen, diagonal marker), popover swatches and width dots now render under Obsidian's own `app.css`; earlier fixtures omitted it and checked attributes only. Highlight presets arm without toggling off, popover state resets on close, and Escape in a preset popover keeps the tool armed.

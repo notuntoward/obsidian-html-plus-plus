@@ -1,5 +1,6 @@
-import { Notice, setIcon, type IconName, type Menu } from "obsidian";
+import { Notice, setIcon, type App, type IconName, type Menu, type WorkspaceLeaf } from "obsidian";
 import { HIGHLIGHT_PALETTE, getHighlightColor, type HighlightColorName } from "commons/color";
+import { getActiveLeafInFocusedWindow } from "commons/workspace";
 import { showHighlightToolbar, type HighlightActions } from "./highlight-actions";
 import type { CopyPresetSettings, LinkTemplatePreset } from "./copy-presets";
 import {
@@ -21,7 +22,7 @@ import {
 
 export interface InkSelectionBarCallbacks {
 	onColor(name: InkColorName): void;
-	onCopyLink(preset?: LinkTemplatePreset): void;
+	onCopyLink(preset?: LinkTemplatePreset): Promise<boolean>;
 	onDelete(): void;
 	onDeselect(): void;
 	onSelectStrokes?(): void;
@@ -41,7 +42,7 @@ export interface InkSelectionBar {
 export function createInkSelectionBar(
 	doc: Document,
 	callbacks: InkSelectionBarCallbacks,
-	options: { showCopyLink?: boolean } = {},
+	options: { showCopyLink?: boolean; owner?: { app: App; leaf: WorkspaceLeaf } } = {},
 ): InkSelectionBar {
 	const element = doc.createElement("div");
 	element.className = "hpp-ink-selection-bar";
@@ -49,6 +50,15 @@ export function createInkSelectionBar(
 	element.hidden = true;
 	let generation = 0;
 	let menu: Menu | undefined;
+	const hide = (): void => {
+		generation++; menu?.hide(); menu = undefined;
+		element.hidden = true;
+	};
+	const { owner } = options;
+	const sourceView = owner?.leaf.view;
+	const ref = owner?.app.workspace.on("active-leaf-change", (leaf) => {
+		if (leaf !== owner.leaf) hide();
+	});
 	const actions: HighlightActions = {
 		kind: "drawing", showColors: false, showNote: false,
 		label: (color) => color, recolor: () => {},
@@ -57,7 +67,7 @@ export function createInkSelectionBar(
 		copy: (preset) => callbacks.onCopyLink(preset), copyText: () => {}, remove: () => callbacks.onDelete(),
 		clearSelection: () => callbacks.onDeselect(),
 	};
-	const render = (rect: { left: number; top: number; right: number; bottom: number }): void => {
+	const render = (rect: { left: number; top: number; right: number; bottom: number }, dismiss: () => void): void => {
 		if (callbacks.onSelectStrokes) actions.strokePicker = {
 			label: "Select strokes", pressed: callbacks.strokePicking?.() ?? false, toggle: () => callbacks.onSelectStrokes?.(),
 		};
@@ -65,7 +75,7 @@ export function createInkSelectionBar(
 		const viewport = new DOMRect(0, 0, win?.innerWidth ?? 1000, win?.innerHeight ?? 800);
 		showHighlightToolbar(element, doc.body, viewport, rect, callbacks.settings ?? { linkTemplate: "" }, actions, (next, position) => {
 			menu?.hide(); menu = next; next.showAtPosition(position, doc);
-		});
+		}, dismiss);
 		element.querySelector<HTMLButtonElement>('[aria-label="Copy drawing link"]')!.dataset.action = "ink-copy-link";
 		element.querySelector<HTMLButtonElement>(".hpp-annotation-delete")!.dataset.action = "ink-delete";
 		if (options.showCopyLink === false) element.querySelector(".hpp-popup-split")?.remove();
@@ -77,24 +87,25 @@ export function createInkSelectionBar(
 	return {
 		element,
 		show(rect): void {
+			if (owner && (owner.leaf.view !== sourceView ||
+				getActiveLeafInFocusedWindow(owner.app, { window: doc.defaultView }) !== owner.leaf)) return;
+			const dismiss = () => { if (request === generation) hide(); };
 			if (element.parentNode !== doc.body) doc.body.append(element);
 			element.hidden = false;
 			const request = ++generation;
 			actions.showNote = false; actions.linkingNotes = undefined; actions.copyNote = undefined;
-			render(rect);
+			render(rect, dismiss);
 			if (callbacks.annotationActions) void callbacks.annotationActions().then((details) => {
 				if (request !== generation || element.hidden || !element.isConnected) return;
-				Object.assign(actions, details); actions.showNote = true; render(rect);
+				Object.assign(actions, details); actions.showNote = true; render(rect, dismiss);
 			}).catch((error: unknown) => {
 				if (request === generation) new Notice("HTML++ could not load ink annotation actions: " + String(error), 0);
 			});
 		},
-		hide(): void {
-			generation++; menu?.hide(); menu = undefined;
-			element.hidden = true;
-		},
+		hide,
 		destroy(): void {
-			generation++; menu?.hide(); menu = undefined;
+			if (ref) owner?.app.workspace.offref(ref);
+			hide();
 			element.remove();
 		},
 	};

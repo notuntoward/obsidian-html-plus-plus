@@ -5,6 +5,7 @@ import { createServer, type Server } from "node:http";
 import * as path from "node:path";
 import { chromium, expect, test } from "@playwright/test";
 import { launchObsidian, PLUGIN_ID, type ObsidianRun } from "./harness";
+import { activateAnnotationTool } from "./toolbar-actions";
 import type { App, MarkdownView, Plugin } from "obsidian";
 
 type AutomationPlugin = Plugin & {
@@ -25,7 +26,9 @@ const COMMANDS = [
 	"highlight-selection-default", "next-annotation", "previous-annotation", "zoom-in-html-view", "zoom-out-html-view",
 	"add-note", "arm-highlighter-blue", "arm-highlighter-green", "arm-highlighter-pink", "arm-highlighter-yellow",
 	"cleanup-keep-only", "cleanup-remove-elements", "copy-highlight-link", "fit-snapshot-width", "focus-html-toolbar",
-	"open-link-format-menu", "select-tool", "toggle-annotations", "toggle-highlighter",
+	"open-link-format-menu", "select-tool", "toggle-annotations", "toggle-highlighter", "toggle-linked-highlight-marks",
+	"copy-pdf-page-link", "copy-pdf-selection-link", "copy-pdf-view-link", "delete-selected-pdf-annotation",
+	"edit-selected-pdf-annotation", "recover-staged-pdf", "resize-area-embed",
 ];
 
 let run: ObsidianRun;
@@ -35,7 +38,7 @@ let captureOrigin: string;
 let resourceOrigin: string;
 let pageLoads = 0;
 
-test.describe.configure({ mode: "serial" });
+test.describe.configure({ mode: "default" });
 test.beforeAll(async () => {
 	captureServer = createServer((request, response) => {
 		if (request.url === "/cached-canvas") {
@@ -130,11 +133,18 @@ test.beforeAll(async () => {
 	resourceOrigin = `http://127.0.0.1:${resourceAddress.port}`;
 	run = await launchObsidian();
 	console.log(`[obsidian-app] plugin files linked by ${run.linkMode}`);
+	// The toolbar moves buttons into its overflow menu in a narrow pane.
+	await run.page.evaluate(() => (window as any).app.workspace.leftSplit.collapse());
 });
 test.afterAll(async () => {
 	await run?.close();
 	await new Promise<void>((resolve, reject) => captureServer.close((error) => error ? reject(error) : resolve()));
 	await new Promise<void>((resolve, reject) => resourceServer.close((error) => error ? reject(error) : resolve()));
+});
+// Narrow-width tests cap `.hpp-view`, which Obsidian reuses for later files.
+test.afterEach(async () => {
+	await run.page.evaluate(() => (window as any).app.workspace.iterateAllLeaves((leaf: any) =>
+		leaf.view.containerEl.querySelectorAll(".hpp-view").forEach((view: HTMLElement) => { view.style.maxWidth = ""; })));
 });
 test.afterEach(async ({}, testInfo) => {
 	if (testInfo.status !== testInfo.expectedStatus && process.env.HPP_CAPTURE_PROBE_URL) {
@@ -197,7 +207,7 @@ test(`hovering a linked note pin keeps one enclosing ${color} outline painted`, 
 		const frame = view.frameLocator(".hpp-frame:not(.hpp-frame-pending)");
 		const mark = frame.locator('[data-singlefile-highlight-id="1"]');
 		await mark.first().click();
-		await view.locator('.hpp-top-toolbar [data-action="note"]').click();
+		await activateAnnotationTool(run.page, "note");
 		await frame.locator("single-file-note textarea").fill("Fixture note");
 		await frame.locator("single-file-note textarea").press("Escape");
 		const pin = view.locator('.hpp-note-pin[data-note-id="1"]');
@@ -246,7 +256,8 @@ test(`hovering a linked note pin keeps one enclosing ${color} outline painted`, 
 			// Allow for the stroke width and subpixel resampling in the CSS-scale screenshot.
 			const tolerance = strokeWidth + 1;
 			for (let i = 0; i < a.data.length; i += 4) {
-				if (a.data[i] === b.data[i] && a.data[i + 1] === b.data[i + 1] && a.data[i + 2] === b.data[i + 2]) continue;
+				// GPU compositing shifts a few saved-fill pixels by 1-2 levels when the overlay layer appears.
+				if ([0, 1, 2].every((channel) => Math.abs(a.data[i + channel]! - b.data[i + channel]!) <= 2)) continue;
 				const px = clip.x + i / 4 % a.width + 0.5;
 				const py = clip.y + Math.floor(i / 4 / a.width) + 0.5;
 				const onVertical = py >= y - tolerance && py <= y + height + tolerance &&
@@ -488,7 +499,7 @@ for (const popout of [false, true]) {
 			await expect(popup).toBeHidden();
 			expect(readFileSync(path.join(run.vault, filePath), "utf8")).toBe(source);
 		} finally {
-			if (popout && page !== run.page) await page.close();
+			if (popout && page !== run.page) await page.evaluate(() => window.close());
 		}
 	});
 }
@@ -518,9 +529,8 @@ for (const popout of [false, true]) {
 				}).toBe(true);
 			}
 			const view = page.locator(".workspace-leaf.mod-active .hpp-view");
-			await view.evaluate((element) => { (element as HTMLElement).style.maxWidth = "348px"; });
 			const frame = view.frameLocator(".hpp-frame:not(.hpp-frame-pending)");
-			await view.locator('.hpp-top-toolbar [data-action="note"]').click({ timeout: 10000 });
+			await activateAnnotationTool(page, "note");
 			await frame.locator("#target").click();
 			await frame.locator("single-file-note textarea").press("Escape");
 			const pin = view.locator('.hpp-note-pin[data-note-id="1"]');
@@ -531,19 +541,19 @@ for (const popout of [false, true]) {
 				if (!file) throw new Error("The note fixture is missing.");
 				return await app.vault.read(file);
 			}, filePath)).toContain("note-collapsed");
+			await view.evaluate((element) => { (element as HTMLElement).style.maxWidth = "348px"; });
 			await frame.locator("#target").evaluate((element) => element.ownerDocument.defaultView!.scrollTo(0, 900));
 			expect(await frame.locator("#target").evaluate((element) => element.getBoundingClientRect().bottom)).toBeLessThan(0);
 			await page.mouse.move(1, 1);
-			const before = await pin.screenshot();
 			const scroll = await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollY);
-			await pin.hover();
+			// The arrow is persistent while the anchor is off screen; hover must not scroll.
 			await expect(pin).toHaveAttribute("data-hpp-note-anchor-direction", "above");
 			await expect(pin.locator(".lucide-arrow-up")).toBeVisible();
-			expect((await pin.screenshot()).equals(before)).toBe(false);
+			await pin.hover();
 			expect(await frame.locator("html").evaluate((root) => root.ownerDocument.defaultView!.scrollY)).toBe(scroll);
 			await view.screenshot({ path: test.info().outputPath(`element-pin-${popout ? "popout" : "main"}.png`) });
 		} finally {
-			if (popout && page !== run.page) await page.close();
+			if (popout && page !== run.page) await page.evaluate(() => window.close());
 		}
 	});
 }
@@ -634,7 +644,7 @@ for (const popout of [false, true]) {
 		await view.screenshot({ path: test.info().outputPath("element-note-dark.png") });
 		await note.getByRole("button", { name: "Collapse note to margin" }).press("Space");
 		await expect(view.locator(".hpp-note-pin")).toBeFocused();
-		if (popout) await page.close();
+		if (popout) await page.evaluate(() => window.close());
 	});
 }
 
@@ -664,8 +674,9 @@ for (const popout of [false, true]) {
 			const view = page.locator(".workspace-leaf.mod-active .hpp-view");
 			const frame = view.frameLocator(".hpp-frame:not(.hpp-frame-pending)");
 			await expect(frame.locator("#second")).toBeVisible();
-			await view.getByRole("button", { name: /Next highlight color Green/ }).click();
-			const note = (await view.getByRole("button", { name: "Place a note" }).boundingBox())!;
+			await activateAnnotationTool(page, "ink-preset-4");
+			await expect(view.locator('.hpp-top-toolbar [data-action="note"]')).toBeVisible();
+			const note = (await view.locator('.hpp-top-toolbar [data-action="note"]').boundingBox())!;
 			const first = (await frame.locator("#first").boundingBox())!;
 			const second = (await frame.locator("#second").boundingBox())!;
 			await page.mouse.move(note.x + 10, note.y + 10);
@@ -704,7 +715,7 @@ for (const popout of [false, true]) {
 				const file = app.vault.getFileByPath(filePath);
 				if (file) await app.vault.delete(file);
 			}, filePath);
-			if (popout && page !== run.page) await page.close();
+			if (popout && page !== run.page) await page.evaluate(() => window.close());
 		}
 	});
 }
@@ -996,7 +1007,7 @@ test("capture command separates source, suggested destination, and editable file
 		() => run.page.evaluate((id) => (window as any).app.plugins.plugins[id].lastCapturedFile?.path ?? null, PLUGIN_ID),
 		{ message: "Capture must register the saved file with Obsidian", timeout: 5000 },
 	).toBe("Articles/Example Domain-2.html");
-	await expect(modalPage.getByRole("status")).toHaveText("Saved to your vault");
+	await expect(modalPage.locator(".hpp-capture-saved-status")).toHaveText("Saved to your vault");
 	await expect(modalPage.getByText("Example Domain-2.html", { exact: true })).toBeVisible();
 	await expect(modalPage.getByText("Articles", { exact: true })).toBeVisible();
 	await modalPage.evaluate(() => {
@@ -1052,13 +1063,13 @@ test("choosing a folder cancels an Enter-queued save", async () => {
 	await folder.fill("Art");
 	await url.fill(`${captureOrigin}/slow`);
 	await url.press("Enter");
-	await expect(modalPage.getByRole("status")).toContainText("Will save when ready");
+	await expect(modalPage.locator(".hpp-capture-status")).toContainText("Will save when ready");
 	await folder.focus();
 	const suggestion = modalPage.locator(".suggestion-item").filter({ hasText: "Articles" });
 	await expect(suggestion).toBeVisible();
 	await suggestion.click();
-	await expect(modalPage.getByRole("status")).not.toContainText("Will save when ready");
-	await expect(modalPage.getByRole("status")).toHaveText("Page ready to save.", { timeout: 15_000 });
+	await expect(modalPage.locator(".hpp-capture-status")).not.toContainText("Will save when ready");
+	await expect(modalPage.locator(".hpp-capture-status")).toHaveText("Page ready to save.", { timeout: 15_000 });
 	await expect(url).toBeVisible();
 	expect(await run.page.evaluate(async () => (window as any).app.vault.adapter.exists("Articles/Slow page.html"))).toBe(false);
 	await modalPage.getByRole("button", { name: "Cancel" }).click();
@@ -1133,8 +1144,11 @@ test("does not overwrite a file created after capture name selection", async () 
 			return originalCreate.call(this, name, data, options);
 		};
 		try {
-			await app.plugins.plugins[id].captureUrl({ url: "https://example.com/", folder: "", filename: path, content: "new content" });
+			let error = "";
+			await app.plugins.plugins[id].captureUrl({ url: "https://example.com/", folder: "", filename: path, content: "new content" })
+				.catch((reason: unknown) => { error = String(reason); });
 			return {
+				error,
 				content: (window as any).require("fs").readFileSync(vault.adapter.getFullPath(path), "utf8"),
 				lastPath: app.plugins.plugins[id].lastCapturedFile?.path ?? null,
 			};
@@ -1144,12 +1158,7 @@ test("does not overwrite a file created after capture name selection", async () 
 	}, PLUGIN_ID);
 	expect(result.content).toBe("existing content");
 	expect(result.lastPath).not.toBe("Capture race.html");
-	await expect.poll(async () => {
-		for (const page of run.page.context().pages()) {
-			if (await page.getByText("HTML++ could not capture the page:", { exact: false }).count()) return true;
-		}
-		return false;
-	}).toBe(true);
+	expect(result.error).toContain("HTML++ could not capture the page:");
 });
 
 test("reports HTTP errors without saving the error page", async () => {
@@ -1166,7 +1175,7 @@ test("reports HTTP errors without saving the error page", async () => {
 	}).toBe(true);
 	await modalPage.getByLabel("Page URL").fill(`${captureOrigin}/blocked`);
 	await modalPage.getByRole("button", { name: "Prepare" }).click();
-	await expect(modalPage.getByRole("status")).toContainText("HTTP 403", { timeout: 20_000 });
+	await expect(modalPage.locator(".hpp-capture-status")).toContainText("HTTP 403", { timeout: 20_000 });
 	await expect(modalPage.locator('.hpp-capture-status[data-state="error"] svg')).toBeVisible();
 	await expect(modalPage.getByRole("button", { name: "Retry" })).toBeVisible();
 	await modalPage.getByLabel("Page URL").press("Escape");
@@ -1210,7 +1219,7 @@ test("opens a saved capture in a new tab from a pop-out", async () => {
 	await expect(modalPage.getByLabel("Filename")).toHaveValue("Example Domain.html", { timeout: 20_000 });
 	await modalPage.getByLabel("Filename").fill("Popout capture.html");
 	await modalPage.getByRole("button", { name: "Save" }).click();
-	await expect(modalPage.getByRole("status")).toHaveText("Saved to your vault");
+	await expect(modalPage.locator(".hpp-capture-saved-status")).toHaveText("Saved to your vault");
 	await expect(modalPage.getByText("Popout capture.html", { exact: true })).toBeVisible();
 	await modalPage.getByRole("button", { name: "Open" }).click();
 	await expect(popout.frameLocator(".workspace-leaf.mod-active .hpp-view iframe.hpp-frame").locator("body"))
@@ -1303,20 +1312,20 @@ for (const inPopout of [false, true]) {
 				const view = page.locator(".workspace-leaf.mod-active .hpp-view");
 				const frame = view.frameLocator(".hpp-frame:not(.hpp-frame-pending)");
 				const placeNote = async () => {
-					await view.getByRole("button", { name: "Place a note", exact: true }).click({ timeout: 5000 });
+					await activateAnnotationTool(page, "note");
 					await frame.locator("#target").click({ timeout: 5000 });
 					await expect(frame.locator("single-file-note textarea")).toBeFocused();
 				};
 				await expect(frame.locator("#target")).toBeVisible();
 				if (action === "highlight") {
 					await frame.locator("#target").dblclick({ position: { x: 10, y: 8 } });
-					await view.getByRole("button", { name: /^Highlight Yellow · 2$/ }).click({ timeout: 5000 });
+					await activateAnnotationTool(page, "ink-preset-2");
 				} else {
 					await placeNote();
 					if (action === "collapse") {
 						const note = frame.locator("single-file-note");
 						const header = note.getByRole("button", { name: "Move or collapse note" });
-						await header.click();
+						await note.getByRole("button", { name: "Collapse note to margin" }).click();
 						const pin = view.locator(".hpp-note-pin");
 						await expect(pin).toBeVisible();
 						await pin.click();
@@ -1330,7 +1339,7 @@ for (const inPopout of [false, true]) {
 						await expect(note).toHaveCount(1);
 						return;
 					}
-					await view.getByRole("button", { name: "Clear text selection", exact: true }).click({ timeout: 5000 });
+					await activateAnnotationTool(page, "pointer");
 				}
 				await page.keyboard.press("Control+z");
 				await expect.poll(readSource).toBe(original);
@@ -1351,7 +1360,7 @@ for (const inPopout of [false, true]) {
 				await page.keyboard.press("Control+z");
 				await expect.poll(readSource).toBe(original);
 				await placeNote();
-				await view.getByRole("button", { name: "Clear text selection", exact: true }).click({ timeout: 5000 });
+				await activateAnnotationTool(page, "pointer");
 				await expect(frame.locator("single-file-note")).toHaveCount(1);
 				const branch = await readSource();
 				const redoNotices = async () => {
@@ -1450,10 +1459,10 @@ for (const gesture of ["popover", "sticky", "keyboard", "shadow-root", "shadow-r
 
 			if (gesture === "popover" || gesture === "shadow-root") {
 				await drag();
-				await view.getByRole("button", { name: /^Highlight Yellow · 2$/ }).click({ timeout: 5000 });
+				await activateAnnotationTool(run.page, "ink-preset-2");
 			} else if (gesture === "sticky" || gesture === "shadow-root-sticky") {
-				await view.getByRole("button", { name: "Toggle Highlighter", exact: true }).click();
-				await expect(view.getByRole("button", { name: "Toggle Highlighter", exact: true })).toHaveAttribute("aria-pressed", "true");
+				await activateAnnotationTool(run.page, "ink-preset-2");
+				await expect(view.locator('.hpp-top-toolbar [data-action="ink-preset-2"]')).toHaveAttribute("aria-pressed", "true");
 				await drag();
 			} else {
 				await run.page.mouse.dblclick(x1 + 2, y);
@@ -1576,12 +1585,15 @@ test("reopens a closed note after annotation undo in real Obsidian", async () =>
 			await app.workspace.getLeaf(false).openFile(file);
 		}, filePath);
 		const view = run.page.locator(".workspace-leaf.mod-active .hpp-view");
-		await view.getByRole("button", { name: "Add SingleFile note" }).click();
+		await activateAnnotationTool(run.page, "note");
 		const frame = view.frameLocator(".hpp-frame");
+		await frame.locator("p").nth(1).click();
 		const note = frame.locator("single-file-note");
-		const header = note.getByRole("button", { name: "Move or collapse note" });
-		await header.press("Enter");
+		// A collapsed card is hidden in favor of its margin pin, so read its state from the DOM element.
+		const header = note.locator("header");
+		await note.getByRole("button", { name: "Move or collapse note" }).press("Enter");
 		await expect(header).toHaveAttribute("aria-expanded", "false");
+		await expect(header).toBeHidden();
 		await expect.poll(() => run.page.evaluate(async (path) => {
 			const app = (window as any).app;
 			return app.vault.cachedRead(app.vault.getAbstractFileByPath(path));
@@ -1610,7 +1622,7 @@ test("reopens a closed note after annotation undo in real Obsidian", async () =>
 		}, filePath)).not.toContain("note close undo test");
 		await expect(view.locator(".hpp-frame")).not.toHaveCSS("pointer-events", "none");
 		await expect(header).toHaveAttribute("aria-expanded", "false");
-		await header.press("Enter");
+		await view.locator(".hpp-note-margin button.hpp-note-pin").press("Enter");
 		await expect(note.locator("textarea")).toBeEditable();
 	} finally {
 		await run.page.evaluate(async (path) => {
@@ -1645,7 +1657,7 @@ test("zoomed notes track native dragging and preserve fluid-grid text gaps in re
 		return app.vault.cachedRead(file);
 	}, filePath);
 	try {
-		await view.getByRole("button", { name: "Place a note" }).click();
+		await activateAnnotationTool(run.page, "note");
 		await frame.getByText("Second synthetic row", { exact: true }).click();
 		await expect(frame.locator("single-file-note")).toHaveCount(1);
 		await expect.poll(read).toContain("single-file-note");
@@ -1667,7 +1679,9 @@ test("zoomed notes track native dragging and preserve fluid-grid text gaps in re
 		const session = await run.page.context().newCDPSession(run.page);
 		let during: { x: number; y: number };
 		try {
-			const grab = { x: start!.x + start!.width / 2, y: start!.y + start!.height / 2 };
+			// The middle of the header holds controls, so drag by the grip.
+			const grip = await header.locator(".hpp-note-drag-grip").boundingBox();
+			const grab = { x: grip!.x + grip!.width / 2, y: grip!.y + grip!.height / 2 };
 			await session.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...grab });
 			await session.send("Input.dispatchMouseEvent", { type: "mousePressed", ...grab, button: "left", buttons: 1, clickCount: 1 });
 			await session.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...target, button: "left", buttons: 1 });
@@ -1675,8 +1689,8 @@ test("zoomed notes track native dragging and preserve fluid-grid text gaps in re
 			await expect(frame.locator(".single-file-mask .note-mask-moving"))
 				.toHaveCSS("background-color", "rgba(255, 255, 124, 0.3)");
 			const moving = await header.boundingBox();
-			expect(Math.abs(moving!.x + start!.width / 2 - target.x)).toBeLessThan(2);
-			expect(Math.abs(moving!.y + start!.height / 2 - target.y)).toBeLessThan(2);
+			expect(Math.abs(moving!.x - start!.x - (target.x - grab.x))).toBeLessThan(2);
+			expect(Math.abs(moving!.y - start!.y - (target.y - grab.y))).toBeLessThan(2);
 			during = { x: moving!.x, y: moving!.y };
 			const painted = await run.page.screenshot();
 			const paint = await run.page.evaluate(async ({ before, after, inside, outside }) => {
@@ -1774,7 +1788,8 @@ test("undoing mixed note and highlight edits restores the original snapshot", as
 		const steps: Array<{ step: string; depth: number }> = [];
 		await expect(view.locator(".hpp-frame")).toBeVisible();
 		const initialNotes = await notes.count();
-		await view.getByRole("button", { name: "Add SingleFile note" }).click();
+		await activateAnnotationTool(run.page, "note");
+		await frame.locator("p").nth(1).click();
 		await expect(notes).toHaveCount(initialNotes + 1);
 		const firstNote = notes.nth(initialNotes);
 		steps.push({ step: "add note 1", depth: await undoDepth() });
@@ -1795,7 +1810,8 @@ test("undoing mixed note and highlight edits restores the original snapshot", as
 		await move.press("Enter");
 		await expect.poll(undoDepth).toBe(3);
 		steps.push({ step: "collapse note 1", depth: await undoDepth() });
-		await view.getByRole("button", { name: "Add SingleFile note" }).click();
+		await activateAnnotationTool(run.page, "note");
+		await frame.locator("p").nth(1).click();
 		await expect(notes).toHaveCount(initialNotes + 2);
 		steps.push({ step: "add note 2", depth: await undoDepth() });
 		const secondHeader = notes.nth(initialNotes + 1).getByRole("button", { name: "Move or collapse note" });
@@ -1872,6 +1888,7 @@ test("undoing mixed note and highlight edits restores the original snapshot", as
 		try {
 			await run.page.evaluate(() => (window as any).require("electron").clipboard.writeText("HPP sentinel"));
 			await frame.getByText("gamma", { exact: false }).dblclick({ position: { x: 5, y: 5 } });
+			await keepNativeCopyInTestClipboard();
 			const selection = await frame.locator("body").evaluate((body) => body.ownerDocument.getSelection()?.toString());
 			expect(selection?.trim()).toBeTruthy();
 			await run.page.keyboard.press("Control+C");
@@ -2000,6 +2017,7 @@ test("captures the desktop-sized responsive image", async () => {
 	await modalPage.getByRole("button", { name: "Prepare" }).click();
 	await expect(modalPage.getByLabel("Filename")).toHaveValue("Responsive image fixture.html", { timeout: 30_000 });
 	await modalPage.getByRole("button", { name: "Save", exact: true }).click();
+	await modalPage.getByRole("button", { name: "Open", exact: true }).click();
 	const frame = run.page.frameLocator(".workspace-leaf.mod-active .hpp-view iframe.hpp-frame");
 	const image = frame.locator("picture img");
 	await expect(image).toBeVisible();
@@ -2048,6 +2066,7 @@ for (const fixture of [
 				return await app.vault.cachedRead(app.plugins.plugins[id].lastCapturedFile);
 			}, PLUGIN_ID);
 			expect(html).toContain(fixture.expected);
+			await modalPage.getByRole("button", { name: "Done", exact: true }).click();
 		} finally {
 			await run.page.evaluate(() => { Reflect.deleteProperty(navigator.clipboard, "readText"); });
 		}
@@ -2086,6 +2105,7 @@ test("saves responsive Plotly SVG metadata", async () => {
 			style: doc.querySelector("style[data-hpp-responsive-plot-style]")?.textContent?.includes("max-width"),
 		};
 	}, PLUGIN_ID)).toEqual({ viewBox: "0 0 800 400", wrapper: true, inner: true, style: true });
+	await modalPage.getByRole("button", { name: "Done", exact: true }).click();
 	await run.page.evaluate(() => { Reflect.deleteProperty(navigator.clipboard, "readText"); });
 });
 
@@ -2106,13 +2126,14 @@ test("captures a dashboard rendered after load despite continuous updates", asyn
 	}).toBe(true);
 	await modalPage.getByLabel("Page URL").fill(`${captureOrigin}/hydrated-dashboard`);
 	await modalPage.getByRole("button", { name: "Prepare" }).click();
-	await expect(modalPage.getByRole("status")).toContainText("Page ready to save", { timeout: 25_000 });
+	await expect(modalPage.locator(".hpp-capture-status")).toContainText("Page ready to save", { timeout: 25_000 });
 	await expect(modalPage.getByLabel("Filename")).toHaveValue("Dispatch dashboard.html");
 	await modalPage.getByRole("button", { name: "Save", exact: true }).click();
+	await modalPage.getByRole("button", { name: "Open", exact: true }).click();
 	const frame = run.page.frameLocator(".workspace-leaf.mod-active .hpp-view iframe.hpp-frame");
 	await expect(frame.getByRole("heading", { name: "Cedar Valley Power" })).toBeVisible();
 	await expect(frame.getByText("Customers out: 20")).toBeVisible();
-	await expect(frame.locator("svg")).toBeVisible();
+	await expect(frame.locator("main svg")).toBeVisible();
 	await run.page.evaluate(() => { Reflect.deleteProperty(navigator.clipboard, "readText"); });
 });
 
@@ -2137,7 +2158,7 @@ test("probes an explicitly requested capture URL in a disposable vault", async (
 		? `${captureOrigin}/cached-canvas` : process.env.HPP_CAPTURE_PROBE_URL!;
 	await modalPage.getByLabel("Page URL").fill(probeUrl);
 	await modalPage.getByRole("button", { name: "Prepare" }).click();
-	const status = modalPage.getByRole("status");
+	const status = modalPage.locator(".hpp-capture-status");
 	await expect(status).toContainText(/Page ready to save|No page title found|Could not prepare page/, { timeout: 75_000 });
 	const statusText = await status.textContent();
 	const filename = await modalPage.getByLabel("Filename").inputValue();
@@ -2319,7 +2340,7 @@ test("clicking an HTML snapshot activates it after searching a neighboring PDF",
 	await pdfView.locator(".view-header-title-container").click();
 	await expect.poll(() => run.page.evaluate(() => (window as any).app.workspace.activeLeaf?.view.file?.path)).toBe("Focus-test.pdf");
 	await run.page.evaluate(() => (window as any).app.commands.executeCommandById("editor:open-search"));
-	const pdfSearch = pdfView.locator('input[type="search"]');
+	const pdfSearch = pdfView.locator('input[type="search"]:not(.hpp-annotation-filter)');
 	await expect(pdfSearch).toBeFocused();
 	await pdfSearch.fill("PDF");
 	await expect(pdfView.locator(".textLayer .highlight.selected")).toHaveCount(1);
@@ -2334,14 +2355,16 @@ test("clicking an HTML snapshot activates it after searching a neighboring PDF",
 	await input.press("Escape");
 	await pdfSearch.click();
 	const text = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame").getByText("documentation", { exact: true });
+	await hideFixtureNotes();
 	await text.dblclick();
 	await expect.poll(() => text.evaluate((element) => element.ownerDocument.defaultView?.getSelection()?.toString())).toContain("document");
 	const errorsBeforePalette = run.errors.length;
 	await run.page.keyboard.press("Control+P");
 	const palette = run.page.locator(".prompt-input");
 	await expect(palette).toBeVisible();
-	await palette.fill("Search current file");
-	await expect(run.page.locator(".suggestion-item.is-selected")).toContainText("Search current file");
+	const searchName = await run.page.evaluate(() => (window as any).app.commands.commands["editor:open-search"].name as string);
+	await palette.fill(searchName);
+	await expect(run.page.locator(".suggestion-item.is-selected")).toContainText(searchName);
 	await palette.press("Enter");
 	await expect(input).toBeVisible();
 	expect(run.errors.slice(errorsBeforePalette)).toEqual([]);
@@ -2562,7 +2585,8 @@ test("keeps a snapshot selection available to a highlight hotkey from the view h
 			(window as any).copiedSelection = { color, quote: view.selectedQuote?.exact };
 		};
 		const doc = view.frame.contentDocument as Document;
-		const text = doc.querySelector('[data-singlefile-highlight-id="1"]')?.firstChild;
+		// Text inside a saved highlight opens that highlight's actions instead, so select unhighlighted text.
+		const text = Array.from(doc.querySelectorAll("span")).find((span) => span.textContent === "documentation")?.firstChild;
 		if (!text || text.nodeType !== Node.TEXT_NODE) throw new Error("The snapshot text is unavailable.");
 		const range = doc.createRange();
 		range.setStart(text, 0);
@@ -2573,13 +2597,13 @@ test("keeps a snapshot selection available to a highlight hotkey from the view h
 		selection.addRange(range);
 		doc.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
 	}, PLUGIN_ID);
-	await expect.poll(() => run.page.evaluate(() => (window as any).app.workspace.activeLeaf.view.selectedQuote?.exact)).toBe("This domain");
+	await expect.poll(() => run.page.evaluate(() => (window as any).app.workspace.activeLeaf.view.selectedQuote?.exact)).toBe("documentation");
 	await run.page.bringToFront();
 	await run.page.locator("[data-hpp-test-snapshot] .view-header-title-container").click();
 	await run.page.keyboard.press("Control+Alt+8");
 	await expect.poll(() => run.page.evaluate(() => (window as any).copiedSelection)).toEqual({
 		color: "yellow",
-		quote: "This domain",
+		quote: "documentation",
 	});
 	await run.page.evaluate(() => {
 		delete (window as any).app.workspace.activeLeaf.view.addNativeSelectionHighlight;
@@ -2605,9 +2629,11 @@ test("copies selected snapshot text despite a conflicting Ctrl+C command", async
 		});
 		await run.page.bringToFront();
 		const frame = run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame");
+		await hideFixtureNotes();
 		await frame.getByText("documentation", { exact: true }).dblclick();
 		const selection = await frame.locator("body").evaluate((body) => body.ownerDocument.getSelection()?.toString());
 		if (!selection?.trim()) throw new Error("Mouse selection is empty.");
+		await keepNativeCopyInTestClipboard();
 		await run.page.keyboard.press("Control+C");
 		await expect.poll(() => run.page.evaluate(() => (window as any).require("electron").clipboard.readText()))
 			.toBe(selection);
@@ -2630,7 +2656,9 @@ test("hides standalone JavaScript warnings without changing the saved snapshot",
 	}, source);
 	const frame = run.page.frameLocator(".workspace-leaf.mod-active .hpp-view iframe.hpp-frame");
 	await expect(frame.getByText("Saved article content")).toBeVisible();
-	await expect(frame.locator("#nojs-banner")).toHaveCount(0);
+	// The warning stays in the document and is hidden, as the sandbox unit test specifies.
+	await expect(frame.locator("#nojs-banner")).toHaveCount(1);
+	await expect(frame.locator("#nojs-banner")).toBeHidden();
 	const saved = await run.page.evaluate(async () => {
 		const app = (window as any).app;
 		return await app.vault.cachedRead(app.vault.getAbstractFileByPath("Warning-probe.html"));
@@ -2649,7 +2677,8 @@ test("dispatches an assigned highlight hotkey while the snapshot iframe has focu
 			(window as any).highlightedSelection = { color, quote: view.selectedQuote?.exact };
 		};
 		const doc = view.frame.contentDocument as Document;
-		const text = doc.querySelector('[data-singlefile-highlight-id="1"]')?.firstChild;
+		// Text inside a saved highlight opens that highlight's actions instead, so select unhighlighted text.
+		const text = Array.from(doc.querySelectorAll("span")).find((span) => span.textContent === "documentation")?.firstChild;
 		if (!text || text.nodeType !== Node.TEXT_NODE) throw new Error("The snapshot text is unavailable.");
 		const range = doc.createRange();
 		range.setStart(text, 0);
@@ -2661,14 +2690,14 @@ test("dispatches an assigned highlight hotkey while the snapshot iframe has focu
 		doc.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
 	}, PLUGIN_ID);
 	await expect.poll(() => run.page.evaluate(() => (window as any).app.workspace.activeLeaf.view.selectedQuote?.exact))
-		.toBe("This domain");
+		.toBe("documentation");
 	await run.page.locator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame").evaluate((frame) => {
 		(frame as HTMLIFrameElement).focus();
 	});
 	await run.page.keyboard.press("Control+Alt+6");
 	await expect.poll(() => run.page.evaluate(() => (window as any).highlightedSelection)).toEqual({
 		color: "yellow",
-		quote: "This domain",
+		quote: "documentation",
 	});
 	await run.page.evaluate(() => {
 		delete (window as any).app.workspace.activeLeaf.view.addNativeSelectionHighlight;
@@ -2757,16 +2786,29 @@ test("drags an annotation link into another Markdown editor", async () => {
 	await expect(source).toBeVisible();
 	await expect(source).toHaveAttribute("draggable", "true");
 	await expect(target).toBeVisible();
-	await source.dragTo(target);
+	// The default preset copies only the destination; this checks the quote-and-link drag payload.
+	const preset = await run.page.evaluate((id) => {
+		const settings = (window as any).app.plugins.plugins[id].settings;
+		const previous = settings.linkTemplatePreset;
+		settings.linkTemplatePreset = "quote";
+		return previous;
+	}, PLUGIN_ID);
+	try {
+		await source.dragTo(target);
 
-	const value = await run.page.evaluate(() => {
-		const leaf = (window as any).app.workspace.getLeavesOfType("markdown")
-			.find((candidate: any) => candidate.view.file?.path === "Insert.md");
-		if (!leaf) throw new Error("The Insert.md editor is not open.");
-		return leaf.view.editor.getValue();
-	});
-	expect(value).toContain('> "This domain"');
-	expect(value).toContain("[[Snapshot.html#hl=1]]");
+		const value = await run.page.evaluate(() => {
+			const leaf = (window as any).app.workspace.getLeavesOfType("markdown")
+				.find((candidate: any) => candidate.view.file?.path === "Insert.md");
+			if (!leaf) throw new Error("The Insert.md editor is not open.");
+			return leaf.view.editor.getValue();
+		});
+		expect(value).toContain('> "This domain"');
+		expect(value).toContain("[[Snapshot.html#hl=1]]");
+	} finally {
+		await run.page.evaluate(([id, value]) => {
+			(window as any).app.plugins.plugins[id!].settings.linkTemplatePreset = value;
+		}, [PLUGIN_ID, preset]);
+	}
 });
 
 test("keeps the core command unchanged after HTML++ is disabled", async () => {
@@ -2787,6 +2829,24 @@ test("keeps the core command unchanged after HTML++ is disabled", async () => {
 test("logs no errors", () => {
 	expect(run.errors).toEqual([]);
 });
+
+async function hideFixtureNotes(): Promise<void> {
+	// The fixture's saved note covers some words at the default window size.
+	await run.page.frameLocator("[data-hpp-test-snapshot] .hpp-view iframe.hpp-frame").locator("body").evaluate((body) => {
+		for (const note of Array.from(body.querySelectorAll<HTMLElement>("single-file-note"))) note.style.setProperty("display", "none", "important");
+	});
+}
+
+/** Native copy writes the system clipboard, which the test clipboard replaces, so redirect it. */
+async function keepNativeCopyInTestClipboard(): Promise<void> {
+	await run.page.evaluate(() => {
+		const doc = (window as any).app.workspace.activeLeaf.view.frame.contentDocument as Document;
+		doc.addEventListener("copy", (event) => {
+			event.preventDefault();
+			(window as any).require("electron").clipboard.writeText(doc.getSelection()!.toString());
+		}, { once: true });
+	});
+}
 
 async function openSnapshot(): Promise<void> {
 	await run.page.evaluate(async () => {

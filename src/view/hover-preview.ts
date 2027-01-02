@@ -482,7 +482,7 @@ export async function renderHtmlHoverPreview(
 	subpath: string,
 	autoReadable: boolean,
 	reveal: () => void,
-	options: { sourceLeaf?: WorkspaceLeaf | null; onFailed?: () => void } = {},
+	options: { sourceLeaf?: WorkspaceLeaf | null; sourceEl?: HTMLElement; onFailed?: () => void } = {},
 ): Promise<void> {
 	let source: string;
 	try {
@@ -536,8 +536,8 @@ export async function renderHtmlHoverPreview(
 			autoReadable,
 			highlightElements: target.highlightElements,
 			...(target.note ? { targetElements: [target.note.panel ?? target.note.host] } : {}),
-			minReadablePx: minReadablePreviewPx(popover.hoverEl.ownerDocument, popover.hoverEl),
-			noteXHeightRatio: noteXHeightRatio(popover.hoverEl.ownerDocument, popover.hoverEl),
+			minReadablePx: minReadablePreviewPx(popover.hoverEl.ownerDocument, options.sourceEl),
+			noteXHeightRatio: noteXHeightRatio(popover.hoverEl.ownerDocument, options.sourceEl),
 		});
 		previewControls.set(popover.hoverEl, controller);
 		reveal();
@@ -607,6 +607,7 @@ export function registerHtmlHoverPreviews(plugin: Plugin): void {
 			cancelReveal = setTimeoutIn(win, reveal, 2500);
 			void renderHtmlHoverPreview(plugin.app, parent, popover, file, parsed.subpath, (plugin as Plugin & { settings?: { readablePreviewZoom?: boolean } }).settings?.readablePreviewZoom !== false, reveal, {
 				sourceLeaf,
+				sourceEl: target,
 				onFailed: hoverSession ? () => hoverSession?.close() : undefined,
 			}).catch((error: unknown) => {
 				reveal();

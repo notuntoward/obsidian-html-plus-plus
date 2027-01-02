@@ -86,6 +86,13 @@ for (const pdfPlus of [false, true]) for (const mode of ["source", "preview"]) {
 				await expect(input).toBeVisible();
 				await input.fill("420");
 				await expect(input).toHaveValue("420");
+				if (mode === "preview") {
+					// A rerender while the dialog is open replaces the embed it was opened from.
+					const replaced = await handles.first().elementHandle();
+					await run.page.evaluate(() => (window as any).app.workspace.activeLeaf.view.previewMode.rerender(true));
+					await expect.poll(() => replaced!.evaluate(element => element.isConnected)).toBe(false);
+					await expect(handles).toHaveCount(2);
+				}
 				await run.page.getByRole("button", { name: "Apply", exact: true }).click();
 				await expect.poll(async () => (await contents(run.page, file)).split("\n")[0]).toContain("|420]]");
 				await expect(crops.first()).toHaveJSProperty("clientWidth", 420);
@@ -246,7 +253,11 @@ test("area hover grips match native image grips in light/dark themes at normal a
 				document.body.classList.toggle("theme-dark", theme === "dark");
 				document.body.classList.toggle("theme-light", theme === "light");
 			}, theme);
-			await native.hover();
+			// The reference grip must actually be hovered before it is sampled.
+			await expect.poll(async () => {
+				await native.hover();
+				return native.evaluate(el => getComputedStyle(el, "::after").opacity);
+			}).toBe("1");
 			const reference = await native.screenshot({ path: test.info().outputPath(`grip-native-${theme}-${width}.png`) });
 			const properties = (el: Element) => {
 				const grip = getComputedStyle(el, "::after");

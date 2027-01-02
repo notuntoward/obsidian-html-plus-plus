@@ -160,7 +160,7 @@ export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions, o
 	linkedMarks.hidden = pdfPlusCoexistence;
 	const zoom = scroll.createDiv({ cls: "hpp-pdf-native-zoom hpp-zoom-controls hpp-top-zoom", attr: { role: "group", "aria-label": "PDF zoom controls" } });
 	const fitWidthButton = createToolbarButton(zoom, {
-		label: "Fit width", icon: "move-horizontal", className: "hpp-toolbar-button",
+		label: toolbarActions.fit.menuLabel, icon: toolbarActions.fit.icon,
 		dataAction: "pdf-fit-width", tabIndex: 0, action: () => actions.fitWidth(),
 	});
 	if (pdfPlusCoexistence) fitWidthButton.hidden = true;
@@ -259,8 +259,15 @@ export function mountPdfToolbar(host: HTMLElement, actions: PdfToolbarActions, o
 		sidebarToggle?.addEventListener("click", toggleSidebar, true);
 		const zoomOut = left.querySelector<HTMLElement>('[aria-label="Zoom out"]');
 		const zoomIn = left.querySelector<HTMLElement>('[aria-label="Zoom in"]');
-		if (zoomOut) zoom.insertBefore(zoomOut, fitWidthButton);
-		if (zoomIn) zoom.appendChild(zoomIn);
+		const wrapZoom = (id: "zoomOut" | "zoomIn", nativeButton: HTMLElement): HTMLButtonElement => {
+			const { label, icon } = toolbarActions[id];
+			nativeButton.remove();
+			return createToolbarButton(zoom, {
+				label, icon, tabIndex: 0, action: () => nativeButton.click(),
+			});
+		};
+		if (zoomOut) zoom.insertBefore(wrapZoom("zoomOut", zoomOut), fitWidthButton);
+		if (zoomIn) wrapZoom("zoomIn", zoomIn);
 		options?.remove();
 		for (const spacer of left.querySelectorAll(".pdf-toolbar-spacer, .pdf-toolbar-divider")) spacer.remove();
 		if (input && count) {

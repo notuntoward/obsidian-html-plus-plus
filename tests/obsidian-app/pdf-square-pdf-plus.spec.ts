@@ -29,8 +29,14 @@ test("PDF++ renders a combined rectangle and annotation embed as the expected cr
 				const view = app.workspace.getLeavesOfType("pdf").find((leaf: any) => leaf.view.file?.path === "combined.pdf")?.view;
 				const pdfDocument = view?.viewer?.child?.pdfViewer?.pdfDocument;
 				if (!pdfDocument) return "";
-				const items = await (await pdfDocument.getPage(1)).getAnnotations();
-				return items.find((item: any) => item.subtype === "Square")?.id ?? "";
+				try {
+					const items = await (await pdfDocument.getPage(1)).getAnnotations();
+					return items.find((item: any) => item.subtype === "Square")?.id ?? "";
+				} catch (error) {
+					// PDF++ can reload the document mid-read; poll again.
+					if (String(error).includes("Transport destroyed")) return "";
+					throw error;
+				}
 			});
 			return annotation;
 		}, { timeout: 15000 }).toMatch(/^\d+R$/);

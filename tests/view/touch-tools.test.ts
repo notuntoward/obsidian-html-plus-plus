@@ -90,6 +90,45 @@ describe("shared annotation touch gestures", () => {
 			expect(s.callbacks.pan).not.toHaveBeenCalled();
 		} finally { s.close(); }
 	});
+	it("starts a mouse marquee only after a blank-space drag, preserving ordinary blank clicks", () => {
+		const s = surface();
+		s.callbacks.pointFor = (event) => ({ x: event.clientX, y: event.clientY, page: 1 });
+		Object.assign(s.callbacks, { clearSelection: vi.fn() });
+		const mousePointer = (type: string, x: number) => s.host.dispatchEvent(new PointerEvent(type, {
+			bubbles: true, cancelable: true, pointerType: "mouse", pointerId: 7,
+			button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: x, clientY: 30,
+		}));
+		try {
+			expect(mousePointer("pointerdown", 30)).toBe(true);
+			expect(mousePointer("pointerup", 30)).toBe(true);
+			expect(s.callbacks.selectStart).not.toHaveBeenCalled();
+			expect(s.callbacks.clearSelection).toHaveBeenCalledOnce();
+
+			mousePointer("pointerdown", 30);
+			mousePointer("pointermove", 50);
+			expect(s.callbacks.selectStart).toHaveBeenCalledOnce();
+			expect(s.callbacks.selectStart).toHaveBeenCalledWith({ x: 30, y: 30, page: 1, pressure: 1 });
+			expect(s.callbacks.selectMove).toHaveBeenCalledWith({ x: 50, y: 30, page: 1, pressure: 1 });
+			mousePointer("pointerup", 50);
+			expect(s.callbacks.selectEnd).toHaveBeenCalledOnce();
+		} finally { s.close(); }
+	});
+	it("leaves blank-space mouse drags to native text highlighting when that tool is active", () => {
+		const s = surface();
+		s.callbacks.pointFor = (event) => ({ x: event.clientX, y: event.clientY, page: 1 });
+		s.callbacks.textHighlightActive = () => true;
+		const mousePointer = (type: string, x: number) => s.host.dispatchEvent(new PointerEvent(type, {
+			bubbles: true, cancelable: true, pointerType: "mouse", pointerId: 8,
+			button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: x, clientY: 30,
+		}));
+		try {
+			mousePointer("pointerdown", 30);
+			mousePointer("pointermove", 50);
+			mousePointer("pointerup", 50);
+			expect(s.callbacks.selectStart).not.toHaveBeenCalled();
+			expect(s.callbacks.selectMove).not.toHaveBeenCalled();
+		} finally { s.close(); }
+	});
 	it("draws with a finger only by explicit choice and cancels that mark when another finger arrives", () => {
 		const s = surface();
 		const cancel = vi.fn();
@@ -279,7 +318,7 @@ describe("compact shared highlight actions", () => {
 		const app = new App(), host = document.createElement("div");
 		const pdf = new PdfInkSession(app.workspace.getLeaf(), new TFile(), {
 			viewer: () => null, enabled: () => true, readStoredInk: async () => [], readDocumentBytes: async () => new Uint8Array(),
-			save: async () => null, copyLink: async () => {}, onToolState: vi.fn(), onHistoryChange: vi.fn(),
+			save: async () => null, copyLink: async () => true, onToolState: vi.fn(), onHistoryChange: vi.fn(),
 		});
 		Object.defineProperty(html, "doc", { value: document });
 		Object.defineProperty(pdf, "geometry", { value: () => ({
@@ -305,7 +344,7 @@ describe("compact shared highlight actions", () => {
 		expect([...session.editor.selection].sort()).toEqual(["ink-a", "ink-b"]);
 	});
 	it("uses the full annotation toolbar for ink, with notes, backlinks, formats and stroke selection", async () => {
-		const note = vi.fn(), linked = vi.fn(), copy = vi.fn(), pick = vi.fn(), clear = vi.fn();
+		const note = vi.fn(), linked = vi.fn(), copy = vi.fn(async () => false), pick = vi.fn(), clear = vi.fn();
 		const callbacks = {
 			onColor: vi.fn(), onCopyLink: copy, onDelete: vi.fn(), onDeselect: clear,
 			onSelectStrokes: pick,
@@ -330,6 +369,32 @@ describe("compact shared highlight actions", () => {
 			expect(pick).toHaveBeenCalledOnce(); expect(copy).toHaveBeenCalledOnce(); expect(clear).toHaveBeenCalledOnce();
 		} finally { bar.destroy(); }
 	});
+	it("keeps a failed copy open and dismisses only the presentation that copied successfully", async () => {
+		const host = document.createElement("div");
+		const toolbar = host.createDiv();
+		Object.assign(toolbar, { show: () => { toolbar.hidden = false; } });
+		document.body.append(host);
+		const copy = vi.fn<HighlightActions["copy"]>().mockResolvedValueOnce(false).mockResolvedValue(true);
+		const actions: HighlightActions = {
+			kind: "textbox", showColors: false, label: (color) => color, recolor: vi.fn(),
+			noteLabel: "Add note", note: vi.fn(), copy, copyText: vi.fn(), remove: vi.fn(),
+		};
+		const render = (dismiss: () => void) => showHighlightToolbar(toolbar, host, new DOMRect(0, 0, 900, 600),
+			{ left: 20, top: 100, bottom: 120 }, { linkTemplate: "{link}" }, actions, vi.fn(), dismiss);
+		const clickCopy = () => toolbar.querySelector<HTMLButtonElement>('[aria-label="Copy text box link"]')!.click();
+		const dismiss = vi.fn(() => { toolbar.hidden = true; });
+		try {
+			render(dismiss); clickCopy();
+			await Promise.resolve();
+			expect(toolbar.hidden).toBe(false);
+			clickCopy(); render(() => { toolbar.hidden = true; });
+			await Promise.resolve();
+			expect(toolbar.hidden).toBe(false);
+			clickCopy();
+			await Promise.resolve();
+			expect(toolbar.hidden).toBe(true);
+		} finally { host.remove(); }
+	});
 	it("shows a direct linking-note action only when a backlink exists", () => {
 		const host = document.createElement("div");
 		const toolbar = document.createElement("div");
@@ -342,7 +407,7 @@ describe("compact shared highlight actions", () => {
 		};
 		const show = vi.fn();
 		const render = () => showHighlightToolbar(toolbar, host, new DOMRect(0, 0, 900, 600),
-			{ left: 20, top: 100, bottom: 120 }, { linkTemplate: "{link}" }, actions, show);
+			{ left: 20, top: 100, bottom: 120 }, { linkTemplate: "{link}" }, actions, show, vi.fn());
 		try {
 			render();
 			expect(toolbar.textContent).toContain("Copy link");

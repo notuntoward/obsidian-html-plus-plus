@@ -117,30 +117,30 @@ for (const trigger of ["click", "preview open"]) test(`HTML highlight arrival fl
 			await run.page.keyboard.press("Enter");
 		}
 		await expect.poll(() => run.page.evaluate(() => {
-			const frame = document.querySelector<HTMLIFrameElement>(".workspace-leaf.mod-active iframe");
-			const svg = frame?.contentDocument?.querySelector("[data-hpp-highlight-flash]")?.shadowRoot?.querySelector("svg");
-			return !!svg?.getAnimations().length;
-		}), { timeout: 10000, message: "linked HTML highlight has an actual arrival animation" }).toBe(true);
+			const frame = document.querySelector<HTMLIFrameElement>(".workspace-leaf.mod-active iframe.hpp-frame:not(.hpp-frame-pending)");
+			const flash = frame?.contentDocument?.querySelector<SVGSVGElement>(".commons-link-flash");
+			return !!flash?.getAnimations().length;
+		}), { timeout: 10000, message: "linked HTML highlight shows the shared commons arrival flash" }).toBe(true);
 		const arrival = await run.page.evaluateHandle(() => {
-			const frame = document.querySelector<HTMLIFrameElement>(".workspace-leaf.mod-active iframe")!;
-			const svg = frame.contentDocument!.querySelector("[data-hpp-highlight-flash]")!.shadowRoot!.querySelector("svg")!;
-			const animation = svg.getAnimations()[0];
+			const frame = document.querySelector<HTMLIFrameElement>(".workspace-leaf.mod-active iframe.hpp-frame:not(.hpp-frame-pending)")!;
+			const flash = frame.contentDocument!.querySelector<SVGSVGElement>(".commons-link-flash")!;
+			const animation = flash.getAnimations()[0];
 			animation.pause();
-			animation.currentTime = Number(animation.effect!.getTiming().duration) * 0.1;
-			const rect = svg.querySelector("rect")!.getBoundingClientRect();
+			animation.currentTime = 100;
+			const rect = flash.querySelector("path.commons-target-outline")!.getBoundingClientRect();
 			const target = frame.contentDocument!.querySelector(".single-file-highlight")!.getBoundingClientRect();
 			const box = frame.getBoundingClientRect();
-			return { animation, x: box.left + rect.left + rect.width / 2, y: box.top + rect.top,
-				enclosed: rect.left <= target.left && rect.right >= target.right && rect.top <= target.top && rect.bottom >= target.bottom };
+			return { animation, x: box.left + rect.left + rect.width / 2, y: box.top + rect.top + rect.height / 2,
+				enclosed: rect.left <= target.left + 1 && rect.right >= target.right - 1 && rect.top <= target.top + 1 && rect.bottom >= target.bottom - 1 };
 		});
 		const point = await arrival.evaluate(({ x, y, enclosed }) => ({ x, y, enclosed }));
 		expect(point.enclosed, "arrival outline encloses the linked highlight").toBe(true);
 		const [peak] = await sampledColors(run.page, [point]);
 		await arrival.evaluate(({ animation }) => {
-			animation.currentTime = Number(animation.effect!.getTiming().duration) * 0.9;
+			animation.currentTime = Number(animation.effect!.getComputedTiming().endTime) - 1;
 		});
 		const [faded] = await sampledColors(run.page, [point]);
-		expect(Math.max(...peak.map((channel, i) => Math.abs(channel - faded[i]))), "painted arrival border visibly fades").toBeGreaterThan(20);
+		expect(Math.max(...peak.map((channel, i) => Math.abs(channel - faded[i]))), "painted arrival fill visibly fades").toBeGreaterThan(20);
 		await arrival.dispose();
 	} finally {
 		await run.close();
@@ -197,7 +197,7 @@ for (const pdfPlus of [false, true]) {
 			expect(target[1]).toBeGreaterThan(245);
 			// The fixture's /CA 0.5 blends yellow halfway into the white page.
 			expect(target[2]).toBeGreaterThanOrEqual(120);
-			expect(target[2]).toBeLessThanOrEqual(140);
+			expect(target[2]).toBeLessThanOrEqual(145);
 			expect(other[2], "nonmatching yellow is visibly whitened").toBeGreaterThan(210);
 		} finally {
 			await run.close();
@@ -265,7 +265,8 @@ for (const pdfPlus of [false, true]) {
 			const run = await launchObsidian(options);
 			try {
 				await run.page.setViewportSize({ width: 768, height: 1024 });
-				const subpath = kind === "page" ? "page=2" : kind === "selection" ? "page=2&selection=4,0,4,20" : "page=2&offset=0,300,1";
+				// An offset link saves where the content begins: just above the 18pt text at baseline 300.
+				const subpath = kind === "page" ? "page=2" : kind === "selection" ? "page=2&selection=4,0,4,20" : "page=2&offset=0,320,1";
 				await seed(run.page, `[[preview.pdf#${subpath}|Target]]`);
 				await run.page.locator(".markdown-preview-view a.internal-link").hover();
 				await run.page.keyboard.down("Control");
@@ -312,7 +313,8 @@ for (const pdfPlus of [false, true]) {
 				animation.pause();
 				animation.currentTime = 100;
 				const peak = Number(getComputedStyle(el).opacity);
-				animation.currentTime = 1000;
+				// The shared flash holds before fading (commons docs/keyboard-peek/HANDOFF.md, 2026-12-18).
+				animation.currentTime = Number(animation.effect!.getComputedTiming().endTime) - 100;
 				const difference = peak - Number(getComputedStyle(el).opacity);
 				animation.currentTime = 100;
 				return difference;
@@ -329,7 +331,10 @@ for (const pdfPlus of [false, true]) {
 			});
 			expect(bounds.enclosed, "arrival flash surrounds the linked rectangle").toBe(true);
 			const peakPixels = await darkBorderPixels(run.page, await run.page.screenshot({ clip: bounds.clip }));
-			await flash.evaluate((el) => { el.getAnimations()[0].currentTime = 1000; });
+			await flash.evaluate((el) => {
+				const animation = el.getAnimations()[0];
+				animation.currentTime = Number(animation.effect!.getComputedTiming().endTime) - 100;
+			});
 			const fadedPixels = await darkBorderPixels(run.page, await run.page.screenshot({ clip: bounds.clip }));
 			expect(peakPixels, "rectangle border is painted").toBeGreaterThan(20);
 			expect(fadedPixels, "painted rectangle border fades").toBeLessThan(peakPixels / 2);

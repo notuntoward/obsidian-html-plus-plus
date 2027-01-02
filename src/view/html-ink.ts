@@ -1,4 +1,4 @@
-import { Notice } from "obsidian";
+import type { App, WorkspaceLeaf } from "obsidian";
 import {
 	InkEditor,
 	cloneInkStroke,
@@ -44,7 +44,8 @@ export interface HtmlInkCallbacks {
 	textHighlightActive?(): boolean;
 	zoom(factor: number, point: { x: number; y: number }): void;
 	save(records: readonly { stroke: InkStroke; anchor: HTMLElement }[]): Promise<boolean>;
-	copyLink?(ids: string[], preset?: LinkTemplatePreset): Promise<void>;
+	copyLink?(ids: string[], preset?: LinkTemplatePreset): Promise<boolean>;
+	popupOwner?: { app: App; leaf: WorkspaceLeaf };
 	annotationActions?(strokes: readonly InkStroke[]): ReturnType<NonNullable<InkSelectionBarCallbacks["annotationActions"]>>;
 	settings?: CopyPresetSettings;
 	onToolState(state: InkToolbarState): void;
@@ -71,6 +72,7 @@ export class HtmlInkSession {
 	private synced = new Map<string, InkStroke>();
 	private deletedIds = new Set<string>();
 	private lassoPoints: InkPoint[] | null = null;
+	private marqueeStart: InkPointerPoint | null = null;
 	private movingSelection: { startX: number; startY: number } | null = null;
 	private strokePicking = false;
 	private pendingAnchor: HTMLElement | null = null;
@@ -203,7 +205,7 @@ export class HtmlInkSession {
 		this.attached = true;
 		this.selectionBar = createInkSelectionBar(this.outerDoc, {
 			onColor: (name) => this.selectColorForSelection(name),
-			onCopyLink: (preset) => void this.copySelectionLink(preset).catch((error: unknown) => new Notice("HTML++ could not copy ink: " + String(error), 0)),
+			onCopyLink: (preset) => this.copySelectionLink(preset),
 			onDelete: () => this.deleteSelection(),
 			onDeselect: () => this.deselect(),
 			settings: this.callbacks.settings,
@@ -213,7 +215,7 @@ export class HtmlInkSession {
 				if (!await this.flush()) throw new Error("The selected ink could not be saved.");
 				return this.callbacks.annotationActions!(this.editor.getSelectedStrokes());
 			} : undefined,
-		}, { showCopyLink: !!this.callbacks.copyLink });
+		}, { showCopyLink: !!this.callbacks.copyLink, owner: this.callbacks.popupOwner });
 		const overlay = this.doc.createElementNS("http://www.w3.org/2000/svg", "svg");
 		overlay.setAttribute("class", "hpp-html-ink-overlay");
 		overlay.setAttribute("width", "100%");
@@ -275,8 +277,6 @@ export class HtmlInkSession {
 		this.editor.loadStrokes([]);
 		this.synced.clear();
 		this.anchors.clear();
-		this.selectionBar?.destroy();
-		this.selectionBar = null;
 	}
 
 	private disposeDom(): void {
@@ -296,7 +296,8 @@ export class HtmlInkSession {
 		this.overlay = null;
 		this.overlayPaths.clear();
 		this.overlayLasso = null;
-		this.selectionBar?.hide();
+		this.selectionBar?.destroy();
+		this.selectionBar = null;
 		this.lassoPoints = null;
 		this.movingSelection = null;
 		this.pendingAnchor = null;
@@ -445,6 +446,15 @@ export class HtmlInkSession {
 			},
 			selectStart: (point) => {
 				const hit = this.strokeAt(point.x, point.y, 6);
+				if (!hit && !this.strokePicking) {
+					this.editor.clearSelection();
+					this.hideSelectionBar();
+					this.marqueeStart = point;
+					this.lassoPoints = [{ x: point.x, y: point.y }];
+					this.render();
+					return;
+				}
+				this.marqueeStart = null;
 				if (hit) selectInkDrawingAt(this.editor, hit, this.strokePicking);
 				if (this.editor.selection.size && !this.strokePicking) {
 					this.movingSelection = { startX: point.x, startY: point.y };
@@ -453,9 +463,33 @@ export class HtmlInkSession {
 				this.render();
 			},
 			selectMove: (point) => {
-				if (this.movingSelection) this.moveSelectionTo(point);
+				if (this.movingSelection) {
+					this.moveSelectionTo(point);
+				} else if (this.marqueeStart) {
+					const start = this.marqueeStart;
+					this.lassoPoints = [
+						{ x: start.x, y: start.y },
+						{ x: point.x, y: start.y },
+						{ x: point.x, y: point.y },
+						{ x: start.x, y: point.y },
+						{ x: start.x, y: start.y },
+					];
+					this.render();
+				}
 			},
 			selectEnd: (last) => {
+				if (this.marqueeStart) {
+					const start = this.marqueeStart;
+					this.marqueeStart = null;
+					this.lassoPoints = null;
+					if (last && Math.hypot(last.x - start.x, last.y - start.y) >= 3) {
+						this.editor.selectRectangle(start, last, 1);
+					}
+					this.render();
+					if (this.editor.selection.size) this.showSelectionBar();
+					else this.hideSelectionBar();
+					return;
+				}
 				if (last && this.movingSelection) this.moveSelectionTo(last);
 				if (this.movingSelection) {
 					this.movingSelection = null;
@@ -561,11 +595,11 @@ export class HtmlInkSession {
 		return true;
 	}
 
-	async copySelectionLink(preset?: LinkTemplatePreset): Promise<void> {
-		if (!this.callbacks.copyLink) return;
+	async copySelectionLink(preset?: LinkTemplatePreset): Promise<boolean> {
+		if (!this.callbacks.copyLink) return false;
 		if (!await this.flush()) throw new Error("The selected ink could not be saved.");
 		const ids = this.editor.getSelectedStrokes().map((stroke) => stroke.id);
-		if (ids.length) await this.callbacks.copyLink(ids, preset);
+		return ids.length > 0 && await this.callbacks.copyLink(ids, preset);
 	}
 
 	private render(): void {

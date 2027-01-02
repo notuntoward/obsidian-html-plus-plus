@@ -172,6 +172,39 @@ test("HTML and PDF toolbars share the same right-side control group and overflow
 	}
 });
 
+test("visible PDF zoom controls use the same glyphs and sizing as HTML", async () => {
+	const run = await launchObsidian();
+	const { page } = run;
+	const zoom = () => page.locator(".workspace-leaf.mod-active .hpp-top-toolbar .hpp-top-zoom");
+	const readZoom = async () => {
+		await expect(zoom().locator("svg:visible")).toHaveCount(3);
+		return zoom().locator("svg").evaluateAll((icons) => icons.map((icon) => {
+			const button = icon.parentElement!;
+			const { width, height } = icon.getBoundingClientRect();
+			return { glyph: icon.innerHTML, width, height,
+				buttonWidth: button.getBoundingClientRect().width, buttonHeight: button.getBoundingClientRect().height };
+		}));
+	};
+	try {
+		await createAndOpen(run, "zoom.html", "<!doctype html><html><body><p>Zoom example</p></body></html>");
+		await expect(zoom().locator(".lucide-minus, .lucide-move-horizontal, .lucide-plus")).toHaveCount(3);
+		const html = await readZoom();
+		const pdf = buildSyntheticPdf([[{ text: "Zoom example", size: 14, x: 72, y: 720 }]]);
+		await createAndOpen(run, "zoom.pdf", Array.from(pdf));
+		expect(await readZoom(), "PDF zoom glyphs and sizing match HTML").toEqual(html);
+
+		const scale = () => page.evaluate(() => (window as any).app.workspace.activeLeaf.view.viewer.child.pdfViewer.pdfViewer.currentScale as number);
+		const before = await scale();
+		await zoom().getByLabel("Zoom in").click();
+		await expect.poll(scale).toBeGreaterThan(before);
+		const enlarged = await scale();
+		await zoom().getByLabel("Zoom out").click();
+		await expect.poll(scale).toBeLessThan(enlarged);
+	} finally {
+		await run.close();
+	}
+});
+
 test("both toolbars keep the overflow menu available in narrow panes with matching displaced actions", async () => {
 	const pdf = buildSyntheticPdf([[{ text: "Page 1", size: 14, x: 72, y: 720 }]], {}, undefined, 842);
 	const html = "<!doctype html><html><body><main><h1>One</h1><p>Two</p></main></body></html>";

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { App } from "obsidian";
-import { launchObsidian } from "./harness";
+import { launchObsidian, PLUGIN_ID } from "./harness";
 
 test("Ctrl-hovering an HTML backlink keeps its fill and opens the marked Markdown reference", async () => {
 	const run = await launchObsidian();
@@ -144,15 +144,16 @@ test("ordinary HTML links reuse the existing snapshot tab", async () => {
 	const run = await launchObsidian();
 	const page = run.page;
 	try {
-		await page.evaluate(async () => {
+		await page.evaluate(async (id) => {
 			const app = Reflect.get(window, "app");
+			app.plugins.plugins[id].settings.openHighlightsInLeftGroup = false;
 			const snapshot = app.workspace.getLeaf("tab");
 			await snapshot.openFile(app.vault.getFileByPath("Snapshot.html"));
 			Reflect.set(window, "ordinaryHtmlLeaf", snapshot);
 			const note = app.workspace.getLeaf("tab");
 			await note.openFile(app.vault.getFileByPath("References.md"), { state: { mode: "preview" } });
 			app.workspace.setActiveLeaf(note, { focus: true });
-		});
+		}, PLUGIN_ID);
 		await page.locator(".workspace-leaf.mod-active .markdown-preview-view a.internal-link").click();
 		await expect.poll(() => page.evaluate(() => {
 			const app = Reflect.get(window, "app");

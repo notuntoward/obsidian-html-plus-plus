@@ -181,11 +181,14 @@ test("captures, embeds, navigates, recolors and deletes a rectangular HTML area"
 	await actions.getByRole("button", { name: "Copy area link" }).click();
 	const embeddedLink = await run.page.evaluate(() => (window as any).require("electron").clipboard.readText() as string);
 	expect(embeddedLink).toMatch(/^!\[\[Area fixture\.html#area=1&v=1&anchor=hpp-area-anchor-1&rect=[^&]+&width=[^&]+&color=yellow\]\]$/);
+	await expect(actions, "copying an HTML area link dismisses its toolbar").toBeHidden({ timeout: 2000 });
+	await frame.locator('[data-hpp-area-edge="top"]').click({ position: { x: 10, y: 2 } });
 	await actions.getByRole("button", { name: "Copy link as" }).click();
 	const copyMenu = run.page.locator(".menu:visible");
 	await expect(copyMenu).toBeVisible();
+	await expect(actions, "opening the format chooser keeps its parent toolbar visible").toBeVisible();
 	await copyMenu.getByText("Link only", { exact: true }).click();
-	await expect(actions).toBeVisible();
+	await expect(actions, "copying a chosen format dismisses its toolbar").toBeHidden();
 	const explicitLink = await run.page.evaluate(() => (window as any).require("electron").clipboard.readText() as string);
 	expect(explicitLink).toMatch(/^\[\[Area fixture\.html#area=1&v=1&anchor=hpp-area-anchor-1&rect=[^&]+&width=[^&]+&color=yellow\]\]$/);
 

@@ -835,8 +835,7 @@
 	cursor: crosshair !important;
 }
 
-.hpp-pdf-toolbar { overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
-.hpp-pdf-toolbar .hpp-toolbar-scroll { min-width: 240px; }
+.hpp-pdf-toolbar { overflow: hidden; }
 .hpp-pdf-toolbar [hidden] { display: none !important; }
 
 .hpp-pdf-toolbar .hpp-toolbar-scroll > .pdf-toolbar {

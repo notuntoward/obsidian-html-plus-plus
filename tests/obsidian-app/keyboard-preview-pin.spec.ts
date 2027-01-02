@@ -75,6 +75,8 @@ test("html preview: Ctrl+Enter pins, Ctrl+N/P scroll inside the snapshot, Ctrl+G
 		await expect.poll(modEnterBaked).toBe(false);
 		// The exact conflicting binding is suppressed; unrelated Mod+Enter commands are preserved.
 		expect(await unrelatedModEnterBaked()).toBe(true);
+		// Obsidian runs a preserved command before the peek sees the chord, so unbind it before pinning.
+		await page.evaluate(() => Reflect.get(window, "app").hotkeyManager.removeHotkeys("editor:open-search"));
 		await page.keyboard.press("Control+Enter");
 		expect(await leafCount()).toBe(leavesBefore);
 		await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe("IFRAME");
@@ -414,13 +416,13 @@ test("plain Enter replaces the source tab with the destination", async () => {
 			const app = Reflect.get(window, "app");
 			return {
 				paths: app.workspace.getLeavesOfType("markdown").map((l: { view?: { file?: { path?: string } } }) => l.view?.file?.path),
-				activeEl: document.activeElement?.tagName,
 			};
 		});
 		// Same tab replaced: the source note is gone from the tab set.
 		expect(state.paths).not.toContain("KeyboardMd.md");
 		expect(state.paths).toContain("Long Target.md");
-		expect(state.activeEl).toBe("DIV");
+		// The destination editor takes focus shortly after its file is reported.
+		await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe("DIV");
 		if (run.errors.length) throw new Error("Page errors: " + run.errors.join(String.fromCharCode(10)));
 	} finally {
 		await run.close();

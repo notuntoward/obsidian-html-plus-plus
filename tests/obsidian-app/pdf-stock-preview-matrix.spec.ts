@@ -1,8 +1,9 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { launchObsidian } from "./harness";
+import { test } from "./shared";
+import { inMatrix } from "./matrix";
 import { buildSyntheticPdf, samplePdf } from "./fixtures/build-synthetic-pdf";
 
 const STEADY_LINKS_REPO = "C:/Users/scott/repos/obsidian-steady-links";
@@ -22,7 +23,8 @@ function hash(path: string): string {
 function linkFor(kind: Kind, syntax: Syntax, annotation: string): string {
 	const subpaths: Record<Kind, string> = {
 		page: "page=2",
-		selection: "page=2&selection=2,0,2,20",
+		// Obsidian's selection= indices are PDF.js text items (data-idx), which skip line breaks.
+		selection: "page=2&selection=4,0,4,20",
 		rectangle: "page=2&rect=" + RECT.join(","),
 		offset: "page=2&offset=0,300,1",
 		annotation: "page=2&annotation=" + annotation,
@@ -47,10 +49,10 @@ async function seed(page: Page): Promise<string> {
 		const annotation = pageEl?.querySelector<HTMLElement>("section.highlightAnnotation[data-annotation-id]");
 		const rect = annotation?.getBoundingClientRect();
 		if (!annotation || !rect || rect.width <= 1 || rect.height <= 1 || spans.length < 3) return null;
-		return { id: annotation.dataset.annotationId, spans: spans.map((span) => span.textContent), textFound: spans[2]?.textContent?.includes(text) };
+		return { id: annotation.dataset.annotationId, spans: spans.map((span) => span.textContent), item: spans.find((span) => span.textContent?.includes(text))?.dataset.idx };
 	}, SEARCH_TEXT, { timeout: 20_000 }).then((value) => value.jsonValue());
 	if (!info) throw new Error("Synthetic PDF page 2 did not render its text and annotation");
-	expect(info.textFound, "selection index 2 must address the synthetic highlighted sentence").toBe(true);
+	expect(info.item, "the selection link must name the synthetic highlighted sentence").toBe("4");
 	expect(info.spans[0]).toContain("SYNTHETIC PAGE 2");
 	expect(info.id).toBeTruthy();
 	await page.evaluate(() => {
@@ -132,12 +134,21 @@ async function inspect(page: Page) {
 		const outlineStyle = outline ? getComputedStyle(outline) : null;
 		const text = Array.from(targetPage?.querySelectorAll<HTMLElement>(".textLayer > span") ?? []).find((span) => span.textContent?.includes("HIGHLIGHTED SENTENCE"));
 		let selectedText: DOMRect | undefined;
-		const textNode = text?.firstChild;
-		if (textNode?.nodeType === Node.TEXT_NODE && (textNode.textContent?.length ?? 0) >= 20) {
+		if (text) {
+			// Highlighting splits the span into child nodes.
+			const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
 			const range = document.createRange();
-			range.setStart(textNode, 0);
-			range.setEnd(textNode, 20);
-			selectedText = range.getBoundingClientRect();
+			let remaining = 20;
+			for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+				const length = node.textContent?.length ?? 0;
+				if (remaining === 20) range.setStart(node, 0);
+				if (length >= remaining) {
+					range.setEnd(node, remaining);
+					selectedText = range.getBoundingClientRect();
+					break;
+				}
+				remaining -= length;
+			}
 		}
 		const annotation = targetPage?.querySelector<HTMLElement>("section.highlightAnnotation[data-annotation-id]");
 		const toRect = (r: DOMRect | undefined) => r ? { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height } : null;
@@ -154,13 +165,14 @@ async function inspect(page: Page) {
 	});
 }
 
-for (const syntax of ["Markdown", "wiki"] as const) {
-	for (const trigger of ["keyboard", "hover"] as const) {
-		for (const kind of ["page", "selection", "rectangle", "offset", "annotation", "search"] as const) {
-			test("stock " + syntax + " " + trigger + " " + kind + " preview", async () => {
+for (const [s, syntax] of (["Markdown", "wiki"] as const).entries()) {
+	for (const [t, trigger] of (["keyboard", "hover"] as const).entries()) {
+		for (const [k, kind] of (["page", "selection", "rectangle", "offset", "annotation", "search"] as const).entries()) {
+			if (!inMatrix(s, t, k)) continue;
+			test("stock " + syntax + " " + trigger + " " + kind + " preview", async ({ launch }) => {
 				test.setTimeout(90_000);
 				const bundleHash = hash(join(STEADY_LINKS_REPO, "main.js"));
-				const run = await launchObsidian({ steadyLinksRepo: STEADY_LINKS_REPO });
+				const run = await launch({ steadyLinksRepo: STEADY_LINKS_REPO });
 				const page = run.page;
 				try {
 					expect(hash(join(run.vault, ".obsidian", "plugins", "steady-links", "main.js"))).toBe(bundleHash);
@@ -185,8 +197,7 @@ for (const syntax of ["Markdown", "wiki"] as const) {
 					expect(state.page!.top).toBeLessThan(state.viewport!.bottom);
 					if (kind === "offset") {
 						const targetY = state.page!.top + state.page!.height * (842 - 300) / 842;
-						const viewportY = state.viewport!.top + state.viewport!.height / 2;
-						expect(Math.abs(targetY - viewportY)).toBeLessThan(30);
+						expect(Math.abs(targetY - state.viewport!.top - 8), "saved point sits near the preview top").toBeLessThan(12);
 					}
 					if (kind === "selection" || kind === "annotation" || kind === "rectangle") {
 						const outline = state.outline!;
@@ -228,9 +239,9 @@ for (const syntax of ["Markdown", "wiki"] as const) {
 }
 
 for (const [number, y] of [[3, 600], [4, 400]] as const) {
-	test("table offset on page " + number + " centers preview context and preserves the full-viewer XYZ destination", async () => {
+	test("table offset on page " + number + " previews the point near the top and preserves the full-viewer XYZ destination", async ({ launch }) => {
 		test.setTimeout(60_000);
-		const run = await launchObsidian({ steadyLinksRepo: STEADY_LINKS_REPO });
+		const run = await launch({ steadyLinksRepo: STEADY_LINKS_REPO });
 		const page = run.page;
 		try {
 			expect(await page.evaluate(() => !!(window as any).app.plugins.plugins["pdf-plus"])).toBe(false);
@@ -251,8 +262,8 @@ for (const [number, y] of [[3, 600], [4, 400]] as const) {
 				if (!scroller || !target) return Infinity;
 				const box = target.getBoundingClientRect();
 				const viewport = scroller.getBoundingClientRect();
-				return Math.abs(box.top + box.height * (842 - y) / 842 - viewport.top - viewport.height / 2);
-			}, { number, y }), { timeout: 3000, message: "preview keeps visible context above and below the XYZ point" }).toBeLessThan(12);
+				return Math.abs(box.top + box.height * (842 - y) / 842 - viewport.top - 8);
+			}, { number, y }), { timeout: 3000, message: "preview starts at the XYZ point" }).toBeLessThan(6);
 			await page.keyboard.press("Control+Enter");
 			await page.keyboard.up("Control");
 			await page.keyboard.press("Enter");
@@ -271,9 +282,9 @@ for (const [number, y] of [[3, 600], [4, 400]] as const) {
 	});
 }
 
-test("rectangle keyboard peek works with the stock PDF already open", async () => {
+test("rectangle keyboard peek works with the stock PDF already open", async ({ launch }) => {
 	test.setTimeout(60_000);
-	const run = await launchObsidian({ steadyLinksRepo: STEADY_LINKS_REPO });
+	const run = await launch({ steadyLinksRepo: STEADY_LINKS_REPO });
 	const page = run.page;
 	try {
 		const { pdf } = samplePdf();
@@ -295,8 +306,8 @@ test("rectangle keyboard peek works with the stock PDF already open", async () =
 });
 
 for (const trigger of ["caret", "exposed caret", "exposed mouse"] as const) {
-	test("inline crop opens a clean rectangle peek via " + trigger, async () => {
-		const run = await launchObsidian({ steadyLinksRepo: STEADY_LINKS_REPO });
+	test("inline crop opens a clean rectangle peek via " + trigger, async ({ launch }) => {
+		const run = await launch({ steadyLinksRepo: STEADY_LINKS_REPO });
 		try {
 			const { page } = run;
 			await page.evaluate(async ({ bytes, name, rect }) => {

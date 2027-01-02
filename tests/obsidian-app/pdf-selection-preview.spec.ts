@@ -1,6 +1,8 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { writeFileSync } from "node:fs";
-import { launchObsidian, type PinnedRelease } from "./harness";
+import { type PinnedRelease } from "./harness";
+import { test } from "./shared";
+import { inMatrix } from "./matrix";
 import { selectionPdf } from "./fixtures/build-synthetic-pdf";
 
 const PDF_PLUS: PinnedRelease = {
@@ -43,11 +45,12 @@ async function paintedOutlinePixels(page: Page, screenshot: Buffer, rect: { left
 	}, { bytes: Array.from(screenshot), rect });
 }
 
-for (const pdfPlus of [false, true]) {
-	for (const gesture of ["hover", "editor hover", "keyboard"] as const) {
-		for (const item of CASES) {
-			test(`PDF++ ${pdfPlus ? "on" : "off"} ${gesture}: encloses ${item.name}`, async ({}, testInfo) => {
-				const run = await launchObsidian({
+for (const [p, pdfPlus] of [false, true].entries()) {
+	for (const [g, gesture] of (["hover", "editor hover", "keyboard"] as const).entries()) {
+		for (const [i, item] of CASES.entries()) {
+			if (!inMatrix(p, g, i)) continue;
+			test(`PDF++ ${pdfPlus ? "on" : "off"} ${gesture}: encloses ${item.name}`, async ({ launch }, testInfo) => {
+				const run = await launch({
 					steadyLinksRepo: "C:/Users/scott/repos/obsidian-steady-links",
 					...(pdfPlus ? { pdfPlus: { release: PDF_PLUS, hoverPDFLinkToOpen: false } } : {}),
 				});
@@ -158,9 +161,9 @@ for (const pdfPlus of [false, true]) {
 }
 
 for (const pdfPlus of [false, true]) {
-	test(`PDF++ ${pdfPlus ? "on" : "off"} click navigation flashes every selected fragment`, async ({}, testInfo) => {
+	test(`PDF++ ${pdfPlus ? "on" : "off"} click navigation flashes every selected fragment`, async ({ launch }, testInfo) => {
 		test.setTimeout(120000);
-		const run = await launchObsidian({
+		const run = await launch({
 			...(pdfPlus ? { steadyLinksRepo: "C:/Users/scott/repos/obsidian-steady-links", pdfPlus: { release: PDF_PLUS, hoverPDFLinkToOpen: false } } : {}),
 		});
 		const page = run.page;

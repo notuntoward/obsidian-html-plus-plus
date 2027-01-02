@@ -468,10 +468,13 @@ test("HTML thumbnails match PDF thumbnails: scroll independently, then select a 
 		await expect.poll(async () => (await state()).frameY).toBeGreaterThan(1000);
 		const afterSelect = await state();
 		expect(afterSelect.indicatorVisible).toBe(true);
+		// Thumbnails stop following the document for 500 ms after they are scrolled by hand.
+		await run.page.waitForTimeout(600);
 		await run.page.evaluate(() => {
 			const frame = document.querySelector<HTMLIFrameElement>(".workspace-leaf.mod-active .hpp-frame")!;
 			frame.contentWindow!.scrollTo(0, frame.contentDocument!.documentElement.scrollHeight);
 		});
+		await expect.poll(async () => (await state()).scrollTop).toBeGreaterThan(afterSelect.scrollTop);
 		await expect.poll(async () => (await state()).indicatorVisible).toBe(true);
 		const atBottom = await state();
 		await run.page.mouse.move(scrollBox.x + scrollBox.width / 2, scrollBox.y + scrollBox.height / 2);

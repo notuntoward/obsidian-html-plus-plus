@@ -1,4 +1,4 @@
-import { loadPdfJs, Notice, type TFile, type WorkspaceLeaf } from "obsidian";
+import { loadPdfJs, Notice, type App, type TFile, type WorkspaceLeaf } from "obsidian";
 import {
 	InkEditor,
 	cloneInkStroke,
@@ -89,7 +89,8 @@ export interface PdfInkCallbacks {
 	readStoredInk(): Promise<PdfInkStrokeRecord[]>;
 	readDocumentBytes(): Promise<Uint8Array>;
 	save(ops: PdfInkOp[], options?: { refresh?: boolean }): Promise<{ ids?: Record<string, string> } | null>;
-	copyLink(page: number, ids: string[], preset?: LinkTemplatePreset): Promise<void>;
+	copyLink(page: number, ids: string[], preset?: LinkTemplatePreset): Promise<boolean>;
+	app?: App;
 	annotationActions?(strokes: readonly InkStroke[]): ReturnType<NonNullable<InkSelectionBarCallbacks["annotationActions"]>>;
 	settings?: CopyPresetSettings;
 	onToolState(state: InkToolbarState): void;
@@ -247,6 +248,7 @@ export class PdfInkSession {
 	private deletedRefs = new Map<string, { page: number }>();
 	private lassoPoints: InkPoint[] | null = null;
 	private lassoPage: number | null = null;
+	private marqueeStart: InkPointerPoint | null = null;
 	private movingSelection: { startX: number; startY: number } | null = null;
 	private attached = false;
 	private disposed = false;
@@ -381,13 +383,12 @@ export class PdfInkSession {
 		}
 	}
 
-	async copySelectionLink(preset?: LinkTemplatePreset): Promise<void> {
+	async copySelectionLink(preset?: LinkTemplatePreset): Promise<boolean> {
 		const page = this.editor.getSelectedStrokes()[0]?.page;
-		if (page === undefined) return;
+		if (page === undefined) return false;
 		if (!await this.flush()) throw new Error("The selected ink could not be saved.");
 		const strokes = this.editor.getSelectedStrokes();
-		if (!strokes.length) return;
-		await this.callbacks.copyLink(page, strokes.map((stroke) => stroke.id), preset);
+		return strokes.length > 0 && await this.callbacks.copyLink(page, strokes.map((stroke) => stroke.id), preset);
 	}
 
 	canUndo(): boolean { return this.editor.canUndo(); }
@@ -436,7 +437,7 @@ export class PdfInkSession {
 		const generation = this.generation;
 		this.selectionBar = createInkSelectionBar(doc, {
 			onColor: (name) => this.selectColorForSelection(name),
-			onCopyLink: (preset) => void this.copySelectionLink(preset).catch((error: unknown) => new Notice("HTML++ could not copy ink: " + String(error), 0)),
+			onCopyLink: (preset) => this.copySelectionLink(preset),
 			onDelete: () => this.deleteSelection(),
 			onDeselect: () => this.deselect(),
 			settings: this.callbacks.settings,
@@ -446,6 +447,8 @@ export class PdfInkSession {
 				if (!await this.flush()) throw new Error("The selected ink could not be saved.");
 				return this.callbacks.annotationActions!(this.editor.getSelectedStrokes());
 			} : undefined,
+		}, {
+			owner: this.callbacks.app ? { app: this.callbacks.app, leaf: this.leaf } : undefined,
 		});
 		this.pointer = new InkPointerController(this.pointerCallbacks(host));
 		this.rendered.clear();
@@ -481,8 +484,6 @@ export class PdfInkSession {
 		this.detach();
 		this.disposed = true;
 		this.editor.loadStrokes([]);
-		this.selectionBar?.destroy();
-		this.selectionBar = null;
 	}
 
 	private disposeDom(): void {
@@ -517,7 +518,8 @@ export class PdfInkSession {
 		this.disposeCleanCovers();
 		this.rendered.clear();
 		this.outlineCache.clear();
-		this.selectionBar?.hide();
+		this.selectionBar?.destroy();
+		this.selectionBar = null;
 		this.lassoPoints = null;
 		this.lassoPage = null;
 		this.movingSelection = null;
@@ -646,6 +648,19 @@ export class PdfInkSession {
 				else this.hideSelectionBar();
 			},
 			selectStart: (point) => {
+				const geometry = this.geometry(point.page);
+				if (!geometry) return;
+				const hit = this.strokeAt(point.x, point.y, point.page, this.pdfRadius(geometry, 6));
+				if (!hit && !this.strokePicking) {
+					this.editor.clearSelection();
+					this.hideSelectionBar();
+					this.marqueeStart = point;
+					this.lassoPage = point.page;
+					this.lassoPoints = [{ x: point.x, y: point.y }];
+					this.render();
+					return;
+				}
+				this.marqueeStart = null;
 				this.selectAt(point);
 				if (this.editor.selection.size && !this.strokePicking) {
 					this.movingSelection = { startX: point.x, startY: point.y };
@@ -653,9 +668,34 @@ export class PdfInkSession {
 				}
 			},
 			selectMove: (point) => {
-				if (this.movingSelection) this.moveSelectionTo(point);
+				if (this.movingSelection) {
+					this.moveSelectionTo(point);
+				} else if (this.marqueeStart && point.page === this.marqueeStart.page) {
+					const start = this.marqueeStart;
+					this.lassoPoints = [
+						{ x: start.x, y: start.y },
+						{ x: point.x, y: start.y },
+						{ x: point.x, y: point.y },
+						{ x: start.x, y: point.y },
+						{ x: start.x, y: start.y },
+					];
+					this.render();
+				}
 			},
 			selectEnd: (last) => {
+				if (this.marqueeStart) {
+					const start = this.marqueeStart;
+					this.marqueeStart = null;
+					this.lassoPoints = null;
+					this.lassoPage = null;
+					if (last && last.page === start.page && Math.hypot(last.x - start.x, last.y - start.y) >= 3) {
+						this.editor.selectRectangle(start, last, start.page);
+					}
+					this.render();
+					if (this.editor.selection.size) this.showSelectionBar();
+					else this.hideSelectionBar();
+					return;
+				}
 				if (last && this.movingSelection) this.moveSelectionTo(last);
 				if (this.movingSelection) {
 					this.movingSelection = null;

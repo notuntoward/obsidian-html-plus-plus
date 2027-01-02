@@ -1,21 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 import { launchObsidian, PLUGIN_ID } from "./harness";
 import { buildSyntheticPdf, samplePdf } from "./fixtures/build-synthetic-pdf";
+import { openLinkFormatMenu } from "./toolbar-actions";
 
 async function runCopyToolbarAction(page: Page, action: "page" | "view"): Promise<string> {
-	const button = page.locator('.hpp-pdf-toolbar [data-action="pdf-format"]');
 	await page.evaluate(() => Reflect.deleteProperty(window, "pdfPageViewCopy"));
-	if (await button.isVisible()) await button.click();
-	else {
-		// Narrow toolbars move Link format into More; its menu must open beside More, not at a hidden button.
-		const more = page.locator(".hpp-pdf-toolbar .hpp-toolbar-overflow");
-		await more.click();
-		const anchor = (await more.boundingBox())!;
-		await page.locator(".menu-item").filter({ hasText: /^Link format$/ }).click();
-		const menu = (await page.locator(".menu").filter({ hasText: "Page link" }).boundingBox())!;
-		expect(menu.y).toBeGreaterThanOrEqual(anchor.y);
-		expect(menu.x + menu.width).toBeGreaterThan(anchor.x - 40);
-	}
+	await openLinkFormatMenu(page);
 	await page.locator(".menu-item").filter({ hasText: action === "page" ? /^Page link$/ : /^View link$/ }).click();
 	await expect.poll(() => page.evaluate(() => Reflect.get(window, "pdfPageViewCopy")), { timeout: 5000 }).toEqual(expect.any(String));
 	return page.evaluate(() => Reflect.get(window, "pdfPageViewCopy") as string);
@@ -76,19 +66,27 @@ test("copies the active PDF page and view links and reopens the view", async ({}
 		await toolbar.screenshot({ path: testInfo.outputPath("pdf-toolbar-normal.png") });
 		await expect(toolbar.locator(".hpp-highlight-slot")).toHaveCount(4);
 		await expect(toolbar.locator('[data-action="pdf-output-mode"]')).toHaveCount(0);
+		// A narrow compact toolbar must not clip controls; controls that no longer fit move into More.
 		const narrowLayout = await toolbar.evaluate(async (element) => {
 			element.style.width = "180px";
 			await new Promise((resolve) => setTimeout(resolve, 100));
-			return {
-				width: element.clientWidth,
-				scrollWidth: element.scrollWidth,
-			};
+			const box = element.getBoundingClientRect();
+			const clipped = Array.from(element.querySelectorAll<HTMLElement>("button, input"))
+				.filter((control) => control.getClientRects().length)
+				.filter((control) => {
+					const rect = control.getBoundingClientRect();
+					return rect.left < box.left - 0.5 || rect.right > box.right + 0.5;
+				})
+				.map((control) => control.getAttribute("aria-label") ?? control.className);
+			const zoom = element.querySelector<HTMLElement>('[aria-label="Zoom in"]');
+			return { width: element.clientWidth, clipped, zoomShown: !!zoom?.getClientRects().length };
 		});
-		expect(narrowLayout).toMatchObject({ width: 180 });
 		await toolbar.screenshot({ path: testInfo.outputPath("pdf-toolbar-narrow.png") });
-		expect(narrowLayout.scrollWidth).toBeGreaterThan(narrowLayout.width);
-		await toolbar.locator('[aria-label="Zoom in"]').scrollIntoViewIfNeeded();
-		expect(await toolbar.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
+		expect(narrowLayout).toEqual({ width: 180, clipped: [], zoomShown: false });
+		await toolbar.locator(".hpp-toolbar-overflow").click();
+		await expect(page.locator(".menu:visible .menu-item").filter({ hasText: /^Zoom in$/ }), "Zoom in is reachable from More").toBeVisible();
+		await page.keyboard.press("Escape");
+		await expect(page.locator(".menu:visible")).toHaveCount(0);
 		await toolbar.evaluate((element) => element.style.removeProperty("width"));
 		await expect(page.locator('.pdf-viewer-container .page[data-page-number="2"]')).toBeVisible({ timeout: 15000 });
 		const pdfPage = page.locator('.pdf-viewer-container .page[data-page-number="2"]');
@@ -146,7 +144,7 @@ test("copies the active PDF page and view links and reopens the view", async ({}
 		await page.evaluate((id) => (window as any).app.plugins.plugins[id].setPdfLinkOutputMode("note"), PLUGIN_ID);
 		await expect.poll(() => page.evaluate((id) =>
 			(window as any).app.plugins.plugins[id].settings.pdfLinkOutputMode, PLUGIN_ID)).toBe("note");
-		await toolbar.locator('[data-action="pdf-format"]').click();
+		await openLinkFormatMenu(page);
 		await page.locator(".menu-item").filter({ hasText: /^Page link$/ }).click();
 		await expect.poll(() => page.evaluate(() => {
 			const note = (window as any).app.workspace.getLeavesOfType("markdown").find((leaf: any) => leaf.view?.file?.path === "copy-target.md");
@@ -210,6 +208,7 @@ test("writes a PDF outline destination to the last note in note output mode", as
 				linkTemplatePreset: "destination",
 				pdfLinkOutputMode: "note",
 				autoFocusPasteTarget: false,
+				openHighlightsInLeftGroup: false,
 			});
 			await app.vault.create("outline-target.md", "unchanged");
 			const note = app.workspace.getLeaf("tab");
@@ -723,10 +722,10 @@ test("review regression: view link preserves a two-page viewport without viewer 
 		const expectedFraction = savedBottom / savedHeight;
 		expect(Number.isFinite(expectedFraction)).toBe(true);
 		await expect.poll(() => preview.evaluate((root) => {
-			const scroller = root.querySelector(".pdf-viewer-container")!;
+			const scroller = root.querySelector<HTMLElement>(".pdf-viewer-container")!;
 			const first = scroller.querySelector('.page[data-page-number="1"]')!.getBoundingClientRect();
-			return (first.bottom - scroller.getBoundingClientRect().top) / first.height;
-		}), { message: "view preview must anchor the saved point at its top edge" }).toBeCloseTo(expectedFraction, 2);
+			return (first.bottom - scroller.getBoundingClientRect().top - 8) / first.height;
+		}), { message: "offset previews must put the saved point near the top" }).toBeCloseTo(expectedFraction, 2);
 		await page.evaluate(() => {const l=Reflect.get(window,"reviewLeaf"); l.view.containerEl.querySelector(".pdf-viewer-container").scrollTop=0;});
 		await preview.locator("button.commons-preview-open").click();
 		await expect.poll(() => page.evaluate(() => {const l=Reflect.get(window,"reviewLeaf"),c=l.view.containerEl.querySelector(".pdf-viewer-container");return l.view.viewer.child.pdfViewer.pdfViewer.getPageView(0).div.getBoundingClientRect().bottom-c.getBoundingClientRect().top;}), {timeout:10000}).toBeCloseTo(savedBottom, -1);

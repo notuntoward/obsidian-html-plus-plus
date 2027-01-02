@@ -948,6 +948,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 					return { ids: result.ids };
 				},
 				settings: this.settings,
+				app: this.app,
 				annotationActions: (strokes) => this.pdfInkAnnotationActions(leaf, strokes),
 				copyLink: async (page, strokeIds, preset) => {
 					const ids = [...new Set(strokeIds)].sort();
@@ -955,9 +956,9 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 					const subpath = buildPdfAnnotationSubpath(page, ids[0], ids);
 					if (!subpath) {
 						new Notice("HTML++ could not build a link to the selected ink.");
-						return;
+						return false;
 					}
-					await this.copyPdfHighlightLink(doc, inkFile, subpath, text, preset);
+					return this.copyPdfHighlightLink(doc, inkFile, subpath, text, preset);
 				},
 				onToolState: (state: InkToolbarState) => {
 					toolbar.setInkState(state);
@@ -1138,6 +1139,9 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			if (!(event.target instanceof ElementConstructor)) return;
 			const page = event.target.closest<HTMLElement>(".page[data-page-number]");
 			if (!page || !container.contains(page)) return;
+			// As in HTML, a saved area's border stays clickable while the area tool is armed.
+			if (pdfNativeHighlightsAtPoint(event.target, event.clientX, event.clientY)
+				.some((section) => section.classList.contains("squareAnnotation"))) return;
 			const bounds = page.getBoundingClientRect();
 			if (!(page.clientWidth || bounds.width) || !(page.clientHeight || bounds.height)) return;
 			event.preventDefault();
@@ -1844,7 +1848,8 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		const gesture = event.type === "contextmenu" ? "context-menu" : "click";
 		const interaction = resolveLinkedHighlightInteraction({
 			gesture,
-			tool: this.activePdfRectangleModes.has(doc) || this.pdfNotes.get(leaf)?.placing ? "placement" :
+			tool: (this.activePdfRectangleModes.has(doc) && !target.anchor.classList.contains("squareAnnotation")) ||
+				this.pdfNotes.get(leaf)?.placing ? "placement" :
 				this.pdfArmedColors.has(leaf) ? "highlight" : "select",
 			hasSavedHighlight: true,
 			hasBacklink: target.backlinks.length > 0,
@@ -1923,29 +1928,24 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				label: target.backlinks.length === 1 ? "Open linking note" : `Open linking note: ${markdownReferenceLabel(match)}`,
 				open: () => openMarkdownReferenceSource(this.app, match, doc.defaultView),
 			})),
-			copy: (preset) => {
+			copy: async (preset) => {
 				if (kind === "area") {
-					if (!areaSubpath) { new Notice("HTML++ could not read the PDF area bounds."); return; }
-					if (preset) {
-						void this.copyPdfHighlightLink(doc, file, areaSubpath, "", preset)
-							.catch((error: unknown) => new Notice("HTML++ could not copy the PDF area link: " + String(error), 0));
-						return;
-					}
+					if (!areaSubpath) { new Notice("HTML++ could not read the PDF area bounds."); return false; }
+					if (preset) return this.copyPdfHighlightLink(doc, file, areaSubpath, "", preset);
+					let link: string;
 					try {
-						const link = this.app.fileManager.generateMarkdownLink(file, this.recentMarkdownTarget()?.path ?? "", areaSubpath);
-						void this.outputPdfLink(doc, link.startsWith("!") ? link : `!${link}`, "rectangle")
-							.catch((error: unknown) => new Notice("HTML++ could not copy the PDF area link: " + String(error), 0));
-					} catch (error) { new Notice("HTML++ could not format the PDF area link: " + String(error), 0); }
-					return;
+						link = this.app.fileManager.generateMarkdownLink(file, this.recentMarkdownTarget()?.path ?? "", areaSubpath);
+					} catch (error) {
+						new Notice("HTML++ could not format the PDF area link: " + String(error), 0);
+						return false;
+					}
+					return this.outputPdfLink(doc, link.startsWith("!") ? link : `!${link}`, "rectangle");
 				}
 				const subpath = kind === "drawing"
 					? selectedStrokes.length ? buildPdfAnnotationSubpath(page, selectedStrokes[0], selectedStrokes) : null
 					: kind === "textbox" || kind === "annotation" ? buildPdfAnnotationSubpath(page, id) : target.subpath;
-				if (!subpath) { new Notice("HTML++ could not build the PDF annotation link."); return; }
-				void (async () => {
-					const text = await readText();
-					await this.copyPdfHighlightLink(doc, file, subpath, text, preset);
-				})().catch((error: unknown) => new Notice("HTML++ could not copy the PDF annotation link: " + String(error)));
+				if (!subpath) { new Notice("HTML++ could not build the PDF annotation link."); return false; }
+				return this.copyPdfHighlightLink(doc, file, subpath, await readText(), preset);
 			},
 			copyText: () => {
 				if (parsed.rect || kind !== undefined) {
@@ -1991,7 +1991,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 		const buildDrawingOutline = (sections: HTMLElement[]): HighlightOutline | null => {
 			if (!sections.length) return null;
 			const pageEl = sections[0].closest<HTMLElement>(".page") ?? host.querySelector<HTMLElement>(`.page[data-page-number="${page}"]`) ?? undefined;
-			const outline = buildPdfInkOutline(sections, { page: pageEl });
+			const outline = buildPdfInkOutline(sections, { page: pageEl, fillHoles: true });
 			return outline ? { path: outline.path, bounds: outline.bounds } : null;
 		};
 		const drawSelection = (): { left: number; top: number; bottom: number } | null => {
@@ -2182,7 +2182,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 				toolbar = host.createDiv();
 				const viewport = scroller?.getBoundingClientRect() ?? host.getBoundingClientRect();
 				const targetRect = selection ?? target.anchor.getBoundingClientRect();
-				showHighlightToolbar(toolbar, host, viewport, targetRect, this.settings, actions, show);
+				showHighlightToolbar(toolbar, host, viewport, targetRect, this.settings, actions, show, close);
 			}
 		};
 		const prepare = async (): Promise<void> => {
@@ -2728,9 +2728,7 @@ export default class HtmlPlusPlusPlugin extends Plugin {
 			},
 			defer: (file) => file.extension.toLowerCase() === "pdf" && isPdfPlusLoaded(this.app),
 		}));
-		this.register(registerOpenLinkReuse(this.app, (file, leaf) =>
-			file.extension.toLowerCase() === "html" &&
-			(leaf.view instanceof HtmlPlusPlusView || leaf.getViewState().type === VIEW_TYPE)));
+		this.register(registerOpenLinkReuse(this.app, (_file, leaf) => leaf.view instanceof HtmlPlusPlusView));
 		this.register(registerPdfSharedFeature(this.app, "navigation", () => installPdfSubpathNavigation(this.app)));
 		this.register(registerPdfSharedFeature(this.app, "embed", () => installPdfRectEmbeds(this.app)));
 		this.register(() => this.dismissPdfHighlightActions?.());

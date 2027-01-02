@@ -1,4 +1,4 @@
-import { Menu, setIcon } from "obsidian";
+import { Menu, Notice, setIcon } from "obsidian";
 import { getHighlightColor, type HighlightColorName } from "commons/color";
 import { INK_PENS, type InkColorName } from "commons/ink";
 import { createHighlightSwatch, HIGHLIGHT_SLOT_ORDER } from "./annotation-toolbar";
@@ -24,7 +24,7 @@ export interface HighlightActions {
 	note(): void;
 	copyNote?: () => void;
 	linkingNotes?: { path?: string; label: string; open(): void }[];
-	copy(preset?: LinkTemplatePreset): void;
+	copy(preset?: LinkTemplatePreset): Promise<boolean>;
 	copyText(): void;
 	remove(): void;
 	addSelectionActions?(menu: Menu): void;
@@ -66,13 +66,24 @@ function toolbarLabel(actions: HighlightActions): string {
 	}
 }
 
-export function showHighlightCopyMenu(settings: CopyPresetSettings, actions: HighlightActions, show: ShowMenu, position: Point): void {
+function copyLink(actions: HighlightActions, preset?: LinkTemplatePreset, onCopied?: () => void): void {
+	void (async () => {
+		try {
+			if (await actions.copy(preset)) onCopied?.();
+		} catch (error) {
+			new Notice("HTML++ could not copy the annotation link: " + String(error), 0);
+		}
+	})();
+}
+
+function showHighlightCopyMenu(settings: CopyPresetSettings, copy: (preset: LinkTemplatePreset) => void,
+	show: ShowMenu, position: Point): void {
 	const menu = new Menu();
 	menu.addItem((item) => item.setTitle("Copy link as").setIsLabel(true));
 	const presets: LinkTemplatePreset[] = [...CHOOSER_PRESETS, "custom"];
 	if (activePreset(settings) === "quote") presets.push("quote");
 	for (const preset of presets) {
-		menu.addItem((item) => item.setTitle(COPY_PRESETS[preset].label).setIcon("link").onClick(() => actions.copy(preset)));
+		menu.addItem((item) => item.setTitle(COPY_PRESETS[preset].label).setIcon("link").onClick(() => copy(preset)));
 	}
 	show(menu, position);
 }
@@ -119,8 +130,9 @@ export function showHighlightMenu(doc: Document, settings: CopyPresetSettings, a
 		menu.addItem((item) => item.setTitle(note.label).setIcon("file-symlink").onClick(() => note.open()));
 	}
 	if (actions.showNote !== false || actions.linkingNotes?.length || actions.editText || actions.strokePicker) menu.addSeparator();
-	menu.addItem((item) => item.setTitle(copyLinkLabel(actions)).setIcon("link").onClick(() => actions.copy()));
-	menu.addItem((item) => item.setTitle("Copy link as…").setIcon("copy").onClick(() => showHighlightCopyMenu(settings, actions, show, position)));
+	menu.addItem((item) => item.setTitle(copyLinkLabel(actions)).setIcon("link").onClick(() => copyLink(actions)));
+	menu.addItem((item) => item.setTitle("Copy link as…").setIcon("copy")
+		.onClick(() => showHighlightCopyMenu(settings, (preset) => copyLink(actions, preset), show, position)));
 	if (actions.kind === undefined) menu.addItem((item) => item.setTitle("Copy text").setIcon("clipboard-copy").onClick(() => actions.copyText()));
 	menu.addSeparator();
 	actions.addSelectionActions?.(menu);
@@ -128,8 +140,17 @@ export function showHighlightMenu(doc: Document, settings: CopyPresetSettings, a
 	show(menu, position);
 }
 
+const toolbarDismissals = new WeakMap<HTMLElement, () => void>();
+
 export function showHighlightToolbar(toolbar: HTMLElement, host: HTMLElement, viewport: DOMRect,
-	target: { left: number; top: number; bottom: number }, settings: CopyPresetSettings, actions: HighlightActions, show: ShowMenu): void {
+	target: { left: number; top: number; bottom: number }, settings: CopyPresetSettings, actions: HighlightActions,
+	show: ShowMenu, dismiss: () => void): void {
+	toolbarDismissals.set(toolbar, dismiss);
+	const isCurrent = () => toolbarDismissals.get(toolbar) === dismiss && toolbar.isConnected &&
+		!toolbar.hidden && toolbar.style.display !== "none";
+	const copy = (preset?: LinkTemplatePreset) => {
+		if (isCurrent()) copyLink(actions, preset, () => { if (isCurrent()) dismiss(); });
+	};
 	toolbar.empty();
 	toolbar.addClass("hpp-saved-highlight-actions");
 	toolbar.setAttribute("role", "toolbar");
@@ -173,10 +194,10 @@ export function showHighlightToolbar(toolbar: HTMLElement, host: HTMLElement, vi
 			color.style.setProperty("--hpp-ink-color", pen.hex);
 		}
 	}
-	button(split, copyLinkLabel(actions), "link", () => actions.copy(), "", true);
+	button(split, copyLinkLabel(actions), "link", () => copy(), "", true);
 	button(split, "Copy link as", "chevron-down", (el) => {
 		const rect = el.getBoundingClientRect();
-		showHighlightCopyMenu(settings, actions, show, { x: rect.left, y: rect.bottom });
+		showHighlightCopyMenu(settings, copy, show, { x: rect.left, y: rect.bottom });
 	}, "hpp-popup-chevron").setAttribute("aria-haspopup", "menu");
 	if (actions.editText) {
 		button(toolbar, "Edit text", "pencil", () => actions.editText?.(), "hpp-annotation-edit-text", true);
